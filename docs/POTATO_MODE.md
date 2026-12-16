@@ -36,6 +36,13 @@ Pick the tier at first start from total RAM, CPU cores and the hardware encoder'
 Twitch: 1080p max and 6 Mbit/s max (Destinova's `twitchBitrate`). Keyframes every 2 s for streams, every 4 s or so
 for recordings. Audio AAC at 48 kHz: 96 kbit/s on potato, 160 kbit/s otherwise.
 
+## Noise cancelling switches
+
+Three switches, all changeable while live: **Noise cancelling** (mic, classic RNNoise, about 1-2% of one core),
+**Strong noise cancelling** (bigger model, hidden on Potato tier, auto-off while hot) and **Clean game sound** (also
+filters the device sound, off by default). Run the filter on the audio thread in 10 ms blocks, with no allocation per
+block; when a switch is off, skip the filter completely (don't run it and throw the result away).
+
 ## Heat and battery
 
 Read the heat state (Android `PowerManager` thermal status, iOS `ProcessInfo.thermalState`; see Destinova's

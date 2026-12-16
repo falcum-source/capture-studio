@@ -30,7 +30,10 @@ Build Capture Studio by porting and reusing the reference code and the libraries
 FEATURES (version 1)
 1. Stream to Twitch, YouTube or a custom rtmp:// / rtmps:// address with a stream key (kept in secure storage: flutter_secure_storage on Android, Keychain on iPhone, Windows Credential Manager on Windows).
 2. Record only (no stream), full-session recording, and a replay buffer (15 s to 10 min) with a "Save replay" button, notification action (Android) and floating clip bubble (Android).
-3. Device sound + microphone, mic mute while live, optional noise removal.
+3. Device sound + microphone, mic mute while live, and noise cancelling controlled by switches in the settings and on the live screen (they work while live, without restarting the stream):
+   - "Noise cancelling" on/off for the microphone (classic RNNoise).
+   - "Strong noise cancelling" on/off: a stronger model for loud rooms (for example Destinova's rnnoise2 or DeepFilterNet, see reference/destinova/audio); hidden on Potato-tier devices, and turned off automatically while the device is hot.
+   - "Clean game sound" on/off: noise cancelling on the device/game sound too (off by default, since it can hurt music and game audio).
 4. An image overlay (logo/text) drawn into the video by the GPU.
 5. Quality presets per device tier (Potato / Normal / Strong) chosen automatically at first start, changeable by the user.
 6. Heat handling: lower fps and bitrate while the device is hot.
