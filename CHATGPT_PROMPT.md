@@ -25,14 +25,14 @@ Build Capture Studio by porting and reusing the reference code and the libraries
 - iPhone: a ReplayKit Broadcast Upload Extension using HaishinKit 1.9.9. Port only StreamOut from SampleHandler.swift (not the WebRTC/socket screen share) plus ReplayBuffer.swift, the StreamOutBridge app side and ReplayExport.swift.
 - Windows: a Rust app (windows/ folder) using Windows.Graphics.Capture, a D3D11 video processor, the Media Foundation hardware H.264 encoder set up like reference/destinova/windows/libwebrtc/src/wmf_h264_encoder.cc (plus wmf_rate_cap.h), WASAPI/app loopback sound (loopback_audio/), MP4 recording, replay buffer and an RTMP/RTMPS sender.
 - Dart: start from reference/destinova/dart/stream_out.dart (sites, quality presets, Twitch limits, replay settings, start/stop/status) and remove everything about calls, voice rooms, the "Powered by Destinova" badge and Destinova imports.
-- Noise removal: classic RNNoise (reference/destinova/audio/rnnoise_all.c + rnnoise/), not the 30 MB rnnoise2.
+- Noise removal: classic RNNoise (reference/destinova/audio/rnnoise_all.c + rnnoise/) for the normal switch. The strong model (rnnoise2, about 30 MB, or DeepFilterNet; both in the public repo falcum-source/voice-app under app/native/) is not built into the app: download it the first time someone turns "Strong noise cancelling" on.
 
 FEATURES (version 1)
 1. Stream to Twitch, YouTube or a custom rtmp:// / rtmps:// address with a stream key (kept in secure storage: flutter_secure_storage on Android, Keychain on iPhone, Windows Credential Manager on Windows).
 2. Record only (no stream), full-session recording, and a replay buffer (15 s to 10 min) with a "Save replay" button, notification action (Android) and floating clip bubble (Android).
 3. Device sound + microphone, mic mute while live, and noise cancelling controlled by switches in the settings and on the live screen (they work while live, without restarting the stream):
    - "Noise cancelling" on/off for the microphone (classic RNNoise).
-   - "Strong noise cancelling" on/off: a stronger model for loud rooms (for example Destinova's rnnoise2 or DeepFilterNet, see reference/destinova/audio); hidden on Potato-tier devices, and turned off automatically while the device is hot.
+   - "Strong noise cancelling" on/off: a stronger model for loud rooms (rnnoise2 or DeepFilterNet, downloaded on first use); hidden on Potato-tier devices, and turned off automatically while the device is hot.
    - "Clean game sound" on/off: noise cancelling on the device/game sound too (off by default, since it can hurt music and game audio).
 4. An image overlay (logo/text) drawn into the video by the GPU.
 5. Quality presets per device tier (Potato / Normal / Strong) chosen automatically at first start, changeable by the user.
