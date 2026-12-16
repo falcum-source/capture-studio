@@ -13,6 +13,7 @@ Before writing anything, read these files in the repo:
 - reference/destinova/ (working production code from my other app, Destinova: Android, iPhone, Windows encoders, Dart engine, noise removal)
 
 LANGUAGES PER PLATFORM
+These are my suggestions because I know they're efficient. If you know a language or approach that would make a platform's app clearly faster or lighter (less CPU, memory, battery, or less impact on a game running at the same time), use it instead. Tell me which one and why, in one or two plain sentences, before you start that platform. Speed and lightness come first, then reusing the reference code.
 - Windows: the whole app in Rust (no Flutter on Windows). Use the windows crate (windows-rs) for Windows.Graphics.Capture, Direct3D 11, Media Foundation and WASAPI, and a light native UI (plain Win32 through windows-rs, or a small immediate-mode UI that redraws only on input, never every frame). Port the logic of the C++ reference encoders (wmf_h264_encoder.cc, wmf_rate_cap.h, ...) to Rust; only keep C++ through FFI (cc crate) where porting would add risk, and tell me when you do. reference/destinova/windows/loopback_audio/loopback_mix.rs is already Rust.
 - iPhone: if you judge a native Swift app (SwiftUI) lighter and better than Flutter on iPhone, write the iPhone app in Swift. The Broadcast Upload Extension is Swift either way. Tell me which you chose and why, before you start that step.
 - Android: Flutter for the UI with the Kotlin capture service, unless you think native Kotlin is clearly lighter; then explain why first.
