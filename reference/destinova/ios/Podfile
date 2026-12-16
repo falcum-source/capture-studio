@@ -1,0 +1,69 @@
+# Flutter's standard iOS Podfile, kept in the repository because of the permission settings at the bottom.
+platform :ios, '15.0'
+
+# CocoaPods analytics sends network stats synchronously affecting flutter build latency.
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+project 'Runner', {
+  'Debug' => :debug,
+  'Profile' => :release,
+  'Release' => :release,
+}
+
+def flutter_root
+  generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+  unless File.exist?(generated_xcode_build_settings_path)
+    raise "#{generated_xcode_build_settings_path} must exist. If you're running pod install manually, make sure flutter pub get is executed first"
+  end
+
+  File.foreach(generated_xcode_build_settings_path) do |line|
+    matches = line.match(/FLUTTER_ROOT\=(.*)/)
+    return matches[1].strip if matches
+  end
+  raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}. Try deleting Generated.xcconfig, then run flutter pub get"
+end
+
+require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+flutter_ios_podfile_setup
+
+target 'Runner' do
+  use_frameworks!
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  # DeepFilterNet for the microphone clean-up (native/dfn, built by its build-ios.sh before the app).
+  pod 'DestinovaDFN', :path => '../native/dfn'
+  target 'RunnerTests' do
+    inherit! :search_paths
+  end
+end
+
+# The screen sharing extension streams to Twitch and YouTube with HaishinKit (Broadcast/SampleHandler.swift). Its
+# build settings reach the extension through Broadcast/Broadcast.xcconfig.
+target 'Broadcast' do
+  use_frameworks!
+
+  pod 'HaishinKit', '1.9.9'
+  # RNNoise for the extension's own microphone on a stream (native/stream_denoise.h).
+  pod 'DestinovaStreamDenoise', :path => '../native'
+  # WebRTC for live cameras from VDO.Ninja on a stream (StreamCamera): the same version flutter_webrtc gives the app
+  # (flutter_webrtc's podspec; change both together).
+  pod 'WebRTC-SDK', '150.7871.09'
+end
+
+post_install do |installer|
+  patch = File.join(__dir__, 'BroadcastSupport', 'patch.py')
+  system('python3', patch, installer.sandbox.pod_dir('HaishinKit').to_s) or raise 'HaishinKit broadcast patch failed'
+  installer.pods_project.targets.each do |target|
+    flutter_additional_ios_build_settings(target)
+    # permission_handler leaves out every permission it isn't told to include, and then answers "denied" without
+    # asking: without this, iOS never showed the microphone pop-up and voice rooms couldn't hear you.
+    target.build_configurations.each do |config|
+      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)']
+      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] << 'PERMISSION_MICROPHONE=1'
+      # Xcode 26.6's Swift 6.3.3 optimizer crashes on HaishinKit 1.9.9 (CopyPropagation in MixerNode.init(format:),
+      # "leaked owned value"). Built without Swift optimizations, it compiles; the encoding itself is VideoToolbox's.
+      config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone' if target.name == 'HaishinKit'
+    end
+  end
+end

@@ -1,0 +1,7 @@
+// HaishinKit for streaming to Twitch and YouTube (the Podfile's Broadcast target): CocoaPods' settings for it.
+#include? "../Pods/Target Support Files/Pods-Broadcast/Pods-Broadcast.release.xcconfig"
+// The extension's version comes from Flutter's build settings, like the app's (the App Store wants them the same).
+#include? "../Flutter/Generated.xcconfig"
+// Device-only, model-free PCM conversion. Without the module Swift uses its own mixer.
+SWIFT_INCLUDE_PATHS[sdk=iphoneos*] = $(inherited) "$(SRCROOT)/../native/dfn/out/ios/broadcast"
+LIBRARY_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) "$(SRCROOT)/../native/dfn/out/ios/broadcast"
