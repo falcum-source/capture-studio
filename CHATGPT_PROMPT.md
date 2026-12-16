@@ -27,7 +27,7 @@ Build Capture Studio by porting and reusing the reference code and the libraries
 - Noise removal: classic RNNoise (reference/destinova/audio/rnnoise_all.c + rnnoise/), not the 30 MB rnnoise2.
 
 FEATURES (version 1)
-1. Stream to Twitch, YouTube or a custom rtmp:// / rtmps:// address with a stream key (keys in flutter_secure_storage).
+1. Stream to Twitch, YouTube or a custom rtmp:// / rtmps:// address with a stream key (kept in secure storage: flutter_secure_storage on Android, Keychain on iPhone, Windows Credential Manager on Windows).
 2. Record only (no stream), full-session recording, and a replay buffer (15 s to 10 min) with a "Save replay" button, notification action (Android) and floating clip bubble (Android).
 3. Device sound + microphone, mic mute while live, optional noise removal.
 4. An image overlay (logo/text) drawn into the video by the GPU.
