@@ -1,0 +1,24 @@
+windows/target/
+app/.dart_tool/
+app/.flutter-plugins*
+app/build/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+*.iml
+.idea/
+app/android/.kotlin/
+app/android/app/.cxx/
+app/android/.cxx/
+iphone/Pods/
+iphone/*.xcworkspace/
+iphone/DerivedData/
+iphone/**/xcuserdata/
+iphone/**/*.xcuserstate
+
+# Local Android signing material
+*.keystore
+*.jks
+*.p12
+*.pfx
+**/key.properties

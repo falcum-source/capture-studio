@@ -1,0 +1,2029 @@
+use crate::editor::SourceList;
+mod audience;
+mod obs;
+mod performance;
+mod updater;
+use crate::{draw::*, editor::*, live::Mode, studio::*};
+
+const GUTTER: f32 = 12.;
+const PAD: f32 = 14.;
+const DIALOG: Ink = 0x202229;
+
+struct View<'a> {
+    c: &'a mut Canvas,
+    hits: Vec<Hit>,
+    hover: Option<Action>,
+    focus: Option<Action>,
+}
+impl View<'_> {
+    fn hit(&mut self, area: Rect, action: Action) {
+        self.hits.push(Hit { area, action });
+        if self.focus == Some(action) {
+            self.c.line(
+                &[(area.x + 4., area.b() - 1.), (area.r() - 4., area.b() - 1.)],
+                2.,
+                BLUE,
+            );
+        }
+    }
+    fn over(&self, a: Action) -> bool {
+        self.hover == Some(a)
+    }
+    fn button(&mut self, r: Rect, icon: Option<Icon>, label: &str, action: Action, primary: bool) {
+        let hovered = self.over(action);
+        let bg = match (primary, hovered) {
+            (true, true) => 0xacc2ff,
+            (true, false) => BLUE,
+            (false, true) => 0x383c47,
+            (false, false) => 0x2a2d36,
+        };
+        let fg = if primary { 0x101a33 } else { WHITE };
+        self.c.fill(r, bg);
+        if let Some(icon) = icon {
+            let size = if r.w < 180. { 13. } else { 14. };
+            let x = (r.w - self.c.measure(label, size, true) - 26.) / 2. + r.x;
+            self.c.icon(icon, x + 9., r.cy(), 18., fg);
+            self.c.text(x + 26., r.cy(), label, size, true, fg);
+        } else {
+            self.c.centre(r, label, 14., true, fg);
+        }
+        self.hit(r, action);
+    }
+    fn small(&mut self, x: f32, y: f32, icon: Icon, action: Action, colour: Ink) {
+        let area = rect(x - 14., y - 14., 28., 28.);
+        let colour = if self.over(action) {
+            self.c.fill(area, 0x373c48);
+            WHITE
+        } else {
+            colour
+        };
+        self.c.icon(icon, x, y, 18., colour);
+        self.hit(area, action)
+    }
+    fn segments(
+        &mut self,
+        r: Rect,
+        labels: &[&str],
+        selected: usize,
+        action: impl Fn(usize) -> Action,
+    ) {
+        self.c.fill(r, BASE);
+        let w = (r.w - 6.) / labels.len() as f32;
+        for (i, t) in labels.iter().enumerate() {
+            let slot = rect(r.x + 3. + i as f32 * w, r.y + 3., w, r.h - 6.);
+            let a = action(i);
+            let ink = if i == selected {
+                self.c.fill(slot, 0x393e4a);
+                WHITE
+            } else if self.over(a) {
+                self.c.fill(slot, LIGHT);
+                WHITE
+            } else {
+                MUTED
+            };
+            self.c.centre(slot, t, 13., i == selected, ink);
+            self.hit(slot, a);
+        }
+    }
+    fn switch(&mut self, r: Rect, label: &str, value: bool, action: Action, enabled: bool) {
+        if enabled && self.over(action) {
+            self.c.fill(r, LIGHT);
+        }
+        self.c.text(
+            r.x + 8.,
+            r.cy(),
+            label,
+            14.,
+            false,
+            if enabled { WHITE } else { MUTED },
+        );
+        let track = rect(r.r() - 45., r.cy() - 10., 37., 20.);
+        self.c.fill(
+            track,
+            if !enabled {
+                BORDER
+            } else if value {
+                BLUE
+            } else {
+                0x505664
+            },
+        );
+        self.c.fill(
+            rect(
+                if value { track.r() - 17. } else { track.x + 3. },
+                track.y + 3.,
+                14.,
+                14.,
+            ),
+            if enabled && value {
+                BASE
+            } else if enabled {
+                WHITE
+            } else {
+                DIM
+            },
+        );
+        if enabled {
+            self.hit(r, action);
+        }
+    }
+    fn panel(&mut self, r: Rect, label: &str, action: Action, icon: Icon) {
+        self.c.border(r, CARD, BORDER);
+        self.c
+            .text(r.x + PAD + 2., r.y + 23., label, 15., true, WHITE);
+        self.small(
+            r.r() - 24.,
+            r.y + 23.,
+            icon,
+            action,
+            if icon == Icon::Plus { BLUE } else { MUTED },
+        );
+        self.c.fill(rect(r.x + 1., r.y + 45., r.w - 2., 1.), BORDER);
+    }
+    fn stage(&mut self, ui: &mut Editor, r: Rect) {
+        if let Some(live) = &ui.live {
+            ui.stages = [Rect::default(); 2];
+            let line = |y: f32, h: f32| rect(r.x + 18., r.cy() + y - h / 2., r.w - 36., h);
+            self.c
+                .centre(line(-75., 27.), &ui.doc.scene().name, 17., true, BLUE);
+            self.c
+                .centre(line(-24., 60.), &live.elapsed(), 44., true, WHITE);
+            let mut info = format!("{:.2} Mbps", live.kbps as f32 / 1000.);
+            if live.outputs > 0 {
+                info.push_str(&format!(
+                    "    ·    {} of {} connected",
+                    live.connected, live.outputs
+                ));
+            }
+            if live.mode == Mode::Stream {
+                if let Some(total) = ui.audience.snapshot.viewers() {
+                    info.push_str(&format!("    ·    {total} watching"));
+                }
+            }
+            if ui.doc.replay > 0 && !live.replay_failed && !live.disk_failed {
+                info.push_str(&format!("    ·    Replay  {} s", live.buffered));
+            }
+            self.c.centre(line(27., 27.), &info, 16., false, MUTED);
+            if let Some(warning) = ui.visibility.warning().or_else(|| live.warning()) {
+                self.c.centre(line(67., 25.), warning, 14., true, RED);
+            } else if live.hot {
+                self.c.centre(
+                    line(67., 25.),
+                    "Cooling down  ·  30 fps  ·  Noise filters paused",
+                    14.,
+                    true,
+                    RED,
+                );
+            } else {
+                self.c.centre(
+                    line(67., 25.),
+                    "Preview paused during capture",
+                    14.,
+                    false,
+                    DIM,
+                );
+            }
+            return;
+        }
+        let wide = 16. / 9.;
+        let portrait = 9. / 16.;
+        let both = ui.doc.vertical;
+        let gap = if both { 14. } else { 0. };
+        let aspect = if both { wide + portrait } else { wide };
+        let h = (r.h - if both { 57. } else { 48. }).min((r.w - 48. - gap) / aspect);
+        let x = r.cx() - (h * aspect + gap) / 2.;
+        let y = r.cy() - h / 2. - if both { 9. } else { 0. };
+        ui.stages[0] = rect(x, y, h * wide, h);
+        ui.stages[1] = if both {
+            rect(x + h * wide + gap, y, h * portrait, h)
+        } else {
+            Rect::default()
+        };
+        if x - r.x > 142. {
+            self.c.icon(Icon::Layers, r.x + 20., r.y + 29., 17., MUTED);
+            self.c.fit_text(
+                rect(r.x + 36., r.y + 16., x - r.x - 50., 26.),
+                &ui.doc.scene().name,
+                14.,
+                true,
+                WHITE,
+            );
+            let q = ui.doc.quality();
+            self.c.right(
+                r.r() - 14.,
+                r.y + 29.,
+                &format!("{} × {}", q.width, q.height),
+                13.,
+                false,
+                MUTED,
+            );
+        }
+        for side in 0..=both as usize {
+            let stage = ui.stages[side];
+            if both {
+                self.c.centre(
+                    rect(stage.x, stage.b() + 2., stage.w, 30.),
+                    ["Wide 16:9", "Vertical 9:16"][side],
+                    12.5,
+                    side == ui.side,
+                    if side == ui.side { WHITE } else { MUTED },
+                );
+            }
+            self.draw_stage(ui, stage, side);
+        }
+    }
+    fn draw_stage(&mut self, ui: &mut Editor, stage: Rect, side: usize) {
+        let c = &mut self.c;
+        use crate::editor::Preview;
+        if ui.preview == Preview::Visible && ui.doc.preview && ui.page == Page::Studio {
+            c.erase(stage);
+        } else {
+            c.fill(stage, 0x191c24);
+            let name = match ui.preview {
+                _ if !ui.doc.preview => "Preview off",
+                Preview::Starting => "Opening preview…",
+                Preview::Failed => "Preview unavailable",
+                _ => "Preview paused",
+            };
+            c.icon(Icon::Display, stage.cx(), stage.cy() - 28., 34., 0x7584a5);
+            c.centre(
+                rect(stage.x + 4., stage.cy() - 5., stage.w - 8., 28.),
+                name,
+                if stage.w < 160. { 11. } else { 14. },
+                true,
+                MUTED,
+            );
+            let area = rect(stage.cx() - 67., stage.cy() + 25., 134., 31.);
+            let (action, label) = if ui.preview == Preview::Failed {
+                (Action::RetryPreview, "Retry preview")
+            } else if ui.doc.preview {
+                (Action::Targets, "Choose source")
+            } else {
+                (Action::TogglePreview, "Show preview")
+            };
+            let colour = if self.over(action) { WHITE } else { BLUE };
+            self.c.centre(area, label, 13., true, colour);
+            self.hit(area, action);
+        }
+        let n = ui.doc.scene().layers.len();
+        ui.layer_rects[side].resize(n, Rect::default());
+        for i in (0..n).rev() {
+            let area = ui.draw_layer(self.c, stage, i, side);
+            ui.layer_rects[side][i] = area;
+            if ui.doc.scene().layers[i].visible {
+                self.hit(area, Action::SelectLayer(Some(i)));
+            }
+        }
+        if let Some(i) = ui.selected {
+            let item = &ui.doc.scene().layers[i];
+            if side == ui.side && item.visible && !item.locked {
+                let r = ui.layer_rects[side][i];
+                let (x, y, u, v) = (r.x, r.y, r.r(), r.b());
+                self.c
+                    .line(&[(x, y), (u, y), (u, v), (x, v), (x, y)], 1.5, BLUE);
+                self.c.fill(rect(u - 5., v - 5., 10., 10.), BLUE);
+                self.hit(rect(u - 10., v - 10., 20., 20.), Action::Resize(i));
+            }
+        }
+    }
+    fn list(&mut self, ui: &mut Editor, r: Rect, scenes: bool) {
+        let doc = &ui.doc;
+        let layers = &doc.scene().layers;
+        let n = if scenes {
+            doc.scenes.len()
+        } else {
+            layers.len() + 1
+        };
+        let offset = if scenes {
+            &mut ui.scene_offset
+        } else {
+            &mut ui.source_offset
+        };
+        let max = n.saturating_sub(ui.rows);
+        *offset = (*offset).min(max);
+        if ui.live.is_some() {
+            self.c.border(r, CARD, BORDER);
+            self.c.text(
+                r.x + 16.,
+                r.y + 23.,
+                if scenes { "Scenes" } else { "Sources" },
+                15.,
+                true,
+                WHITE,
+            );
+            self.c.fill(rect(r.x + 1., r.y + 45., r.w - 2., 1.), BORDER);
+        } else {
+            self.panel(
+                r,
+                if scenes { "Scenes" } else { "Sources" },
+                if scenes {
+                    Action::Open(Page::AddScene)
+                } else {
+                    Action::Open(Page::AddSource)
+                },
+                Icon::Plus,
+            );
+        }
+        if max > 0 {
+            if *offset > 0 {
+                self.small(
+                    r.r() - 86.,
+                    r.y + 23.,
+                    Icon::Up,
+                    Action::Scroll(scenes, -1),
+                    MUTED,
+                );
+            }
+            if *offset < max {
+                self.small(
+                    r.r() - 56.,
+                    r.y + 23.,
+                    Icon::Down,
+                    Action::Scroll(scenes, 1),
+                    MUTED,
+                );
+            }
+        }
+        for (k, i) in (*offset..n).take(ui.rows).enumerate() {
+            let row = rect(r.x + 8., r.y + 54. + k as f32 * 39., r.w - 16., 36.);
+            let base = !scenes && i == layers.len();
+            let selected = if scenes {
+                i == doc.active
+            } else {
+                ui.selected == Some(i) || base && ui.selected.is_none()
+            };
+            let action = if scenes {
+                Action::SelectScene(i)
+            } else if base {
+                Action::Targets
+            } else {
+                Action::SelectLayer(Some(i))
+            };
+            if selected || self.over(action) {
+                self.c.fill(row, if selected { BLUE_BG } else { LIGHT });
+            }
+            let colour = if selected { BLUE } else { WHITE };
+            let icon = if scenes {
+                crate::keys::ICONS[doc.scenes[i].icon].0
+            } else if base {
+                Icon::Display
+            } else {
+                match layers[i].source {
+                    Source::Text(_) => Icon::Text,
+                    _ => Icon::Photo,
+                }
+            };
+            let label = if scenes {
+                &doc.scenes[i].name
+            } else if base {
+                &ui.target
+            } else {
+                layers[i].name()
+            };
+            self.c.icon(
+                icon,
+                row.x + 19.,
+                row.cy(),
+                17.,
+                if selected { BLUE } else { MUTED },
+            );
+            let reserve = if ui.live.is_some() {
+                9.
+            } else if scenes {
+                35.
+            } else if base {
+                72.
+            } else {
+                95.
+            };
+            self.c.fit_text(
+                rect(row.x + 37., row.y, row.w - 37. - reserve, row.h),
+                label,
+                13.5,
+                selected,
+                colour,
+            );
+            if ui.live.is_some() {
+                if scenes {
+                    self.hit(row, action);
+                }
+                continue;
+            }
+            self.hit(row, action);
+            if scenes && selected {
+                self.small(
+                    row.r() - 17.,
+                    row.cy(),
+                    Icon::More,
+                    Action::Open(Page::SceneOptions),
+                    BLUE,
+                );
+            } else if base {
+                self.small(
+                    row.r() - 49.,
+                    row.cy(),
+                    if doc.preview { Icon::Eye } else { Icon::Hidden },
+                    Action::TogglePreview,
+                    if doc.preview { BLUE } else { MUTED },
+                );
+                self.c.icon(Icon::More, row.r() - 17., row.cy(), 15., BLUE);
+            } else if !scenes {
+                self.small(
+                    row.r() - 77.,
+                    row.cy(),
+                    if layers[i].visible {
+                        Icon::Eye
+                    } else {
+                        Icon::Hidden
+                    },
+                    Action::Visible(i),
+                    MUTED,
+                );
+                self.small(
+                    row.r() - 47.,
+                    row.cy(),
+                    if layers[i].locked {
+                        Icon::Lock
+                    } else {
+                        Icon::Unlock
+                    },
+                    Action::Lock(i),
+                    MUTED,
+                );
+                self.small(
+                    row.r() - 17.,
+                    row.cy(),
+                    Icon::More,
+                    Action::Open(Page::LayerOptions(i)),
+                    MUTED,
+                );
+            }
+        }
+        if ui.live.is_none()
+            && n < ui.rows
+            && n < if scenes { MAX_SCENES } else { MAX_OVERLAYS + 1 }
+        {
+            let area = rect(r.x + 9., r.y + 54. + n as f32 * 39., r.w - 18., 34.);
+            let a = Action::Open(if scenes {
+                Page::AddScene
+            } else {
+                Page::AddSource
+            });
+            if self.over(a) {
+                self.c.fill(area, LIGHT);
+            }
+            self.c.icon(Icon::Plus, area.x + 18., area.cy(), 16., BLUE);
+            self.c.text(
+                area.x + 36.,
+                area.cy(),
+                if scenes { "New scene" } else { "Add source" },
+                13.,
+                true,
+                BLUE,
+            );
+            self.hit(area, a);
+        }
+    }
+    fn mixer(&mut self, ui: &Editor, r: Rect) {
+        let doc = &ui.doc;
+        self.panel(
+            r,
+            "Audio mixer",
+            Action::Open(if ui.live.is_some() {
+                Page::LiveAudio
+            } else {
+                Page::Audio
+            }),
+            Icon::Sliders,
+        );
+        let h = (r.h - 52.) / 2.;
+        for (i, on) in [doc.device, doc.mic].into_iter().enumerate() {
+            let y = r.y + 48. + i as f32 * h + h * 0.32;
+            let a = Action::Toggle(if i == 0 { Toggle::Device } else { Toggle::Mic });
+            let icon = match (i, on) {
+                (0, true) => Icon::Speaker,
+                (0, false) => Icon::Silent,
+                (_, true) => Icon::Mic,
+                (_, false) => Icon::Muted,
+            };
+            self.small(r.x + 25., y, icon, a, if on { BLUE } else { RED });
+            self.c.fit_text(
+                rect(r.x + 46., y - 12., r.w - 112., 24.),
+                if i == 0 {
+                    "Device sound"
+                } else if doc.microphone.is_empty() {
+                    "Microphone"
+                } else {
+                    ui.microphone_label(doc)
+                },
+                13.5,
+                true,
+                WHITE,
+            );
+            self.c.right(
+                r.r() - 17.,
+                y,
+                &format!("{}%", doc.gains[i]),
+                13.,
+                false,
+                MUTED,
+            );
+            let track = rect(r.x + 20., y + h * 0.35, r.w - 40., 4.);
+            self.c.fill(track, 0x3d424f);
+            let w = track.w * doc.gains[i] as f32 / 100.;
+            if w > 0. {
+                self.c
+                    .fill(rect(track.x, track.y, w, 4.), if on { BLUE } else { DIM });
+            }
+            self.c.fill(
+                rect(track.x + w - 3., track.cy() - 8., 6., 16.),
+                if on { WHITE } else { MUTED },
+            );
+            self.hit(
+                rect(track.x, track.cy() - 11., track.w, 22.),
+                Action::Gain(i),
+            );
+            if i == 0 {
+                self.c
+                    .fill(rect(r.x + 16., r.y + 48. + h, r.w - 32., 1.), BORDER);
+            }
+        }
+    }
+    fn controls(&mut self, ui: &Editor, r: Rect) {
+        let doc = &ui.doc;
+        let h = (r.h - 57.) / 4.;
+        let row = |i: f32| rect(r.x + 12., r.y + 54. + i * h, r.w - 24., h - 5.);
+        if let Some(live) = &ui.live {
+            self.panel(r, "Controls", Action::Recordings, Icon::Folder);
+            if live.stopping {
+                self.c.centre(row(0.), "Finishing files…", 14., true, MUTED);
+                return;
+            }
+            let label = match live.mode {
+                Mode::Record => "Stop recording",
+                Mode::Stream => "End stream",
+                Mode::Buffer => "Stop replay buffer",
+            };
+            self.button(row(0.), Some(Icon::Record), label, Action::Stop, true);
+            if doc.replay == 0
+                || live.replay_failed
+                || live.disk_failed
+                || live.saving
+                || live.buffered == 0
+            {
+                self.c.centre(
+                    row(1.),
+                    if doc.replay == 0 {
+                        "Replay off"
+                    } else if live.replay_failed || live.disk_failed {
+                        "Replay unavailable"
+                    } else if live.saving {
+                        "Saving replay…"
+                    } else {
+                        "Buffering…"
+                    },
+                    14.,
+                    false,
+                    MUTED,
+                );
+            } else {
+                self.button(
+                    row(1.),
+                    Some(Icon::Replay),
+                    "Save replay",
+                    Action::SaveReplay,
+                    false,
+                );
+            }
+            self.button(
+                row(2.),
+                Some(Icon::Sliders),
+                "Audio settings",
+                Action::Open(Page::LiveAudio),
+                false,
+            );
+        } else {
+            self.panel(r, "Controls", Action::Recordings, Icon::Folder);
+            self.button(
+                row(0.),
+                Some(Icon::Record),
+                "Start recording",
+                Action::Start(Mode::Record),
+                true,
+            );
+            if doc.outputs.active().next().is_some() {
+                self.button(
+                    row(1.),
+                    Some(Icon::Stream),
+                    "Start streaming",
+                    Action::Start(Mode::Stream),
+                    false,
+                );
+            } else {
+                self.button(
+                    row(1.),
+                    Some(Icon::Stream),
+                    "Stream setup",
+                    Action::Open(Page::Output),
+                    false,
+                );
+            }
+            if doc.replay == 0 {
+                self.button(
+                    row(2.),
+                    Some(Icon::Replay),
+                    "Set up replay",
+                    Action::Open(Page::Replay),
+                    false,
+                );
+            } else {
+                self.button(
+                    row(2.),
+                    Some(Icon::Replay),
+                    &format!("Start replay  ·  {}", TIMES[doc.replay]),
+                    Action::Start(Mode::Buffer),
+                    false,
+                );
+            }
+        }
+        let last = row(3.);
+        let half = (last.w - 6.) * 0.5;
+        let (name, action) = if ui.live.is_some() {
+            (
+                "Chat",
+                Action::Open(Page::Audience(crate::audience::Tab::Chat)),
+            )
+        } else {
+            ("Settings", Action::Open(Page::View))
+        };
+        self.button(
+            rect(last.x, last.y, half, last.h),
+            None,
+            name,
+            action,
+            false,
+        );
+        self.button(
+            rect(last.x + half + 6., last.y, half, last.h),
+            None,
+            "Events",
+            Action::Events,
+            false,
+        );
+    }
+    fn status(&mut self, b: Rect, ui: &Editor) {
+        let y = b.b() - 18.;
+        let q = ui.doc.quality();
+        self.c.icon(Icon::Display, 24., y, 16., MUTED);
+        self.c.text(
+            41.,
+            y,
+            &format!(
+                "{} × {}   ·   {} fps   ·   {}",
+                q.width,
+                q.height,
+                q.fps,
+                q.rate()
+            ),
+            12.5,
+            false,
+            MUTED,
+        );
+        self.c.fill(rect(273., y - 7., 1., 14.), BORDER);
+        self.c.text(289., y, TIERS[ui.doc.tier], 12.5, true, BLUE);
+        self.button(
+            rect(b.r() - 148., y - 14., 136., 28.),
+            Some(Icon::Chart),
+            "Performance",
+            Action::Open(Page::Performance),
+            false,
+        );
+        let warning = ui.visibility.warning().filter(|_| ui.message.is_empty());
+        if (warning.is_some() || !ui.message.is_empty()) && ui.page == Page::Studio {
+            self.c.fit_text(
+                rect(369., y - 12., b.w - 528., 24.),
+                warning.unwrap_or(&ui.message),
+                13.,
+                false,
+                if ui.error || warning.is_some() {
+                    RED
+                } else {
+                    MINT
+                },
+            );
+        } else {
+            self.c.right(
+                b.r() - 164.,
+                y,
+                &ui.doc.outputs.summary(),
+                12.5,
+                false,
+                MUTED,
+            );
+            self.c.icon(
+                if ui.doc.outputs.active().next().is_none() {
+                    Icon::Record
+                } else {
+                    Icon::Stream
+                },
+                b.r() - 177. - self.c.measure(&ui.doc.outputs.summary(), 12.5, false),
+                y,
+                16.,
+                MUTED,
+            );
+        }
+    }
+}
+impl Editor {
+    pub fn render(&mut self, c: &mut Canvas) {
+        let b = c.bounds();
+        c.clear(BASE);
+        let mut hits = std::mem::take(&mut self.hits);
+        hits.clear();
+        let mut v = View {
+            c,
+            hits,
+            hover: self.hover,
+            focus: self.focus,
+        };
+
+        if self.doc.preview || self.live.is_some() {
+            let h = (b.h * 0.29).clamp(193., 260.);
+            let dock_y = b.b() - h - 36.;
+            self.rows = ((h - 60.) / 39.).floor() as usize;
+            v.stage(self, rect(GUTTER, 0., b.w - 2. * GUTTER, dock_y));
+            let width = b.w - GUTTER * 5.;
+            let w1 = (width * 0.19).max(168.);
+            let w2 = width * 0.28;
+            let w4 = (width * 0.23).max(198.);
+            let w3 = width - w1 - w2 - w4;
+            v.list(self, rect(GUTTER, dock_y, w1, h), true);
+            v.list(self, rect(2. * GUTTER + w1, dock_y, w2, h), false);
+            v.mixer(self, rect(3. * GUTTER + w1 + w2, dock_y, w3, h));
+            v.controls(self, rect(b.w - GUTTER - w4, dock_y, w4, h));
+        } else {
+            self.stages = [Rect::default(); 2];
+            self.layer_rects.iter_mut().for_each(Vec::clear);
+            let top = GUTTER;
+            let h = b.h - top - 36.;
+            self.rows = ((h - 60.) / 39.).floor() as usize;
+            let width = b.w - 4. * GUTTER;
+            let left = width * 0.26;
+            let right = width * 0.34;
+            let mid = width - left - right;
+            let x = b.w - GUTTER - right;
+            let mix = (h - GUTTER) * 0.5;
+            v.list(self, rect(GUTTER, top, left, h), true);
+            v.list(self, rect(2. * GUTTER + left, top, mid, h), false);
+            v.mixer(self, rect(x, top, right, mix));
+            v.controls(self, rect(x, top + mix + GUTTER, right, mix));
+        }
+        v.status(b, self);
+        if self.page != Page::Studio {
+            v.hits.clear();
+            if let Page::Audience(t) = self.page {
+                v.audience_dialog(self, b, t);
+            } else if let Page::Obs(t) = self.page {
+                v.obs_dialog(self, b, t);
+            } else if self.page == Page::Updates {
+                v.updates(self, b);
+            } else if self.page == Page::Performance {
+                v.performance(self, b);
+            } else {
+                v.dialog(self, b);
+            }
+        }
+        self.hits = v.hits;
+    }
+}
+impl View<'_> {
+    fn field(&mut self, r: Rect, field: Field) {
+        self.c.border(
+            r,
+            0x14161b,
+            if self.focus == Some(Action::Field(field)) {
+                BLUE
+            } else {
+                0x3e424e
+            },
+        );
+        self.hit(
+            rect(r.x + 12., r.cy() - 11., r.w - 24., 22.),
+            Action::Field(field),
+        );
+    }
+    fn dialog(&mut self, ui: &Editor, b: Rect) {
+        self.c.tint(b, 0x030407, 165);
+        use Page::*;
+        let (title, height) = match ui.page {
+            Output | Audio | Replay | Profile(_) | Hardware | Keys | SceneKeys(_) | Page::View => {
+                ("Settings", 536.)
+            }
+            Targets => (
+                match ui.source_list {
+                    SourceList::All => "Choose a display or window",
+                    SourceList::Displays => "Display capture",
+                    SourceList::Windows => "Window capture",
+                },
+                463.,
+            ),
+            LiveAudio => ("Live audio", 369.),
+            AddSource => ("Add source", 377.),
+            AddScene => ("New scene", 220.),
+            Rename => ("Rename scene", 220.),
+            SceneOptions => ("Scene options", 358.),
+            RemoveScene => ("Delete scene?", 196.),
+            RemoveLayer(_) => ("Remove source?", 196.),
+            LayerOptions(_) => ("Source options", 362.),
+            EditText(_) => ("Edit text", 220.),
+            AddText => ("Add text", 220.),
+            Studio | Obs(_) | Performance | Updates | Audience(_) => return,
+        };
+        let rail = if ui.draft.is_some() { 190. } else { 0. };
+        let w = if ui.draft.is_some() {
+            566. + rail
+        } else {
+            454.
+        };
+        let dialog = rect(b.cx() - w / 2., b.cy() - height / 2., w, height);
+        let x = dialog.x + 24. + rail;
+        let y = dialog.y + 76.;
+        let width = w - 48. - rail;
+        let right = x + width;
+        let bottom = dialog.b() - 64.;
+        let mid = |dy: f32, h: f32| rect(x, y + dy, width, h);
+        let small = |dy: f32| rect(x, y + dy, width, 42.);
+        self.c.border(dialog, DIALOG, 0x393d49);
+        self.c
+            .text(dialog.x + 24., dialog.y + 35., title, 19., true, WHITE);
+        self.small(
+            right - 8.,
+            dialog.y + 35.,
+            Icon::Close,
+            Action::Close,
+            MUTED,
+        );
+        self.c
+            .fill(rect(dialog.x + 1., y - 10., w - 2., 1.), BORDER);
+        if let Some(doc) = &ui.draft {
+            let tabs = [
+                ("Preview", Page::View),
+                ("Recording", Profile(crate::outputs::RECORDING)),
+                ("Streaming", Output),
+                ("Audio", Audio),
+                ("Replay", Replay),
+                ("Keybinds", Keys),
+                ("PC check", Hardware),
+                ("Chat & events", Audience(crate::audience::Tab::Chat)),
+                ("Alert designer", Audience(crate::audience::Tab::Overlay)),
+                ("OBS import", Obs(crate::obs::Tab::Home)),
+                ("Updates", Updates),
+            ];
+            let active = match ui.page {
+                Profile(n) if n < crate::outputs::SLOTS => Output,
+                SceneKeys(_) => Keys,
+                p => p,
+            };
+            self.c.fill(
+                rect(dialog.x + rail, dialog.y + 1., 1., dialog.h - 2.),
+                BORDER,
+            );
+            for (i, (label, page)) in tabs.iter().enumerate() {
+                let r = rect(
+                    dialog.x + 10.,
+                    y + i as f32 * 39. + if i >= 7 { 12. } else { 0. },
+                    rail - 20.,
+                    36.,
+                );
+                let a = Action::Open(*page);
+                let selected = *page == active;
+                if selected {
+                    self.c.fill(r, BLUE_BG);
+                    self.c.fill(rect(r.x, r.y, 3., r.h), BLUE);
+                    self.c.text(x, dialog.y + 35., label, 18., true, WHITE);
+                } else if self.over(a) {
+                    self.c.fill(r, LIGHT);
+                }
+                self.c.text(
+                    r.x + 14.,
+                    r.cy(),
+                    label,
+                    14.,
+                    selected,
+                    if selected { BLUE } else { WHITE },
+                );
+                if *page == Updates && matches!(ui.updates, crate::updates::State::Ready(_)) {
+                    self.c.right(r.r() - 10., r.cy(), "Ready", 12., true, MINT);
+                }
+                self.hit(r, a);
+            }
+            self.c
+                .fill(rect(dialog.x + 20., y + 275., rail - 40., 1.), BORDER);
+            if let Profile(slot) = ui.page {
+                let out = &doc.outputs;
+                let local = slot == crate::outputs::RECORDING;
+                let site = if local { 0 } else { out.streams[slot].site };
+                let p = out.get(slot);
+                self.button(
+                    rect(x, y, 116., 37.),
+                    Some(Icon::Back),
+                    "Outputs",
+                    Action::Open(Output),
+                    false,
+                );
+                let label = if local {
+                    "Recording & replays".to_string()
+                } else {
+                    format!("Output {}", slot + 1)
+                };
+                self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
+                self.c.right(right, y + 18., &p.label(), 13., false, BLUE);
+                let mut editable = true;
+                if local {
+                    self.c
+                        .text(x, y + 64., "Recording quality", 14., true, WHITE);
+                    let mut labels = vec!["Custom".to_owned()];
+                    let mut values = vec![None];
+                    for (i, d) in out.active() {
+                        labels.push(format!("{} · {}", i + 1, SITES[d.site]));
+                        values.push(Some(i));
+                    }
+                    let choices: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+                    self.segments(
+                        small(82.),
+                        &choices,
+                        values
+                            .iter()
+                            .position(|v| *v == out.followed())
+                            .unwrap_or(0),
+                        |i| Action::Follow(values[i]),
+                    );
+                    editable = out.followed().is_none();
+                    self.c.text(
+                        x,
+                        y + 151.,
+                        if editable {
+                            "Full recording and replay will use this profile."
+                        } else {
+                            "Shares the selected stream's video and sound."
+                        },
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                } else {
+                    self.segments(
+                        small(53.),
+                        &["Off", "Twitch", "YouTube", "Custom"],
+                        site,
+                        Action::Site,
+                    );
+                    if site != 0 {
+                        let space = if site == 3 { width / 2. + 8. } else { 0. };
+                        if site == 3 {
+                            self.c
+                                .text(x, y + 117., "Server URL without key", 13., false, MUTED);
+                            self.field(rect(x, y + 132., width / 2. - 8., 38.), Field::Server);
+                        }
+                        self.c.text(
+                            x + space,
+                            y + 117.,
+                            "Stream key · leave blank to keep",
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        self.field(rect(x + space, y + 132., width - space, 38.), Field::Key);
+                    } else {
+                        editable = false;
+                        self.c.centre(
+                            mid(120., 60.),
+                            "Select a service to turn on this output.",
+                            14.,
+                            false,
+                            MUTED,
+                        );
+                    }
+                }
+                if editable {
+                    self.c.text(x, y + 196., "Canvas", 13., false, MUTED);
+                    self.segments(
+                        rect(x + 122., y + 178., width - 122., 36.),
+                        &["Wide 16:9", "Vertical 9:16"],
+                        p.vertical as usize,
+                        |i| Action::Orientation(i == 1),
+                    );
+                    self.c.text(x, y + 239., "Resolution", 13., false, MUTED);
+                    let res = ["720p", "1080p", "1440p"];
+                    self.segments(
+                        rect(x + 122., y + 221., width - 122., 36.),
+                        &res[..if site == 1 { 2 } else { 3 }],
+                        (p.lines / 360 - 2) as usize,
+                        |i| Action::Resolution(720 + 360 * i as u32),
+                    );
+                    self.c.text(x, y + 282., "Frame rate", 13., false, MUTED);
+                    self.segments(
+                        rect(x + 122., y + 264., width - 122., 36.),
+                        &["30 fps", "60 fps"],
+                        (p.fps == 60) as usize,
+                        |i| Action::Fps(30 + 30 * i as u32),
+                    );
+                    self.c.text(x, y + 325., "Bitrate", 13., false, MUTED);
+                    for (offset, change) in [(0., -1000), (54., -250), (292., 250), (346., 1000)] {
+                        self.button(
+                            rect(x + 122. + offset, y + 307., 50., 36.),
+                            None,
+                            &format!("{change:+}"),
+                            Action::Bitrate(change),
+                            false,
+                        );
+                    }
+                    self.c.centre(
+                        rect(x + 230., y + 307., 181., 36.),
+                        &format!("{} kbps", p.kbps),
+                        14.,
+                        true,
+                        BLUE,
+                    );
+                    self.c.text(
+                        x,
+                        y + 361.,
+                        if site == 1 {
+                            "Twitch limit · 1080p at 6,000 kbps"
+                        } else if p.automatic {
+                            "Using device defaults"
+                        } else {
+                            "Custom quality"
+                        },
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                    self.button(
+                        rect(right - 144., y + 348., 144., 32.),
+                        None,
+                        "Use defaults",
+                        Action::Automatic,
+                        false,
+                    );
+                }
+            } else {
+                if !matches!(ui.page, Page::View | Audio) {
+                    let sub = match ui.page {
+                        Output => "Set the device mode and choose each stream’s video quality.",
+                        Hardware => "Test these settings on this PC before recording.",
+                        Replay => "Save recent video or recover an interrupted recording.",
+                        _ => "Set global shortcuts for capture and scene changes.",
+                    };
+                    self.c.text(x, y + 21., sub, 14., false, MUTED);
+                }
+                match ui.page {
+                    Page::View => {
+                        self.c.text(x, y + 21., "Canvas layout", 14., true, WHITE);
+                        self.segments(
+                            rect(x + 152., y, width - 152., 40.),
+                            &["Wide 16:9", "Wide + 9:16"],
+                            doc.vertical as usize,
+                            |i| Action::Layout(i == 1),
+                        );
+                        self.switch(
+                            small(53.),
+                            "Show editor preview",
+                            doc.preview,
+                            Action::TogglePreview,
+                            true,
+                        );
+                        self.c.text(x, y + 129., "Resolution", 14., true, WHITE);
+                        self.segments(
+                            rect(x + 152., y + 110., width - 152., 38.),
+                            &["Source", "1080p", "720p", "540p"],
+                            [0, 1080, 720, 540]
+                                .iter()
+                                .position(|v| *v == doc.preview_lines)
+                                .unwrap_or(0),
+                            |i| Action::PreviewSize([0, 1080, 720, 540][i]),
+                        );
+                        self.c.text(x, y + 179., "Frame rate", 14., true, WHITE);
+                        self.segments(
+                            rect(x + 152., y + 160., width - 152., 38.),
+                            &["Auto", "15 fps", "30 fps", "60 fps"],
+                            [0, 15, 30, 60]
+                                .iter()
+                                .position(|v| *v == doc.preview_fps)
+                                .unwrap_or(0),
+                            |i| Action::PreviewRate([0, 15, 30, 60][i]),
+                        );
+                        self.c.text(x,y+222.,&format!("Up to {} fps in the editor. Set saved video quality under Recording.",doc.editor_fps()),13.,false,MUTED);
+                        self.c.fill(mid(246., 1.), BORDER);
+                        self.switch(
+                            small(256.),
+                            "Show cursor in preview and capture",
+                            doc.cursor,
+                            Action::ToggleCursor,
+                            true,
+                        );
+                        self.switch(
+                            small(304.),
+                            "Hide studio on primary display",
+                            doc.hide_on_primary,
+                            Action::HideOnPrimary,
+                            true,
+                        );
+                        self.c.text(
+                            x,
+                            y + 365.,
+                            "Ask Windows to exclude this window from screenshots and recordings.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                    }
+                    Output => {
+                        self.c.text(x, y + 74., "Device tier", 14., true, WHITE);
+                        self.segments(
+                            rect(x + 96., y + 55., width - 96., 38.),
+                            &TIERS,
+                            doc.tier,
+                            Action::Tier,
+                        );
+                        for i in 0..=crate::outputs::RECORDING {
+                            let row = mid(107. + i as f32 * 49., 45.);
+                            let a = Action::Open(Profile(i));
+                            let local = i == crate::outputs::RECORDING;
+                            let enabled = local || doc.outputs.streams[i].site != 0;
+                            let name = if local {
+                                "Recording".to_owned()
+                            } else if !enabled {
+                                format!("Output {}", i + 1)
+                            } else {
+                                format!("{}  ·  {}", i + 1, SITES[doc.outputs.streams[i].site])
+                            };
+                            self.c.fill(row, if self.over(a) { LIGHT } else { CARD });
+                            self.c.icon(
+                                if local { Icon::Record } else { Icon::Stream },
+                                x + 21.,
+                                row.cy(),
+                                17.,
+                                if enabled { BLUE } else { MUTED },
+                            );
+                            self.c.text(x + 40., row.cy(), &name, 14., true, WHITE);
+                            self.c.right(
+                                right - 46.,
+                                row.cy(),
+                                &if enabled {
+                                    doc.outputs.get(i).label()
+                                } else {
+                                    "Add destination".into()
+                                },
+                                13.,
+                                false,
+                                if enabled { MUTED } else { BLUE },
+                            );
+                            self.c.icon(
+                                if enabled { Icon::Edit } else { Icon::Plus },
+                                right - 22.,
+                                row.cy(),
+                                16.,
+                                BLUE,
+                            );
+                            self.hit(row, a);
+                        }
+                        let count = doc.groups().len();
+                        let limited = doc.tier == 0 && count > 1;
+                        let info = if limited {
+                            "Potato supports one profile. Match quality and canvas.".into()
+                        } else {
+                            format!(
+                                "{} video {}   ·   {:.2} Mbps upload before overhead",
+                                count,
+                                if count == 1 { "encoder" } else { "encoders" },
+                                doc.upload_kbps() as f32 / 1000.
+                            )
+                        };
+                        self.c.text(
+                            x,
+                            y + 322.,
+                            &info,
+                            13.,
+                            false,
+                            if limited { RED } else { MUTED },
+                        );
+                        if doc.outputs.active().next().is_none() {
+                            self.button(
+                                rect(x, y + 343., 244., 36.),
+                                None,
+                                "Try three-output example",
+                                Action::Example,
+                                false,
+                            );
+                        }
+                        self.button(
+                            rect(right - 186., y + 343., 186., 36.),
+                            Some(Icon::Chart),
+                            "Check my PC",
+                            if ui.checking {
+                                Action::Open(Hardware)
+                            } else {
+                                Action::CheckPc
+                            },
+                            false,
+                        );
+                    }
+                    Keys | SceneKeys(_) => {
+                        use crate::keys::*;
+                        let row = |v: &mut Self, i: usize, r: Rect, name: &str| {
+                            let b = doc.bindings().nth(i).flatten();
+                            let a = Action::Listen(i);
+                            let capture = ui.listening == Some(i);
+                            let label = if capture {
+                                "Press keys…".into()
+                            } else {
+                                b.map_or_else(|| "Set shortcut".into(), Binding::label)
+                            };
+                            let pad = rect(r.r() - 243., r.y + 2., 208., r.h - 4.);
+                            v.c.fit_text(
+                                rect(r.x + 5., r.y, r.w - 260., r.h),
+                                name,
+                                14.,
+                                false,
+                                WHITE,
+                            );
+                            v.c.fill(
+                                pad,
+                                if capture {
+                                    BLUE_BG
+                                } else if v.over(a) {
+                                    LIGHT
+                                } else {
+                                    CARD
+                                },
+                            );
+                            v.c.centre(
+                                pad,
+                                &label,
+                                13.,
+                                true,
+                                if capture || b.is_none() { BLUE } else { WHITE },
+                            );
+                            v.hit(pad, a);
+                            if b.is_some() || capture {
+                                v.small(r.r() - 14., r.cy(), Icon::Close, Action::Clear(i), MUTED);
+                            }
+                        };
+                        if let SceneKeys(index) = ui.page {
+                            let scene = &doc.scenes[index];
+                            self.button(
+                                rect(x, y + 58., 103., 34.),
+                                Some(Icon::Back),
+                                "All keys",
+                                Action::Open(Keys),
+                                false,
+                            );
+                            self.c.fit_text(
+                                rect(x + 118., y + 58., width - 208., 34.),
+                                &scene.name,
+                                15.,
+                                true,
+                                WHITE,
+                            );
+                            let count = doc.scenes.len();
+                            if count > 1 {
+                                self.small(
+                                    right - 55.,
+                                    y + 76.,
+                                    Icon::Up,
+                                    Action::Open(SceneKeys((index + count - 1) % count)),
+                                    BLUE,
+                                );
+                                self.small(
+                                    right - 16.,
+                                    y + 76.,
+                                    Icon::Down,
+                                    Action::Open(SceneKeys((index + 1) % count)),
+                                    BLUE,
+                                );
+                            }
+                            row(self, SCENES + index, mid(108., 42.), "Switch to this scene");
+                            self.c.text(x, y + 178., "Scene icon", 14., true, WHITE);
+                            let w = (width + 6.) / 4.;
+                            for (i, (icon, label)) in ICONS.iter().enumerate() {
+                                let r = rect(
+                                    x + w * (i % 4) as f32,
+                                    y + 198. + 68. * (i / 4) as f32,
+                                    w - 6.,
+                                    62.,
+                                );
+                                let a = Action::SceneIcon(i);
+                                let ink = if scene.icon == i { BLUE } else { MUTED };
+                                self.c.fill(
+                                    r,
+                                    if scene.icon == i {
+                                        BLUE_BG
+                                    } else if self.over(a) {
+                                        LIGHT
+                                    } else {
+                                        CARD
+                                    },
+                                );
+                                self.c.icon(*icon, r.cx(), r.y + 20., 21., ink);
+                                self.c.centre(
+                                    rect(r.x, r.y + 34., r.w, 22.),
+                                    label,
+                                    12.5,
+                                    true,
+                                    ink,
+                                );
+                                self.hit(r, a);
+                            }
+                            if ui.message.is_empty() {
+                                self.c.text(
+                                    x,
+                                    y + 356.,
+                                    "Select a scene to give it a shortcut and an icon.",
+                                    13.,
+                                    false,
+                                    MUTED,
+                                );
+                            }
+                        } else {
+                            self.switch(
+                                rect(x, y + 57., 248., 38.),
+                                "Global shortcuts",
+                                doc.shortcuts.enabled,
+                                Action::EnableKeys,
+                                true,
+                            );
+                            self.button(
+                                rect(right - 229., y + 57., 229., 38.),
+                                Some(Icon::Layers),
+                                "Scene keys & icons",
+                                Action::Open(SceneKeys(doc.active)),
+                                false,
+                            );
+                            for (i, label) in ACTIONS.iter().enumerate() {
+                                row(self, i, mid(105. + i as f32 * 36., 36.), label);
+                            }
+                            if ui.message.is_empty() {
+                                self.c.text(
+                                    x,
+                                    y + 372.,
+                                    "Click a shortcut, then press the keys. Use × to clear.",
+                                    13.,
+                                    false,
+                                    MUTED,
+                                );
+                            }
+                        }
+                    }
+                    Hardware => {
+                        if ui.checking {
+                            self.c.centre(
+                                mid(105., 42.),
+                                "Checking your graphics card and video encoder…",
+                                16.,
+                                true,
+                                BLUE,
+                            );
+                            self.c.centre(
+                                mid(154., 36.),
+                                "Your screen stays private. No stream will start.",
+                                13.,
+                                false,
+                                MUTED,
+                            );
+                        } else if let Some(report) = &ui.report {
+                            let hw = &report.hardware;
+                            self.c.fit_text(mid(56.,25.),&format!("{} CPU cores    ·    {:.1} GB RAM    ·    {:.1} GB video memory",hw.cores,hw.ram_mb as f32/1024.,hw.vram_mb as f32/1024.),14.,true,WHITE);
+                            self.c.fit_text(mid(85., 22.), &hw.gpu, 13., false, MUTED);
+                            self.c
+                                .fit_text(mid(109., 22.), &hw.encoder, 13., false, MUTED);
+                            if !report.reason.is_empty() {
+                                self.c
+                                    .fit_text(mid(178., 36.), &report.reason, 14., false, RED);
+                            }
+                            if let Some(plan) = &report.suggestion {
+                                self.c.text(
+                                    x,
+                                    y + 156.,
+                                    &format!("Suggested · {}", TIERS[plan.tier]),
+                                    15.,
+                                    true,
+                                    BLUE,
+                                );
+                                self.c.right(
+                                    right,
+                                    y + 156.,
+                                    if report.current_passed {
+                                        "Current settings also passed"
+                                    } else {
+                                        "Current settings need changes"
+                                    },
+                                    12.5,
+                                    false,
+                                    if report.current_passed { MINT } else { MUTED },
+                                );
+                                let mut dy = 180.;
+                                for (i, d) in plan.outputs.active() {
+                                    self.c.text(
+                                        x,
+                                        y + dy,
+                                        &format!("{} · {}", i + 1, SITES[d.site]),
+                                        13.,
+                                        true,
+                                        WHITE,
+                                    );
+                                    self.c.right(
+                                        right,
+                                        y + dy,
+                                        &d.profile.label(),
+                                        13.,
+                                        false,
+                                        WHITE,
+                                    );
+                                    dy += 24.;
+                                }
+                                if doc.full || doc.replay != 0 {
+                                    self.c
+                                        .text(x, y + dy, "Recording & replay", 13., true, WHITE);
+                                    self.c.right(
+                                        right,
+                                        y + dy,
+                                        &plan.outputs.local().label(),
+                                        13.,
+                                        false,
+                                        WHITE,
+                                    );
+                                }
+                                self.c.text(
+                                    x,
+                                    y + 285.,
+                                    &format!(
+                                        "{} hardware {} · {:.2} Mbps upload before overhead",
+                                        plan.sessions,
+                                        if plan.sessions == 1 {
+                                            "encoder"
+                                        } else {
+                                            "encoders"
+                                        },
+                                        plan.upload_kbps as f32 / 1000.
+                                    ),
+                                    13.,
+                                    false,
+                                    MUTED,
+                                );
+                                self.c.text(x,y+311.,"Tests encoder startup only. Upload speed and game FPS can vary.",13.,false,MUTED);
+                                self.button(
+                                    rect(right - 238., y + 337., 238., 40.),
+                                    Some(Icon::Check),
+                                    "Use suggested settings",
+                                    Action::Recommend,
+                                    true,
+                                );
+                            }
+                            self.button(
+                                rect(x, y + 337., 156., 40.),
+                                None,
+                                "Run again",
+                                Action::CheckPc,
+                                false,
+                            );
+                        } else {
+                            self.c.centre(
+                                mid(91., 42.),
+                                "Find settings for this PC",
+                                18.,
+                                true,
+                                WHITE,
+                            );
+                            self.c.centre(
+                                mid(143., 32.),
+                                "Check CPU cores, memory and graphics, then try your outputs",
+                                14.,
+                                false,
+                                MUTED,
+                            );
+                            self.c.centre(
+                                mid(170., 32.),
+                                "together. Nothing is recorded, uploaded or changed.",
+                                14.,
+                                false,
+                                MUTED,
+                            );
+                            self.button(
+                                rect(x + (width - 190.) / 2., y + 239., 190., 44.),
+                                Some(Icon::Chart),
+                                "Check my PC",
+                                Action::CheckPc,
+                                true,
+                            );
+                        }
+                    }
+                    Audio => {
+                        self.switch(
+                            small(0.),
+                            "Device sound",
+                            doc.device,
+                            Action::Toggle(Toggle::Device),
+                            true,
+                        );
+                        self.switch(
+                            small(45.),
+                            "Clean game sound",
+                            doc.game,
+                            Action::Toggle(Toggle::Game),
+                            doc.device,
+                        );
+                        self.c.text(
+                            x + 8.,
+                            y + 106.,
+                            "Leave this off to preserve music and game effects.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        self.c.fill(mid(132., 1.), BORDER);
+                        self.switch(
+                            small(145.),
+                            "Microphone",
+                            doc.mic,
+                            Action::Toggle(Toggle::Mic),
+                            true,
+                        );
+                        self.button(
+                            rect(x, y + 196., 45., 38.),
+                            None,
+                            "‹",
+                            Action::Microphone(-1),
+                            false,
+                        );
+                        self.button(
+                            rect(right - 45., y + 196., 45., 38.),
+                            None,
+                            "›",
+                            Action::Microphone(1),
+                            false,
+                        );
+                        self.c.fit_text(
+                            rect(x + 60., y + 196., width - 120., 38.),
+                            ui.microphone_label(doc),
+                            14.,
+                            true,
+                            BLUE,
+                        );
+                        self.switch(
+                            small(246.),
+                            "Noise cancelling",
+                            doc.clean,
+                            Action::Toggle(Toggle::Clean),
+                            doc.mic,
+                        );
+                        if doc.tier != 0 {
+                            self.switch(
+                                small(295.),
+                                "Strong noise cancelling",
+                                doc.strong,
+                                Action::Toggle(Toggle::Strong),
+                                doc.mic && doc.clean,
+                            );
+                        }
+                        self.c.text(
+                            x + 8.,
+                            y + 360.,
+                            if doc.strong {
+                                "Strong noise cancelling downloads a model on first use."
+                            } else {
+                                "Reopen Audio to refresh connected microphones."
+                            },
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                    }
+                    Replay => {
+                        let fix = rect(x, bottom, 213., 42.);
+                        if let Some(percent) = ui.repairing {
+                            self.button(
+                                fix,
+                                None,
+                                &format!("Cancel repair · {percent}%"),
+                                Action::Repair,
+                                false,
+                            );
+                        } else {
+                            self.button(
+                                fix,
+                                Some(Icon::Clock),
+                                "Fix MP4 timeline",
+                                Action::Repair,
+                                false,
+                            );
+                        }
+                        self.c.text(x, y + 78., "Replay length", 14., true, WHITE);
+                        for (i, label) in TIMES.iter().enumerate().take(LIMIT[doc.tier] + 1) {
+                            let slot = rect(
+                                x + (i % 4) as f32 * (width + 8.) / 4.,
+                                y + 98. + (i / 4) as f32 * 49.,
+                                (width - 24.) / 4.,
+                                41.,
+                            );
+                            self.button(slot, None, label, Action::Replay(i), i == doc.replay);
+                        }
+                        self.c.text(
+                            x,
+                            y + 212.,
+                            &format!(
+                                "{} supports up to {} of replay on disk.",
+                                TIERS[doc.tier], TIMES[LIMIT[doc.tier]]
+                            ),
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        self.c.fill(mid(241., 1.), BORDER);
+                        self.switch(
+                            small(253.),
+                            "Full recording",
+                            doc.full,
+                            Action::Toggle(Toggle::Full),
+                            doc.outputs.active().next().is_some() || doc.replay != 0,
+                        );
+                        self.c.text(
+                            x + 8.,
+                            y + 318.,
+                            &format!(
+                                "About {} MB per minute at this quality.",
+                                (doc.outputs.local().kbps + doc.quality().audio / 1000) * 60
+                                    / 8_000
+                            ),
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        if doc.outputs.active().next().is_none() && doc.replay == 0 {
+                            self.c.text(
+                                x + 8.,
+                                y + 348.,
+                                "Enable replay to record clips only.",
+                                13.,
+                                false,
+                                BLUE,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.button(
+                rect(right - 146., bottom, 146., 42.),
+                None,
+                if ui.page == Hardware {
+                    "Back to outputs"
+                } else {
+                    "Save settings"
+                },
+                if ui.page == Hardware {
+                    Action::Open(Output)
+                } else {
+                    Action::Apply
+                },
+                ui.page != Hardware,
+            );
+            self.button(
+                rect(right - 257., bottom, 100., 42.),
+                None,
+                "Cancel",
+                Action::Close,
+                false,
+            );
+        } else {
+            let option =
+                |v: &mut Self, i: f32, icon: Icon, name: &str, a: Action, enabled: bool| {
+                    let r = mid(4. + i * 54., 50.);
+                    if enabled {
+                        if v.over(a) {
+                            v.c.fill(r, BORDER);
+                        }
+                        v.hit(r, a);
+                    }
+                    let ink = if !enabled {
+                        DIM
+                    } else if icon == Icon::Trash {
+                        RED
+                    } else {
+                        WHITE
+                    };
+                    v.c.icon(
+                        icon,
+                        x + 19.,
+                        r.cy(),
+                        19.,
+                        if ink == WHITE { BLUE } else { ink },
+                    );
+                    v.c.text(x + 44., r.cy(), name, 14., false, ink);
+                };
+            match ui.page {
+                Targets => {
+                    self.c.text(
+                        x,
+                        y + 15.,
+                        match ui.source_list {
+                            SourceList::Displays => {
+                                "Use this monitor for the screen and device sound."
+                            }
+                            _ => "Window capture includes sound from that app only.",
+                        },
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                    if ui.targets.is_empty() {
+                        self.c.centre(
+                            mid(95., 42.),
+                            "No matching sources found.",
+                            14.,
+                            true,
+                            WHITE,
+                        );
+                        self.button(
+                            mid(155., 40.),
+                            None,
+                            "Refresh",
+                            Action::Browse(ui.source_list),
+                            false,
+                        );
+                    }
+                    for (n, (id, name)) in ui
+                        .targets
+                        .iter()
+                        .enumerate()
+                        .skip(ui.target_offset)
+                        .take(6)
+                        .enumerate()
+                    {
+                        let row = mid(38. + n as f32 * 44., 41.);
+                        if self.over(Action::Target(id)) {
+                            self.c.fill(row, LIGHT);
+                        }
+                        self.c.icon(
+                            if ui.source_list == SourceList::Windows {
+                                Icon::Window
+                            } else {
+                                Icon::Display
+                            },
+                            x + 16.,
+                            row.cy(),
+                            18.,
+                            BLUE,
+                        );
+                        self.c.fit_text(
+                            rect(x + 38., row.y, width - 46., row.h),
+                            name,
+                            14.,
+                            false,
+                            if name == &ui.target { BLUE } else { WHITE },
+                        );
+                        self.hit(row, Action::Target(id));
+                    }
+                    self.switch(
+                        rect(x + 126., bottom, width - 252., 37.),
+                        "Show cursor",
+                        ui.doc.cursor,
+                        Action::ToggleCursor,
+                        true,
+                    );
+                    if ui.target_offset > 0 {
+                        self.button(
+                            rect(x, bottom, 104., 37.),
+                            None,
+                            "Previous",
+                            Action::MoreTargets(false),
+                            false,
+                        );
+                    }
+                    if ui.target_offset + 6 < ui.targets.len() {
+                        self.button(
+                            rect(right - 104., bottom, 104., 37.),
+                            None,
+                            "Next",
+                            Action::MoreTargets(true),
+                            false,
+                        );
+                    }
+                }
+                LiveAudio => {
+                    let s = &ui.doc;
+                    for (i, (label, toggle, value, on)) in [
+                        ("Device sound", Toggle::Device, s.device, true),
+                        ("Clean game sound", Toggle::Game, s.game, s.device),
+                        ("Microphone", Toggle::Mic, s.mic, true),
+                        ("Noise cancelling", Toggle::Clean, s.clean, s.mic),
+                        (
+                            "Strong noise cancelling",
+                            Toggle::Strong,
+                            s.strong,
+                            s.mic && s.clean,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if i == 4 && s.tier == 0 {
+                            break;
+                        }
+                        self.switch(
+                            mid(i as f32 * 46., 44.),
+                            label,
+                            value,
+                            Action::Toggle(toggle),
+                            on,
+                        );
+                    }
+                }
+                AddSource => {
+                    let room = ui.doc.scene().layers.len() < MAX_OVERLAYS;
+                    for (i, (icon, label, desc, a)) in [
+                        (
+                            Icon::Display,
+                            "Display capture",
+                            "Choose a monitor as the main picture",
+                            Action::Browse(SourceList::Displays),
+                        ),
+                        (
+                            Icon::Window,
+                            "Window capture",
+                            "Choose a game or another open app",
+                            Action::Browse(SourceList::Windows),
+                        ),
+                        (
+                            Icon::Photo,
+                            "Picture",
+                            "Choose a PNG logo or frame",
+                            Action::Picture,
+                        ),
+                        (
+                            Icon::Text,
+                            "Text",
+                            "A caption or channel name",
+                            Action::Open(AddText),
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let row = mid(5. + i as f32 * 64., 63.);
+                        let room = room || matches!(a, Action::Browse(_));
+                        if room {
+                            self.hit(row, a);
+                            if self.over(a) {
+                                self.c.fill(row, BORDER);
+                            }
+                        }
+                        self.c
+                            .icon(icon, x + 20., row.cy(), 22., if room { BLUE } else { DIM });
+                        self.c.text(
+                            x + 48.,
+                            row.cy() - 10.,
+                            label,
+                            15.,
+                            true,
+                            if room { WHITE } else { DIM },
+                        );
+                        self.c
+                            .text(x + 48., row.cy() + 11., desc, 13., false, MUTED);
+                        self.c.icon(Icon::Plus, right - 13., row.cy(), 18., MUTED);
+                    }
+                    if !room {
+                        self.c.text(
+                            x,
+                            bottom + 32.,
+                            "Remove a layer before adding another.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                    }
+                }
+                SceneOptions => {
+                    option(self, 0., Icon::Edit, "Rename", Action::Open(Rename), true);
+                    option(
+                        self,
+                        1.,
+                        Icon::Copy,
+                        "Duplicate scene",
+                        Action::Duplicate,
+                        ui.doc.scenes.len() < MAX_SCENES,
+                    );
+                    option(
+                        self,
+                        2.,
+                        Icon::Gamepad,
+                        "Shortcut & icon",
+                        Action::Open(SceneKeys(ui.doc.active)),
+                        true,
+                    );
+                    option(
+                        self,
+                        3.,
+                        Icon::Trash,
+                        "Delete scene",
+                        Action::Open(RemoveScene),
+                        ui.doc.scenes.len() > 1,
+                    );
+                }
+                LayerOptions(i) => {
+                    let layer = &ui.doc.scene().layers[i];
+                    option(
+                        self,
+                        0.,
+                        Icon::Edit,
+                        "Edit text",
+                        Action::Open(EditText(i)),
+                        matches!(layer.source, Source::Text(_)) && !layer.locked,
+                    );
+                    option(
+                        self,
+                        1.,
+                        Icon::Up,
+                        "Move forward",
+                        Action::Move(i, true),
+                        i > 0 && !layer.locked,
+                    );
+                    option(
+                        self,
+                        2.,
+                        Icon::Down,
+                        "Move backward",
+                        Action::Move(i, false),
+                        i + 1 < ui.doc.scene().layers.len() && !layer.locked,
+                    );
+                    option(
+                        self,
+                        3.,
+                        Icon::Trash,
+                        "Remove source",
+                        Action::Open(RemoveLayer(i)),
+                        !layer.locked,
+                    );
+                }
+                RemoveScene | RemoveLayer(_) => {
+                    self.c.text(
+                        x,
+                        y + 16.,
+                        "This removes the layout item. Your files stay on disk.",
+                        14.,
+                        false,
+                        MUTED,
+                    );
+                    self.button(
+                        rect(right - 109., bottom, 109., 42.),
+                        None,
+                        "Remove",
+                        Action::Delete,
+                        true,
+                    );
+                    self.button(
+                        rect(right - 220., bottom, 100., 42.),
+                        None,
+                        "Cancel",
+                        Action::Close,
+                        false,
+                    );
+                }
+                _ => {
+                    self.field(mid(4., 42.), Field::Name);
+                    let room = ui.page != AddScene || ui.doc.scenes.len() < MAX_SCENES;
+                    if room {
+                        self.button(
+                            rect(right - 105., bottom, 105., 42.),
+                            None,
+                            "Done",
+                            Action::Apply,
+                            true,
+                        );
+                    } else {
+                        self.c
+                            .text(x, y + 65., "Up to 48 scenes per studio.", 13., false, MUTED);
+                    }
+                }
+            }
+        }
+        if !ui.message.is_empty() {
+            self.c.fit_text(
+                rect(
+                    x,
+                    if ui.draft.is_some() {
+                        bottom - 19.
+                    } else {
+                        dialog.b() - 34.
+                    },
+                    width,
+                    20.,
+                ),
+                &ui.message,
+                12.5,
+                false,
+                if ui.error { RED } else { MINT },
+            );
+        }
+    }
+}

@@ -1,31 +1,123 @@
-# Capture Studio
+# Studio editor
 
-A lightweight screen **recording** and **live streaming** app for **Android** (Flutter + Kotlin), **iPhone** (Swift)
-and **Windows** (Rust).
-It's based on the streaming and recording features of Destinova (falcum-source/voice-app), and it must run well on
-low-end hardware ("potato mode").
+The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
-- Stream to Twitch, YouTube or any RTMP/RTMPS server.
-- Record the whole session, or keep a replay buffer and save the last N seconds as a clip.
-- The device's own sound plus the microphone, with optional noise removal.
-- An image overlay (logo, frame, text) drawn into the video.
+## Windows layout check
 
-## What's in here
+1. Under Scenes, choose New scene and enter a name. The three dots offer Rename, Duplicate and Delete.
+2. Under **Add source**, use **Display capture** or **Window capture** to replace the main picture. Use **Text** or **Picture** to add an overlay. Drag the overlay on the canvas. Drag its lower right handle to resize it. An overlay’s eye hides that layer from the video. The lock prevents movement, and the menu changes the stacking order.
+3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
+4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
+5. The editor displays the chosen screen or window on both canvases. Turning off **Show editor preview** or using the eye beside the display under **Sources** reclaims the canvas area. The selected display or window is still captured. **Show editor preview** brings the canvas back. You can also change this under **Settings → Preview**. It starts on and remembers your choice. Select the display row to change sources. Drag a text or PNG overlay across the live picture to check placement.
+6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes and 8 overlay layers per scene. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
 
-| Path | What it is |
-|---|---|
-| `CHATGPT_PROMPT.md` | The prompt to paste into ChatGPT to build the app from this repo. |
-| `docs/ARCHITECTURE.md` | How the app is put together, per platform, and which existing library each part uses. |
-| `docs/POTATO_MODE.md` | The performance rules: what keeps it light on weak phones and PCs. |
-| `docs/FROM_DESTINOVA.md` | Map of the reference code: what each file does and what to keep or leave out. |
-| `reference/destinova/` | Code copied **unchanged** from Destinova that already works in production. Read it, port it, don't build it as-is. |
-| `app/`, `windows/`, `ios/` | The apps (to be created). |
+## Settings in Controls
 
-## Libraries already proven in Destinova
+The sidebar groups Preview, Recording, Streaming, Audio, Replay, Keybinds and PC check. Save draft changes before opening Chat & events, Alert designer, OBS import or Updates. The folder button in Controls opens your recordings.
 
-- **Android:** RootEncoder (`com.github.pedroSG94.RootEncoder:library:2.8.2`, from JitPack): RTMP and MediaCodec
-  hardware encoding.
-- **iPhone:** HaishinKit `1.9.9` (RTMP) in a ReplayKit Broadcast Upload Extension.
-- **Windows:** Destinova's own Media Foundation hardware encoders (H.264 and AV1 on NVIDIA, AMD and Intel, with a
-  bitrate cap), Windows.Graphics.Capture, and per-app sound capture through the application loopback API.
-- **Noise removal:** RNNoise (C, small, runs on any CPU).
+- **Preview** controls the editor only for resolution and frame rate. Auto targets up to 15 fps on Potato and 30 on Normal or Strong. Choose 15, 30 or 60 fps, and Source, 1080p, 720p or 540p. Scaling preserves proportions, never enlarges and falls back to native size if the GPU rejects scaling. A faster target can increase GPU use. Actual cadence depends on Windows, the driver and the source.
+- **Recording** selects the local file and replay profile. Use Custom to choose canvas, resolution, frame rate and bitrate separately from the stream. **Streaming** selects the device tier and each destination. Start recording, streaming and buffering from Controls.
+- **Audio** selects device sound, filters and microphone. Use the arrows to select Windows default or a particular active input, then enable Microphone and save. Reopen Audio to refresh devices. A missing selected mic needs attention. Reconnect or select another input. Changing your default will not redirect a pinned mic.
+
+When another app or Snipping Tool takes focus the visible editor keeps updating. Opening settings, minimizing, recording, buffering or streaming stops the preview. If Windows interrupts it, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
+
+By default, screenshots and screen recordings include Capture Studio. A preview of the same monitor may show the window repeated inside itself. To keep it out of captures, open **Settings → Preview → Hide studio on primary display** and save. Windows applies this to the entire studio window while most of it is on the primary monitor. Move it to another monitor to show it again. The option depends on Windows and the capture program. Verify it with a screenshot before opening private information.
+
+Use **Settings → Preview → Show cursor in preview and capture** or the source picker. In window mode the separate cursor follows the pointer over the chosen window, including when its content is still. Move off that window and it should disappear. The choice lasts across restarts and applies to the preview and the movie. Windows may include a pointer in the screen image itself. The switch can only hide a separate pointer on supported systems. A game’s own crosshair stays visible. Older inverting pointers use a high-contrast approximation. If your graphics card runs out of layers, Capture Studio prioritizes the screen and scene above a separate cursor.
+
+Full displays use Windows Desktop Duplication on compatible graphics adapters. A window, rotated screen or monitor driven by a different GPU may use Windows Graphics Capture. If Windows offers borderless capture, choose Allow to remove the system outline. Windows can still require it depending on version, permission, package support or other capture apps.
+
+The UI renders on demand. Inter is distributed under [the SIL Open Font License](../windows/assets/OFL.txt). The two font files are static weights 450 and 630 generated from the Google Fonts Inter variable font at optical size 14.
+
+For a headless layout check, run `cargo run --example preview -- OUTPUT_DIRECTORY` inside windows/ with an existing directory. Run `cargo test --locked` for scene placement, persistence, limits and settings checks.
+
+## Windows outputs and PC check
+
+- Open **Settings → Streaming**. Use any of the three slots for Twitch, YouTube or a custom server. Each slot has a separate key in Windows Credential Manager. The first slot preserves the old key. Use different keys for different broadcasts on the same service.
+- Choose the canvas, resolution, frame rate and bitrate separately. With no streams selected, **Try three-output example** fills in editable sample settings. **Recording** can follow a stream or have its own settings. Replay uses that recording profile. Removing portrait switches destinations to wide and preserves source placements.
+- **Check my PC** reads physical CPU cores, memory, graphics adapter and video memory. It tries to start the current combination of Media Foundation hardware H.264 encoders together, then tries suggested settings. It uses D3D11 surfaces with constant bitrate. No screen capture, network traffic or test file is needed.
+- **Use suggested settings** changes the draft. Review individual outputs, then choose **Save settings**. Cancel discards the draft. The first launch chooses a tier automatically. A later check never changes saved settings on its own.
+- The check measures encoder startup. It cannot predict game performance, temperature or available upload speed. The upload estimate includes audio for each destination. Allow extra capacity for network overhead. A missing encoder needs a compatible graphics driver and Windows media features.
+- The studio shares an encoder across identical profiles. Each distinct combination requires another hardware encoder. Potato mode allows one. If the driver rejects multiple sessions, the check tries to share quality between outputs with matching orientations. It keeps all the destinations and canvas choices.
+
+## Shortcuts and scene icons
+
+In **Settings → Keybinds** click an assignment and press the new keys. Escape stops listening. The × clears a shortcut. Save settings to register changes. The global switch releases all shortcuts without forgetting them. A scene's three-dot menu offers **Shortcut & icon**. Duplicating copies the icon and leaves the new shortcut empty.
+
+| Default keys | Action |
+| --- | --- |
+| Ctrl + Shift + F6 | Previous scene |
+| Ctrl + Shift + F7 | Next scene |
+| Ctrl + Shift + F8 | Save replay when buffering |
+| Ctrl + Shift + F9 | Mute or unmute microphone |
+
+Direct scene selection, device mute, recording and show studio are unassigned initially. Function keys except F12 can stand alone. For letters, numbers, arrows and other navigation keys add Ctrl or Alt. Windows can reserve combinations. If registration fails, pick another combination. The app uses the Windows global shortcut API with repeat disabled. It installs no keyboard hook.
+
+## Record and save replays on Windows
+
+1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the display row under **Sources**. Select a display for desktop sound or a window for sound from that app and its child processes. Windows app audio needs build 20348 or later. If it's unavailable, the app leaves that track silent and tells you. Your other apps stay private. The source resets to the primary display when you restart.
+2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
+3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
+4. **Start recording** always makes a full local file. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
+5. The app checks available space first. It writes recoverable pieces while recording, finishes the MP4 timeline at stop, and removes temporary replay pieces when their last handle closes. Saving a clip copies encoded samples without encoding them again. If Windows reports a thermal zone at 85 °C, the app caps the session at 30 fps, lowers the target rate by 30% and pauses filters until the reading falls to 75 °C. Many Windows PCs expose no usable temperature counter.
+
+For a reproducible file check with FFmpeg and ffprobe installed, run `cargo test --locked --test record -- --include-ignored --nocapture` from the Windows source folder. The test generates a synthetic video and tone on the test machine, then decodes and checks a full file and two overlapping clips. This test never reads the desktop or microphone.
+
+On Windows with Media Foundation installed, run `cargo test --locked --test player -- --ignored --nocapture`. This asks the Windows MP4 reader to report the length of an eight-second recording, replay and repaired copy. It seeks to the middle, near the end and back to the beginning, checking that the playback clock advances after each jump. It uses a generated black frame and silence. No screen access, account or FFmpeg installation is needed.
+
+If replay fails while a full recording is active, the studio keeps writing the full file when possible. A failure of the recording drive itself can affect both outputs. A stopped stream, failed replay or silent audio encoder has a separate warning. Wait for the full MP4 filename before closing the studio. The text performance report includes refused runtime bitrate requests. A refusal leaves the frame budget active while the app retries at increasing intervals.
+
+## Fix a recording with a stuck progress bar
+
+New Windows recordings and replays get a duration and seek index as they finish. Stop capture and wait for the save message before opening the MP4. Play it in Media Player and drag the progress bar halfway through and near the end. Audio and video should resume together.
+
+For a file made with an earlier Capture Studio build, open **Settings → Replay → Fix MP4 timeline**. Pick the original MP4 and wait for **Saved Repaired-…**. Open the new file beside the original. It needs room for a second copy, keeps the encoded video and audio unchanged, and leaves the original alone. The button shows the percentage copied. To stop, choose **Cancel repair**. Closing the studio cancels an unfinished copy. If the last sample was cut short, the app saves the complete samples and tells you what it skipped. It cannot replace missing video or fix unrelated MP4s.
+
+## Stream to multiple destinations
+
+1. Open **Settings → Streaming**. Choose each destination, paste its own key and choose its canvas, resolution, frame rate and bitrate. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
+2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set Recording to follow one output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
+3. Save settings, check the selected screen or window, then click **Start streaming** when ready to publish. The live screen shows how many outputs are connected. Windows checks for missing keys, changed custom endpoints and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
+4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to finish all outputs and save the local recording if enabled.
+
+The local streaming test uses two FFmpeg listeners on loopback. Run `cargo test --locked --test record -- --include-ignored --nocapture` with FFmpeg and ffprobe. On a Unix development host with OpenSSL, `cargo test --locked --lib encrypted_publish -- --ignored` also tests certificate rejection, the protected handshake, metadata and media delivery. None of these tests contact a streaming platform.
+
+## Bring scenes and video settings over from OBS
+
+- In OBS choose **Scene Collection → Export**. In Capture Studio open **Settings → OBS import → Scene collection** and choose the JSON file. Review the scene names and skipped items. Close the preview to cancel or choose **Import editable copy**. Existing scenes stay in place. The studio fits 48 scenes with eight overlays each.
+- Check the imported text and local PNG layers. Keep the original PNGs in place. Complex transforms, fonts and effects can look different. Choose the display or window again before you go live. Browser sources, cameras, audio routing, filters and plugin code stay in OBS. This build never runs OBS plugins.
+- Open **Settings → OBS import → Video profile** and select the profile’s `basic.ini` (usually under `%APPDATA%\obs-studio\basic\profiles`). Leave `streamEncoder.json` beside it for Advanced mode. Select an output or Recording, check the suggested size, frame rate and bitrate, then choose **Apply quality**. The app fits these to the nearest supported settings. A portrait profile adds the vertical canvas. Your service and keys stay unchanged.
+- As a quick check, cancel once and reopen the same collection. After importing, edit the new title and restart. You should see your edit in Capture Studio and the original in OBS.
+
+## Measure performance
+
+Open **Performance** in the bottom bar during capture or after stopping. Choose **Save text report**, then **Open folder** to find the text file in Videos → Capture Studio. It contains readings only. Screen contents, file names, server URLs, keys and scene text stay out of the report.
+
+CPU shows Capture Studio’s share of the whole PC. Memory is its working set. Thermal zone is the hottest reading Windows provides. The video rate counts matching encodes once. Each active upload shows its own audio and video rate. Drops appear separately at the encoder, disk and each stream, because different outputs can lose the same frame. The display pauses when the app is in the background. After returning, the rate covers the interval since the last visible sample. For a useful comparison, save one report while playing at the default quality and one with fewer distinct formats.
+
+## Update the Windows app
+
+Extract this ZIP once into a folder you can write to and open `capture-studio.exe`. **Automatic updates are on.** Windows checks for a newer stable GitHub release at launch and every 30 minutes while idle. The app downloads and verifies the new EXE in the background. Recording, streaming, replay buffering and MP4 repair take priority. Interrupted downloads retry when that work finishes.
+
+**Update ready** means the next normal close installs the new EXE after recording finishes. Open Capture Studio as usual next time. You can also use **Settings → Updates → Install and restart** while idle, or **Check for updates** to retry. Local builds, workflow artifacts, drafts and prereleases are ignored. If no stable release has been published, there is nothing to install.
+
+Only the official GitHub repository's stable Windows x64 release is accepted. The app checks the exact file size and SHA-256 supplied by GitHub over HTTPS, the Windows program format and the on-disk file during installation. This trusts the project's release account. There is no independent publisher signature. For rollback, open the `Capture-Studio-previous-…exe` copy beside the app. Automatic updates pause in that copy. Settings, stream keys, clips and full recordings stay in their usual locations.
+
+## Audience, chat and alerts
+
+Open **Controls → Settings → Chat & events → Accounts** while idle. These read connections work independently of the stream destinations and keys.
+
+- **Twitch** needs a public client ID from the [Twitch developer console](https://dev.twitch.tv/console/apps). Use a Public application with the device code flow. The developer can set `CAPTURE_TWITCH_CLIENT_ID` at build time to prefill it. Choose **Connect Twitch**, open Twitch and enter the short code. Approve only the channels and scopes you expect. Capture Studio reads your channel’s count, chat, follow, subscription, bits and raid events. A missing permission can leave some events unavailable. Disconnect removes the local login. You can also revoke access in Twitch.
+- **YouTube** needs a [Google Cloud API key](https://console.cloud.google.com/apis/credentials) restricted to **YouTube Data API v3**. Enable that API for the project. Enter the key and one or two public watch links or video IDs, separated by a space. Save, and replace the links when your broadcasts change. Private or members-only chats need extra authorization and are outside this version. Chat is subject to Google’s quota and polling interval.
+- For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and authorize read-only access in the browser. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
+- **Chat → Test connection** reads connected feeds without recording or broadcasting. It uses API quota. Close Audience or choose **End test** when finished. Saved feeds also connect while streaming. Subscriber checks run about once a minute per connected channel. The initial result is a baseline. Only newly reported public subscriptions can generate events. Google can delay updates, hide private subscribers or omit events after a long gap or more than 50 new subscribers between checks.
+- **Controls → Events** opens a separate window. Move it beside a game or onto a second monitor. Use the wheel to review the last 200 events in memory. Opening the window alone does not connect accounts. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
+
+## Alert designer
+
+Open **Settings → Alert designer**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
+
+- **Design** offers Modern, Classic, Neon and Minimal, accent presets, a 2–15 second duration and nine positions. Chat and the active alert share the same position.
+- **Text & media** lets you change the five colours, select a PNG, and set a title with {name} and {event}. Click **Set title** to apply it. Leave it blank to inherit. Choose Off, Chime or a 16-bit PCM WAV (mono or stereo, 8–192 kHz, up to 5 MiB, first five seconds). Keep linked files in place. Use **Test sound** while idle and keep volume low. Playing sound through a captured device can be heard in a recording.
+- **Show combined chat** and **Show combined alerts** start off. **Allow combined overlays during Twitch simulcasts** is a separate choice. Review the current platform rules before enabling it. Public graphics go to streamed video and any recording or replay sharing that video. Alert audio goes to the shared mix, including the local recording even with a separate video profile. Disabling an event in the designer hides its pop-up and sound. Its message can still appear in chat.
+- The GPU layer updates at most once per second. Bursts can skip older pop-ups. Moderation cannot erase past video. Keep the studio and Events window off the captured display or test **Settings → Preview → Hide studio on primary display** before sharing anything private. A display capture can show either window even when overlays are off.

@@ -1,0 +1,930 @@
+use crate::{draw::*, studio::*};
+use std::path::{Path, PathBuf};
+use tiny_skia::Pixmap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Studio,
+    Targets,
+    Obs(crate::obs::Tab),
+    LiveAudio,
+    Performance,
+    Updates,
+    Audience(crate::audience::Tab),
+    Output,
+    Profile(usize),
+    Hardware,
+    Keys,
+    SceneKeys(usize),
+    Audio,
+    View,
+    Replay,
+    AddSource,
+    SceneOptions,
+    AddScene,
+    Rename,
+    AddText,
+    EditText(usize),
+    RemoveScene,
+    RemoveLayer(usize),
+    LayerOptions(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceList {
+    All,
+    Displays,
+    Windows,
+}
+impl SourceList {
+    pub fn accepts(self, pid: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Displays => pid == 0,
+            Self::Windows => pid != 0,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Server,
+    Key,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Full,
+    Device,
+    Mic,
+    Clean,
+    Game,
+    Strong,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Obs(crate::obs::Command),
+    Start(crate::live::Mode),
+    Stop,
+    SaveReplay,
+    SaveReport,
+    Update(crate::updates::Command),
+    Audience(crate::audience::Command),
+    Targets,
+    Browse(SourceList),
+    Target(usize),
+    MoreTargets(bool),
+    Open(Page),
+    Close,
+    Apply,
+    SelectScene(usize),
+    SelectLayer(Option<usize>),
+    Resize(usize),
+    Toggle(Toggle),
+    Layout(bool),
+    TogglePreview,
+    PreviewRate(u32),
+    PreviewSize(u32),
+    Microphone(i32),
+    Events,
+    HideOnPrimary,
+    RetryPreview,
+    ToggleCursor,
+    Gain(usize),
+    Site(usize),
+    Orientation(bool),
+    Resolution(u32),
+    Fps(u32),
+    Bitrate(i32),
+    Automatic,
+    Follow(Option<usize>),
+    Example,
+    CheckPc,
+    Recommend,
+    Listen(usize),
+    Clear(usize),
+    EnableKeys,
+    SceneIcon(usize),
+    Tier(usize),
+    Replay(usize),
+    Visible(usize),
+    Lock(usize),
+    Move(usize, bool),
+    Picture,
+    Duplicate,
+    Delete,
+    Scroll(bool, i32),
+    Recordings,
+    Repair,
+    Field(Field),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    PickObs(crate::obs::Pick),
+    Start(crate::live::Mode),
+    Stop,
+    SaveReplay,
+    SaveReport,
+    Update(crate::updates::Command),
+    Audience(crate::audience::Command),
+    Targets(SourceList),
+    Target(usize),
+    None,
+    Redraw,
+    Persist,
+    ChoosePicture,
+    Recordings,
+    Repair,
+    ApplySettings,
+    Events,
+    CheckPc,
+}
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub area: Rect,
+    pub action: Action,
+}
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub action: Action,
+    pub x: f32,
+    pub y: f32,
+    pub from: Rect,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Preview {
+    #[default]
+    Paused,
+    Starting,
+    Visible,
+    Failed,
+}
+
+// Windows may refuse either change. A failure says nothing about whether
+// the studio is currently excluded, so never advertise it as protected.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowVisibility {
+    #[default]
+    Visible,
+    Hidden,
+    Failed {
+        hide: bool,
+        retry_at: std::time::Instant,
+    },
+}
+impl WindowVisibility {
+    pub fn sync(
+        &mut self,
+        hide: bool,
+        force: bool,
+        now: std::time::Instant,
+        request: impl FnOnce(bool) -> bool,
+    ) {
+        match *self {
+            Self::Visible if !hide => return,
+            Self::Hidden if hide && !force => return,
+            Self::Failed {
+                hide: previous,
+                retry_at,
+            } if hide == previous && !force && now < retry_at => return,
+            _ => {}
+        }
+        *self = if !request(hide) {
+            Self::Failed {
+                hide,
+                retry_at: now + std::time::Duration::from_secs(1),
+            }
+        } else if hide {
+            Self::Hidden
+        } else {
+            Self::Visible
+        };
+    }
+
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Failed { hide: true, .. } => {
+                Some("Windows couldn’t hide the studio. It may show in captures.")
+            }
+            Self::Failed { hide: false, .. } => Some("Windows couldn’t restore studio visibility."),
+            _ => None,
+        }
+    }
+}
+pub struct Editor {
+    pub preview: Preview,
+    pub visibility: WindowVisibility,
+    pub obs: crate::obs::Workspace,
+    pub audience: crate::audience::Desk,
+    pub updates: crate::updates::State,
+    pub auto_updates: bool,
+    pub microphones: Vec<(String, String)>,
+    pub performance: crate::performance::Performance,
+    pub live: Option<crate::live::Live>,
+    pub target: String,
+    pub targets: Vec<String>,
+    pub source_list: SourceList,
+    pub target_offset: usize,
+    pub doc: Studio,
+    pub page: Page,
+    pub selected: Option<usize>,
+    pub scene_offset: usize,
+    pub source_offset: usize,
+    pub rows: usize,
+    pub hits: Vec<Hit>,
+    pub hover: Option<Action>,
+    pub focus: Option<Action>,
+    pub stages: [Rect; 2],
+    pub side: usize,
+    pub layer_rects: [Vec<Rect>; 2],
+    pub drag: Option<Drag>,
+    pub message: String,
+    pub error: bool,
+    pub draft: Option<Studio>,
+    pub checking: bool,
+    pub repairing: Option<u8>,
+    pub listening: Option<usize>,
+    pub report: Option<crate::check::Report>,
+    images: Vec<(PathBuf, Option<Pixmap>)>,
+}
+pub fn picture(path: &Path) -> Option<Pixmap> {
+    use std::io::Read;
+    // Inspect IHDR before allocating pixels. Restrict decoded overlays as well as file size.
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    file.take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 8 * 1024 * 1024 || bytes.len() < 24 {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4_194_304 {
+        return None;
+    }
+    Pixmap::decode_png(&bytes).ok()
+}
+impl Editor {
+    pub fn new(doc: Studio) -> Self {
+        let mut ui = Self {
+            obs: Default::default(),
+            preview: Preview::Paused,
+            visibility: WindowVisibility::Visible,
+            live: None,
+            performance: Default::default(),
+            updates: Default::default(),
+            auto_updates: true,
+            microphones: Vec::new(),
+            audience: Default::default(),
+            target: "Primary display".into(),
+            targets: vec![],
+            source_list: SourceList::All,
+            target_offset: 0,
+            scene_offset: doc.active,
+            doc,
+            page: Page::Studio,
+            selected: None,
+            source_offset: 0,
+            rows: 4,
+            hits: Vec::with_capacity(64),
+            hover: None,
+            focus: None,
+            stages: [Rect::default(); 2],
+            side: 0,
+            layer_rects: Default::default(),
+            drag: None,
+            message: String::new(),
+            error: false,
+            draft: None,
+            checking: false,
+            repairing: None,
+            listening: None,
+            report: None,
+            images: vec![],
+        };
+        ui.load_images();
+        ui
+    }
+    pub fn microphone_label(&self, doc: &Studio) -> &str {
+        if doc.microphone.is_empty() {
+            return "Windows default";
+        }
+        self.microphones
+            .iter()
+            .find(|(id, _)| id == &doc.microphone)
+            .map_or("Device unavailable", |(_, name)| name.as_str())
+    }
+    pub fn load_images(&mut self) {
+        self.images.clear();
+        // Keep only this scene in memory. Refuse unreasonable combined image budgets.
+        let mut used = 0;
+        for layer in &self.doc.scene().layers {
+            if let Source::Picture(path) = &layer.source {
+                if self.images.iter().any(|(p, _)| p == path) {
+                    continue;
+                }
+                let img =
+                    picture(path).filter(|image| image.data().len() + used <= 32 * 1024 * 1024);
+                if let Some(img) = &img {
+                    used += img.data().len();
+                }
+                self.images.push((path.clone(), img));
+            }
+        }
+    }
+    pub fn image(&self, path: &Path) -> Option<&Pixmap> {
+        self.images
+            .iter()
+            .find(|(p, _)| p == path)
+            .and_then(|(_, v)| v.as_ref())
+    }
+    pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(x, y))
+            .map(|h| h.action)
+    }
+    pub fn area(&self, action: Action) -> Option<Rect> {
+        self.hits
+            .iter()
+            .find(|h| h.action == action)
+            .map(|h| h.area)
+    }
+    pub fn next_focus(&mut self, back: bool) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let n = self.hits.len();
+        let i = self.hits.iter().position(|h| Some(h.action) == self.focus);
+        let next = if back {
+            (i.unwrap_or(0) + n - 1) % n
+        } else {
+            i.map_or(0, |i| (i + 1) % n)
+        };
+        self.focus = Some(self.hits[next].action);
+    }
+    pub fn notice(&mut self, text: &str, error: bool) {
+        self.message = text.to_owned();
+        self.error = error;
+    }
+    pub fn open(&mut self, page: Page) {
+        self.page = page;
+        if let Page::Audience(tab) = page {
+            self.audience.offset = 0;
+            self.audience.view(tab == crate::audience::Tab::Alerts);
+        }
+        if page != Page::Obs(crate::obs::Tab::Scenes) {
+            self.obs.collection = None;
+        }
+        if page != Page::Obs(crate::obs::Tab::Profile) {
+            self.obs.profile = None;
+        }
+        self.listening = None;
+        self.focus = None;
+        self.hover = None;
+        self.drag = None;
+        self.notice("", false);
+        if matches!(
+            page,
+            Page::Output
+                | Page::Audio
+                | Page::View
+                | Page::Replay
+                | Page::Profile(_)
+                | Page::Hardware
+                | Page::Keys
+                | Page::SceneKeys(_)
+        ) {
+            self.draft.get_or_insert_with(|| self.doc.clone());
+        } else {
+            self.draft = None;
+            self.report = None;
+        }
+    }
+    pub fn assign(&mut self, key: crate::keys::Binding) {
+        if let (Some(i), Some(doc)) = (self.listening, self.draft.as_mut()) {
+            match doc.bind(i, Some(key)) {
+                Ok(()) => {
+                    self.listening = None;
+                    self.notice("", false);
+                }
+                Err(e) => self.notice(&e, true),
+            }
+        }
+    }
+    pub fn slot(&self) -> Option<usize> {
+        if let Page::Profile(i @ 0..=2) = self.page {
+            Some(i)
+        } else {
+            None
+        }
+    }
+    pub fn edit_value(&self, field: Field) -> String {
+        match field {
+            Field::Server if self.page == Page::Audience(crate::audience::Tab::Accounts) => {
+                self.doc.audience.videos.join(" ")
+            }
+            Field::Server => self
+                .slot()
+                .map(|i| {
+                    self.draft.as_ref().unwrap_or(&self.doc).outputs.streams[i]
+                        .server
+                        .clone()
+                })
+                .unwrap_or_default(),
+            Field::Key => String::new(),
+            Field::Name => match self.page {
+                Page::Audience(crate::audience::Tab::Accounts) => {
+                    option_env!("CAPTURE_TWITCH_CLIENT_ID")
+                        .unwrap_or_default()
+                        .into()
+                }
+                Page::Audience(crate::audience::Tab::Overlay) => {
+                    self.doc.audience.rules[self.audience.kind].title.clone()
+                }
+                Page::Rename => self.doc.scene().name.clone(),
+                Page::EditText(i) => self.doc.scene().layers[i].name().to_owned(),
+                Page::AddScene => Self::next_name(&self.doc),
+                _ => String::new(),
+            },
+        }
+    }
+    fn next_name(doc: &Studio) -> String {
+        (1..=MAX_SCENES + 1)
+            .map(|i| format!("Scene {i}"))
+            .find(|name| !doc.scenes.iter().any(|s| &s.name == name))
+            .unwrap()
+    }
+    pub fn reset_scene(&mut self) {
+        self.select_scene(self.doc.active);
+    }
+    fn select_scene(&mut self, i: usize) {
+        self.doc.active = i;
+        self.selected = None;
+        self.source_offset = 0;
+        self.scene_offset = self
+            .scene_offset
+            .min(i)
+            .max((i + 1).saturating_sub(self.rows));
+        self.load_images();
+    }
+    pub fn add_picture(&mut self, path: PathBuf) -> Effect {
+        if picture(&path).is_none() {
+            self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
+            return Effect::Redraw;
+        }
+        self.doc.add_layer(Source::Picture(path.clone()));
+        self.load_images();
+        if self.image(&path).is_none() || self.images.iter().any(|p| p.1.is_none()) {
+            self.doc.scene_mut().layers.remove(0);
+            self.load_images();
+            self.notice("Check missing pictures or use smaller images.", true);
+            return Effect::Redraw;
+        }
+        self.source_offset = 0;
+        self.selected = Some(0);
+        self.open(Page::Studio);
+        Effect::Persist
+    }
+    pub fn action(&mut self, action: Action, input: &str) -> Effect {
+        use Action::*;
+        if self.live.is_some()
+            && !matches!(
+                action,
+                Stop | SaveReplay
+                    | Events
+                    | SelectScene(_)
+                    | Open(
+                        Page::LiveAudio
+                            | Page::Performance
+                            | Page::Audience(
+                                crate::audience::Tab::Chat
+                                    | crate::audience::Tab::Alerts
+                                    | crate::audience::Tab::Overlay
+                            )
+                    )
+                    | Audience(_)
+                    | SaveReport
+                    | Close
+                    | Toggle(_)
+                    | Scroll(_, _)
+                    | Recordings
+            )
+        {
+            return Effect::None;
+        }
+        self.notice("", false);
+        let draft = self.draft.is_some();
+        if matches!(
+            action,
+            Action::Tier(_)
+                | Action::Site(_)
+                | Action::Follow(_)
+                | Action::Example
+                | Action::Automatic
+                | Action::Bitrate(_)
+                | Action::Resolution(_)
+                | Action::Fps(_)
+                | Action::Orientation(_)
+                | Action::Replay(_)
+                | Action::Toggle(crate::editor::Toggle::Full)
+        ) {
+            self.report = None;
+        }
+        let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
+        match action {
+            Obs(cmd) => {
+                return self.obs_command(cmd).unwrap_or_else(|e| {
+                    self.notice(&e, true);
+                    Effect::Redraw
+                })
+            }
+            Start(mode) => return Effect::Start(mode),
+            Stop => return Effect::Stop,
+            SaveReplay => return Effect::SaveReplay,
+            SaveReport => return Effect::SaveReport,
+            Update(cmd) => return Effect::Update(cmd),
+            Audience(cmd) => return self.audience_command(cmd),
+            Events => return Effect::Events,
+            PreviewRate(v) => doc.preview_fps = v,
+            PreviewSize(v) => doc.preview_lines = v,
+            Microphone(delta) => {
+                let index = self
+                    .microphones
+                    .iter()
+                    .position(|(id, _)| id == &doc.microphone)
+                    .map_or(0, |i| i + 1);
+                let next =
+                    (index as i32 + delta).rem_euclid(self.microphones.len() as i32 + 1) as usize;
+                doc.microphone = next
+                    .checked_sub(1)
+                    .map(|i| self.microphones[i].0.clone())
+                    .unwrap_or_default();
+            }
+            Targets => return Effect::Targets(SourceList::All),
+            Browse(list) => return Effect::Targets(list),
+            Target(i) => return Effect::Target(i),
+            MoreTargets(forward) => {
+                self.target_offset = if forward {
+                    (self.target_offset + 6).min(self.targets.len().saturating_sub(1))
+                } else {
+                    self.target_offset.saturating_sub(6)
+                };
+                return Effect::Redraw;
+            }
+            Open(page) => {
+                self.open(page);
+                return Effect::Redraw;
+            }
+            Close => {
+                self.open(Page::Studio);
+                return Effect::Redraw;
+            }
+            Apply => {
+                if draft {
+                    return Effect::ApplySettings;
+                }
+                let name = input.trim();
+                if name.is_empty() {
+                    self.notice("Enter a name or some text.", true);
+                    return Effect::Redraw;
+                }
+                match self.page {
+                    Page::AddScene | Page::Rename => {
+                        if doc.scenes.iter().enumerate().any(|(i, s)| {
+                            s.name.eq_ignore_ascii_case(name)
+                                && (self.page == Page::AddScene || i != doc.active)
+                        }) {
+                            self.notice("That scene name is taken.", true);
+                            return Effect::Redraw;
+                        }
+                        if self.page == Page::Rename {
+                            doc.scene_mut().name = name.into();
+                        } else if doc.scenes.len() < MAX_SCENES {
+                            doc.scenes.push(Scene::new(name.into()));
+                            let i = doc.scenes.len() - 1;
+                            self.select_scene(i);
+                        }
+                    }
+                    Page::AddText => {
+                        doc.add_layer(Source::Text(name.to_string()));
+                        self.selected = Some(0);
+                        self.source_offset = 0;
+                    }
+                    Page::EditText(i) => {
+                        doc.scene_mut().layers[i].source = Source::Text(name.to_owned())
+                    }
+                    _ => return Effect::None,
+                }
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            SelectScene(i) => {
+                self.select_scene(i);
+                return Effect::Persist;
+            }
+            SelectLayer(i) => {
+                self.selected = i;
+                return Effect::Redraw;
+            }
+            RetryPreview => {
+                self.preview = Preview::Paused;
+                return Effect::Redraw;
+            }
+            HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
+            ToggleCursor => doc.cursor = !doc.cursor,
+            TogglePreview => {
+                self.preview = Preview::Paused;
+                doc.preview = !doc.preview;
+                if !draft && !doc.preview {
+                    self.message = "Editor preview off. Capture still uses this source.".into();
+                }
+            }
+            Layout(vertical) => {
+                if !vertical {
+                    doc.outputs.wide_only();
+                }
+                doc.vertical = vertical;
+                self.side = 0;
+            }
+            Site(i) => {
+                if let Page::Profile(slot @ 0..=2) = self.page {
+                    let d = &mut doc.outputs.streams[slot];
+                    d.site = i;
+                }
+            }
+            Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | Automatic => {
+                if let Page::Profile(i) = self.page {
+                    let p = doc.outputs.edit(i);
+                    if !matches!(action, Orientation(_)) {
+                        p.automatic = action == Automatic;
+                    }
+                    match action {
+                        Orientation(v) => p.vertical = v,
+                        Resolution(lines) => p.lines = lines,
+                        Fps(fps) => p.fps = fps,
+                        Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
+                        _ => {}
+                    }
+                }
+            }
+            Follow(i) => doc.outputs.follow = i,
+            Example => doc.outputs.example(),
+            Listen(i) => {
+                self.listening = if self.listening == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+                return Effect::Redraw;
+            }
+            Clear(i) => {
+                let _ = doc.bind(i, None);
+                self.listening = None;
+            }
+            EnableKeys => {
+                doc.shortcuts.enabled = !doc.shortcuts.enabled;
+                self.listening = None;
+            }
+            SceneIcon(icon) => {
+                if let Page::SceneKeys(i) = self.page {
+                    doc.scenes[i].icon = icon;
+                }
+            }
+            CheckPc => {
+                if !self.checking {
+                    self.report = None;
+                    self.checking = true;
+                    self.open(Page::Hardware);
+                    return Effect::CheckPc;
+                }
+                return Effect::Redraw;
+            }
+            Recommend => {
+                if let Some(plan) = self.report.as_ref().and_then(|r| r.suggestion.as_ref()) {
+                    doc.tier = plan.tier;
+                    // Retain servers edited since this check. No credential touches the worker.
+                    for (dst, src) in doc.outputs.streams.iter_mut().zip(&plan.outputs.streams) {
+                        dst.profile = src.profile;
+                    }
+                    doc.outputs.follow = plan.outputs.follow;
+                    doc.outputs.record = plan.outputs.record;
+                    doc.normalise();
+                    self.open(Page::Output);
+                    self.notice("Suggestions applied to draft. Save to keep them.", false);
+                    return Effect::Redraw;
+                }
+            }
+            Tier(i) => {
+                if doc.tier != i {
+                    doc.tier = i;
+                    doc.clean = i != 0;
+                }
+            }
+            Replay(i) => doc.replay = i,
+            Toggle(t) => {
+                use crate::editor::Toggle::*;
+                let flag = match t {
+                    Full => &mut doc.full,
+                    Device => &mut doc.device,
+                    Mic => &mut doc.mic,
+                    Game => &mut doc.game,
+                    Strong => &mut doc.strong,
+                    Clean => &mut doc.clean,
+                };
+                *flag = !*flag;
+            }
+            Duplicate => {
+                if doc.scenes.len() >= MAX_SCENES {
+                    return Effect::None;
+                }
+                let mut copy = doc.scene().clone();
+                copy.name = Self::next_name(doc);
+                copy.shortcut = None;
+                doc.scenes.push(copy);
+                let i = doc.scenes.len() - 1;
+                self.select_scene(i);
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            Delete => {
+                match self.page {
+                    Page::RemoveScene if doc.scenes.len() > 1 => {
+                        doc.scenes.remove(doc.active);
+                        let i = doc.active.min(doc.scenes.len() - 1);
+                        self.select_scene(i);
+                    }
+                    Page::RemoveLayer(i) => {
+                        doc.scene_mut().layers.remove(i);
+                        self.selected = None;
+                        self.load_images();
+                    }
+                    _ => return Effect::None,
+                }
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            Visible(i) => {
+                let item = &mut doc.scene_mut().layers[i];
+                item.visible = !item.visible;
+            }
+            Lock(i) => {
+                let item = &mut doc.scene_mut().layers[i];
+                item.locked = !item.locked;
+            }
+            Move(i, up) => {
+                let other = if up {
+                    i.saturating_sub(1)
+                } else {
+                    (i + 1).min(doc.scene().layers.len() - 1)
+                };
+                doc.scene_mut().layers.swap(i, other);
+                self.selected = Some(other);
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            Picture => return Effect::ChoosePicture,
+            Scroll(scenes, delta) => {
+                let offset = if scenes {
+                    &mut self.scene_offset
+                } else {
+                    &mut self.source_offset
+                };
+                let n = if scenes {
+                    doc.scenes.len()
+                } else {
+                    doc.scene().layers.len() + 1
+                };
+                *offset = offset
+                    .saturating_add_signed(delta as isize)
+                    .min(n.saturating_sub(self.rows));
+                return Effect::Redraw;
+            }
+            Recordings => return Effect::Recordings,
+            Repair => return Effect::Repair,
+            Gain(_) | Resize(_) | Field(_) => return Effect::None,
+        }
+        doc.normalise();
+        if draft {
+            Effect::Redraw
+        } else {
+            Effect::Persist
+        }
+    }
+    pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
+        let from = match a {
+            Action::Gain(_) => self.area(a).unwrap(),
+            Action::Resize(i) | Action::SelectLayer(Some(i)) => {
+                self.selected = Some(i);
+                let layer = &self.doc.scene().layers[i];
+                let Some(&r) = self.layer_rects[self.side].get(i) else {
+                    return false;
+                };
+                if layer.locked || !layer.visible || !r.inset(-9.).contains(x, y) {
+                    return false;
+                }
+                r
+            }
+            _ => return false,
+        };
+        self.drag = Some(Drag {
+            action: a,
+            x,
+            y,
+            from,
+        });
+        self.motion(x, y);
+        true
+    }
+    pub fn motion(&mut self, x: f32, y: f32) {
+        let Some(d) = self.drag else { return };
+        let r = self.stages[self.side];
+        match d.action {
+            Action::Gain(i) => {
+                self.doc.gains[i] =
+                    (((x - d.from.x) / d.from.w).clamp(0., 1.) * 100.).round() as u8;
+            }
+            Action::SelectLayer(Some(i)) => {
+                let layer = &mut self.doc.scene_mut().layers[i].positions[self.side];
+                layer.x =
+                    ((d.from.x + x - d.x - r.x) / r.w).clamp(0., (1. - d.from.w / r.w).max(0.));
+                layer.y =
+                    ((d.from.y + y - d.y - r.y) / r.h).clamp(0., (1. - d.from.h / r.h).max(0.));
+            }
+            Action::Resize(i) => {
+                let layer = &mut self.doc.scene_mut().layers[i].positions[self.side];
+                let max = (r.r() - d.from.x).min((r.b() - d.from.y) * d.from.w / d.from.h);
+                layer.width = ((d.from.w + x - d.x).max(0.04 * r.w).min(max) / r.w).clamp(0.01, 1.);
+            }
+            _ => {}
+        }
+    }
+    /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
+    pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Rect {
+        let layer = &self.doc.scene().layers[i];
+        let image = match &layer.source {
+            Source::Picture(path) => self.image(path),
+            _ => None,
+        };
+        let text = match &layer.source {
+            Source::Text(t) => t.as_str(),
+            _ => "Missing picture",
+        };
+        let aspect = image.map_or_else(
+            || c.measure(text, 36., true) / 48. + 0.5,
+            |p| p.width() as f32 / p.height() as f32,
+        );
+        let pos = layer.positions[side];
+        let width = (stage.w * pos.width).min(stage.h * aspect);
+        let height = width / aspect;
+        let x = (pos.x * stage.w).min(stage.w - width);
+        let y = (pos.y * stage.h).min(stage.h - height);
+        let r = rect(stage.x + x, stage.y + y, width, height);
+        if layer.visible {
+            if let Some(image) = image {
+                c.image(image, r);
+            } else {
+                c.fill(r, 0x101212);
+                c.centre(
+                    r,
+                    text,
+                    height * 0.75,
+                    true,
+                    if matches!(layer.source, Source::Text(_)) {
+                        WHITE
+                    } else {
+                        RED
+                    },
+                );
+            }
+        }
+        r
+    }
+    pub fn overlay(&self, vertical: bool) -> Result<Option<Pixmap>, &'static str> {
+        let q = self.doc.quality();
+        let (short, long) = (q.width.min(q.height), q.width.max(q.height));
+        if vertical {
+            self.overlay_at(short, long)
+        } else {
+            self.overlay_at(long, short)
+        }
+    }
+    pub fn overlay_at(&self, width: u32, height: u32) -> Result<Option<Pixmap>, &'static str> {
+        if self.images.iter().any(|p| p.1.is_none()) {
+            return Err("A scene picture is missing. Remove it or restore the file.");
+        }
+        if !self.doc.scene().layers.iter().any(|l| l.visible) {
+            return Ok(None);
+        }
+        let vertical = width < height;
+        let mut c = Canvas::new(width, height, 1.);
+        let stage = c.bounds();
+        for i in (0..self.doc.scene().layers.len()).rev() {
+            self.draw_layer(&mut c, stage, i, vertical as usize);
+        }
+        Ok(Some(c.pixels))
+    }
+}

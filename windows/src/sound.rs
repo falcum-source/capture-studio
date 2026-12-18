@@ -1,0 +1,252 @@
+//! Fixed 10 ms chunks of interleaved stereo PCM16 at 48 kHz. Destinova's
+//! loopback_mix.rs accumulator and saturating finish, with per-input gains.
+use crate::studio::Studio;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::c_void,
+    fs,
+    path::Path,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+};
+
+pub const SAMPLES: usize = 960;
+pub const MODEL_SIZE: usize = 1_553_664;
+pub const MODEL_DIGEST: &str = "69fbd33c10d90e294673427f71fc4a592398d847efb2db19c99484f88b9343e4";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub device: bool,
+    pub mic: bool,
+    pub clean: bool,
+    pub game: bool,
+    pub strong: bool,
+    pub gains: [u8; 2],
+}
+impl Settings {
+    pub fn from_studio(doc: &Studio) -> Self {
+        Self {
+            device: doc.device,
+            mic: doc.mic,
+            clean: doc.clean,
+            game: doc.game,
+            strong: doc.strong && doc.tier > 0,
+            gains: doc.gains,
+        }
+    }
+    pub fn store(self, flags: &AtomicU32) {
+        let word = self.device as u32
+            | (self.mic as u32) << 1
+            | (self.clean as u32) << 2
+            | (self.game as u32) << 3
+            | (self.strong as u32) << 4
+            | (self.gains[0] as u32) << 8
+            | (self.gains[1] as u32) << 16;
+        flags.store(word, Relaxed);
+    }
+    pub fn load(flags: &AtomicU32, hot: bool) -> Self {
+        let w = flags.load(Relaxed);
+        Self {
+            device: w & 1 != 0,
+            mic: w & 2 != 0,
+            clean: w & 4 != 0 && !hot,
+            game: w & 8 != 0 && !hot,
+            strong: w & 16 != 0 && !hot,
+            gains: [(w >> 8) as u8, (w >> 16) as u8],
+        }
+    }
+}
+
+pub struct Pcm {
+    data: [i16; SAMPLES * 6],
+    start: usize,
+    len: usize,
+}
+impl Default for Pcm {
+    fn default() -> Self {
+        Self {
+            data: [0; SAMPLES * 6],
+            start: 0,
+            len: 0,
+        }
+    }
+}
+impl Pcm {
+    /// Discard the oldest data after a device discontinuity. Never let the
+    /// audio queue keep growing behind the shared wall clock.
+    pub fn push(&mut self, mut input: &[i16]) {
+        let cap = self.data.len();
+        if input.len() > cap {
+            input = &input[input.len() - cap..];
+        }
+        let at = (self.start + self.len) % cap;
+        let n = (cap - at).min(input.len());
+        self.data[at..at + n].copy_from_slice(&input[..n]);
+        self.data[..input.len() - n].copy_from_slice(&input[n..]);
+        self.len += input.len();
+        if self.len > cap {
+            self.start = (self.start + self.len - cap) % cap;
+            self.len = cap;
+        }
+    }
+    pub fn pop(&mut self, out: &mut [i16; SAMPLES]) {
+        let n = SAMPLES.min(self.len);
+        let first = n.min(self.data.len() - self.start);
+        out[..first].copy_from_slice(&self.data[self.start..self.start + first]);
+        out[first..n].copy_from_slice(&self.data[..n - first]);
+        out[n..].fill(0);
+        self.start = (self.start + n) % self.data.len();
+        self.len -= n;
+    }
+}
+
+extern "C" {
+    fn cs_noise_create(model: *const u8, size: usize) -> *mut c_void;
+    fn cs_noise_free(instance: *mut c_void);
+    fn cs_noise_process(instance: *mut c_void, samples: *mut i16, stride: i32);
+}
+struct Noise(*mut c_void);
+impl Noise {
+    fn new(model: Option<&[u8]>) -> Option<Self> {
+        let (p, n) = model.map_or((std::ptr::null(), 0), |m| (m.as_ptr(), m.len()));
+        let filter = unsafe { cs_noise_create(p, n) };
+        (!filter.is_null()).then_some(Self(filter))
+    }
+    fn apply(&mut self, block: &mut [i16; SAMPLES], side: usize) {
+        unsafe {
+            cs_noise_process(self.0, block[side..].as_mut_ptr(), 2);
+        }
+    }
+}
+impl Drop for Noise {
+    fn drop(&mut self) {
+        unsafe {
+            cs_noise_free(self.0);
+        }
+    }
+}
+
+pub fn weights(path: &Path) -> Option<Vec<u8>> {
+    if path.metadata().ok()?.len() != MODEL_SIZE as u64 {
+        return None;
+    }
+    let data = fs::read(path).ok()?;
+    (format!("{:x}", Sha256::digest(&data)) == MODEL_DIGEST).then_some(data)
+}
+
+#[derive(Default)]
+pub struct Mixer {
+    microphone: Option<Noise>,
+    strong: Option<Noise>,
+    game: [Option<Noise>; 2],
+}
+impl Mixer {
+    /// Prepare filters on settings changes, outside steady-state processing.
+    pub fn configure(&mut self, s: Settings, path: &Path) -> bool {
+        if s.game && s.device {
+            for f in &mut self.game {
+                if f.is_none() {
+                    *f = Noise::new(None);
+                }
+            }
+        } else {
+            self.game = [None, None];
+        }
+        if s.mic && s.clean {
+            if s.strong && self.strong.is_none() {
+                self.strong = weights(path).and_then(|w| Noise::new(Some(&w)));
+            }
+            if !s.strong {
+                self.strong = None;
+            }
+            if self.strong.is_none() && self.microphone.is_none() {
+                self.microphone = Noise::new(None);
+            }
+        } else {
+            self.strong = None;
+            self.microphone = None;
+        }
+        !s.mic || !s.clean || !s.strong || self.strong.is_some()
+    }
+    pub fn mix(
+        &mut self,
+        mut device: [i16; SAMPLES],
+        mut mic: [i16; SAMPLES],
+        s: Settings,
+    ) -> [i16; SAMPLES] {
+        if s.device && s.game {
+            for (side, f) in self.game.iter_mut().enumerate() {
+                if let Some(f) = f {
+                    f.apply(&mut device, side);
+                }
+            }
+        }
+        if s.mic && s.clean {
+            // Voice is mono. Process it once, then route it to both sides.
+            for pair in mic.chunks_exact_mut(2) {
+                pair[0] = ((pair[0] as i32 + pair[1] as i32) / 2) as i16;
+            }
+            if let Some(f) = self.strong.as_mut().or(self.microphone.as_mut()) {
+                f.apply(&mut mic, 0);
+            }
+            for pair in mic.chunks_exact_mut(2) {
+                pair[1] = pair[0];
+            }
+        }
+        let gains = [
+            if s.device { s.gains[0] as i32 } else { 0 },
+            if s.mic { s.gains[1] as i32 } else { 0 },
+        ];
+        for (out, v) in device.iter_mut().zip(mic) {
+            let sample = (*out as i32 * gains[0] + v as i32 * gains[1]) / 100;
+            *out = sample.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        }
+        device
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn levels_and_mute() {
+        let mut m = Mixer::default();
+        let mut s = Settings {
+            device: true,
+            mic: true,
+            gains: [100, 100],
+            ..Default::default()
+        };
+        assert_eq!(m.mix([32000; 960], [5000; 960], s), [32767; 960]);
+        s.mic = false;
+        s.gains[0] = 50;
+        assert_eq!(m.mix([-20000; 960], [10000; 960], s), [-10000; 960]);
+        s.clean = true;
+        s.game = true;
+        s.strong = true;
+        s.mic = true;
+        let flags = AtomicU32::new(0);
+        s.store(&flags);
+        assert_eq!(s, Settings::load(&flags, false));
+        let hot = Settings::load(&flags, true);
+        assert!(!hot.clean && !hot.game && !hot.strong && hot.mic);
+        assert!(!m.configure(s, Path::new("missing-model")));
+        m.mix([0; 960], [70; 960], s);
+    }
+    #[test]
+    fn queue_is_bounded_and_fills_gaps() {
+        let mut queue = Pcm::default();
+        let mut out = [0; 960];
+        queue.push(&[7; 12]);
+        queue.pop(&mut out);
+        assert_eq!(out[11], 7);
+        assert_eq!(out[12], 0);
+        for i in 1..=12 {
+            queue.push(&[i; 960]);
+        }
+        for i in 7..=12 {
+            queue.pop(&mut out);
+            assert_eq!(out, [i; 960]);
+        }
+        queue.pop(&mut out);
+        assert_eq!(out, [0; 960]);
+    }
+}

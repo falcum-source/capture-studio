@@ -1,0 +1,136 @@
+//! Render small text tiles only when messages change. Video remains on the GPU.
+use super::Display;
+use crate::draw::{rect, Canvas, Icon, WHITE};
+use tiny_skia::Pixmap;
+
+pub struct Tile {
+    pub bitmap: Pixmap,
+    pub anchor: usize,
+}
+
+pub fn paint(display: &Display) -> Tile {
+    let art = display
+        .design
+        .image
+        .as_deref()
+        .and_then(crate::editor::picture);
+    paint_with(display, art.as_ref())
+}
+pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
+    let opts = display.options;
+    let [accent, title_ink, message_ink, back, glow] = display.design.colours;
+    let count = display.messages.iter().flatten().count();
+    let height =
+        if display.alert.is_some() { 80 } else { 0 } + if count != 0 { count * 36 + 12 } else { 0 };
+    let mut c = Canvas::new(600, height.max(1) as u32, 1.);
+    let mut y = 0.;
+    if let Some(a) = &display.alert {
+        let area = rect(0., 0., 600., 76.);
+        let minimal = opts.style == 3;
+        let classic = opts.style == 1;
+        if !classic {
+            c.tint(area, back, if minimal { 175 } else { 235 });
+            if opts.style == 2 {
+                for i in 0..5 {
+                    let inset = i as f32;
+                    let ink = if i < 2 { accent } else { glow };
+                    let a = if i < 2 { 255 } else { 100 / (i as u8 - 1) };
+                    for stripe in [
+                        rect(inset, inset, 600. - 2. * inset, 1.),
+                        rect(inset, 75. - inset, 600. - 2. * inset, 1.),
+                        rect(inset, inset, 1., 76. - 2. * inset),
+                        rect(599. - inset, inset, 1., 76. - 2. * inset),
+                    ] {
+                        c.tint(stripe, ink, a);
+                    }
+                }
+            }
+        }
+        let x = if classic && art.is_none() { 8. } else { 76. };
+        if let Some(img) = art {
+            c.image(
+                img,
+                rect(9., 10., 56., 56.).fit(img.width() as f32 / img.height() as f32),
+            );
+        } else if !classic {
+            c.icon(Icon::Heart, 38., 38., 30., accent);
+        }
+        let title = a.title(&display.design);
+        let body = !minimal && !a.text.is_empty();
+        let mut line = |text: &str, y: f32, size: f32, bold: bool, ink: u32| {
+            let width = 584. - x;
+            let left = if classic {
+                x + (width - c.measure(text, size, bold)).max(0.) / 2.
+            } else {
+                x
+            };
+            if classic {
+                c.fit_text(rect(left + 2., y + 2., width, 30.), text, size, bold, 0);
+            }
+            c.fit_text(rect(left, y, width, 30.), text, size, bold, ink);
+        };
+        line(&title, if body { 9. } else { 23. }, 22., true, title_ink);
+        if body {
+            line(&a.text, 39., 18., false, message_ink);
+        }
+        y = 80.;
+    }
+    if count != 0 {
+        c.tint(rect(0., y, 600., (count * 36 + 12) as f32), 0x101210, 225);
+        y += 6.;
+        for line in display.messages.iter().rev().flatten() {
+            let platform = if line.source == 0 { "TW" } else { "YT" };
+            let hue = if line.source == 0 { 0xc6a7ff } else { 0xff9595 };
+            c.text(14., y + 18., platform, 17., true, hue);
+            let name = c.measure(&line.name, 20., true).min(160.);
+            c.fit_text(rect(56., y, name, 36.), &line.name, 20., true, accent);
+            c.fit_text(
+                rect(70. + name, y, 514. - name, 36.),
+                &line.text,
+                20.,
+                false,
+                WHITE,
+            );
+            y += 36.;
+        }
+    }
+    Tile {
+        bitmap: c.pixels,
+        anchor: opts.anchor,
+    }
+}
+
+impl Tile {
+    pub fn to_bgra(&mut self) {
+        for p in self.bitmap.data_mut().chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            if a != 0 && a < 255 {
+                for c in &mut p[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+            p.swap(0, 2);
+        }
+    }
+    pub fn rect(&self, width: u32, height: u32) -> [i32; 4] {
+        let w = if width > height {
+            (width as f32 * 0.41) as i32
+        } else {
+            (width as f32 * 0.9) as i32
+        } & !1;
+        let h = (w * self.bitmap.height() as i32 / 600).max(2) & !1;
+        let pad = (width as i32 / 40) & !1;
+        let x = match self.anchor % 3 {
+            0 => pad,
+            2 => width as i32 - pad - w,
+            _ => (width as i32 - w) / 2,
+        } & !1;
+        let margin = height as i32 / 24;
+        let y = match self.anchor / 3 {
+            0 => margin,
+            1 => (height as i32 - h) / 2,
+            _ => height as i32 - h - margin,
+        } & !1;
+        [x, y, x + w, y + h]
+    }
+}

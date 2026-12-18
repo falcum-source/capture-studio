@@ -1,0 +1,40 @@
+#![windows_subsystem = "windows"]
+// Running the portable tests doesn't need a Windows desktop.
+#[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod download;
+#[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
+mod hardware;
+#[cfg(windows)]
+mod hotkeys;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
+mod samples;
+#[cfg(windows)]
+mod screen;
+#[cfg(windows)]
+mod secrets;
+#[cfg(windows)]
+mod thermal;
+#[cfg(windows)]
+mod upgrade;
+#[cfg(windows)]
+mod video;
+#[cfg(windows)]
+mod watch;
+#[cfg(windows)]
+fn main() -> windows::core::Result<()> {
+    desktop::run()
+}
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Capture Studio runs on Windows. Use cargo run --example preview -- DIR for a layout check.");
+}

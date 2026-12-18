@@ -1,0 +1,152 @@
+use super::*;
+
+impl View<'_> {
+    pub(super) fn performance(&mut self, ui: &Editor, b: Rect) {
+        self.c.tint(b, 0x030407, 165);
+        let box_ = rect(b.cx() - 309., b.cy() - 242., 618., 484.);
+        self.c.border(box_, DIALOG, 0x393d49);
+        let x = box_.x + 24.;
+        let y = box_.y;
+        let right = box_.r() - 24.;
+        let w = right - x;
+        let p = &ui.performance;
+        let title = if ui.live.is_some() {
+            "Current capture"
+        } else if p.encoder.is_empty() {
+            "Capture Studio"
+        } else {
+            "Last capture"
+        };
+        self.c.text(x, y + 33., "Performance", 19., true, WHITE);
+        self.c.right(right - 42., y + 33., title, 13., false, MUTED);
+        self.small(right - 8., y + 33., Icon::Close, Action::Close, MUTED);
+        self.c.fill(rect(x, y + 62., w, 1.), BORDER);
+        let cell = (w - 16.) / 3.;
+        for (i, (label, value, ink)) in [
+            ("CPU · app", p.cpu_label(), WHITE),
+            ("Memory", p.memory_label(), WHITE),
+            (
+                "Thermal zone",
+                p.heat_label(),
+                if p.hot { RED } else { WHITE },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = x + (cell + 8.) * i as f32;
+            self.c.fill(rect(at, y + 77., cell, 73.), CARD);
+            self.c.text(at + 14., y + 97., label, 13., false, MUTED);
+            self.c.text(at + 14., y + 127., &value, 19., true, ink);
+        }
+        let rows = [
+            ("Encoder", p.encoder_label()),
+            (
+                "Video bitrate",
+                format!("{} kbps  ·  {} kbps average", p.rate, p.average),
+            ),
+            (
+                "Dropped frames",
+                format!("{} at encoder  ·  {} to disk", p.dropped, p.disk_drops),
+            ),
+        ];
+        for (i, (label, value)) in rows.into_iter().enumerate() {
+            let at = y + 175. + i as f32 * 32.;
+            self.c.text(x, at, label, 13., false, MUTED);
+            self.c.fit_text(
+                rect(x + 131., at - 13., w - 131., 26.),
+                &value,
+                14.,
+                true,
+                WHITE,
+            );
+        }
+        self.c.fill(rect(x, y + 260., w, 1.), BORDER);
+        if p.targets.iter().any(|d| d.active) {
+            for (row, (index, d)) in p
+                .targets
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.active)
+                .enumerate()
+            {
+                let at = y + 285. + row as f32 * 30.;
+                self.c
+                    .text(x, at, &format!("Output {}", index + 1), 14., true, WHITE);
+                self.c.text(
+                    x + 131.,
+                    at,
+                    d.label(),
+                    13.,
+                    false,
+                    if d.connected { MINT } else { MUTED },
+                );
+                self.c.right(
+                    right - 115.,
+                    at,
+                    &format!("{} kbps sent", d.kbps),
+                    13.,
+                    true,
+                    WHITE,
+                );
+                self.c.right(
+                    right,
+                    at,
+                    &format!("{} dropped", d.dropped),
+                    13.,
+                    false,
+                    MUTED,
+                );
+            }
+        } else {
+            let note = if p.encoder.is_empty() {
+                "Start a capture to measure video, frame drops and heat."
+            } else {
+                "Local capture · no network outputs"
+            };
+            self.c.text(x, y + 291., note, 14., false, MUTED);
+            if p.heat.is_none() {
+                self.c.text(
+                    x,
+                    y + 320.,
+                    "Windows may not report a thermal zone on this PC.",
+                    13.,
+                    false,
+                    MUTED,
+                );
+            }
+        }
+        self.c.fit_text(
+            rect(x, y + 364., w, 25.),
+            if p.hot {
+                "Heat protection · 30 fps cap, lower bitrate and filters paused"
+            } else {
+                "Video rates count each encode once. Upload rates include audio."
+            },
+            13.,
+            false,
+            if p.hot { RED } else { MUTED },
+        );
+        self.button(
+            rect(x, y + 398., 158., 40.),
+            Some(Icon::Folder),
+            "Open folder",
+            Action::Recordings,
+            false,
+        );
+        self.button(
+            rect(right - 172., y + 398., 172., 40.),
+            Some(Icon::Save),
+            "Save text report",
+            Action::SaveReport,
+            true,
+        );
+        self.c.fit_text(
+            rect(x, y + 447., w, 23.),
+            &ui.message,
+            13.,
+            false,
+            if ui.error { RED } else { MINT },
+        );
+    }
+}

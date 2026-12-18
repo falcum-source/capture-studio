@@ -1,0 +1,275 @@
+use capture_studio::audience::*;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+fn sample() -> Value {
+    serde_json::from_str(include_str!("../../fixtures/audience.json")).unwrap()
+}
+
+#[test]
+fn public_video_links_are_normalised_without_fetching_pasted_urls() {
+    let ids=video_ids("https://www.youtube.com/watch?v=abcdefghijk&t=3, https://youtu.be/zzzzzzzzzzz?si=XYZ abcdefghijk").unwrap();
+    assert_eq!(ids, ["abcdefghijk", "zzzzzzzzzzz"]);
+    for u in [
+        "https://youtube.com/live/abcdefghijk",
+        "https://m.youtube.com/shorts/abcdefghijk",
+        "abcdefghijk",
+    ] {
+        assert_eq!(video_ids(u).unwrap(), ["abcdefghijk"])
+    }
+    for u in [
+        "abcdefghijk zzzzzzzzzzz FFFFFF-_-12",
+        "https://example.com/watch?v=abcdefghijk",
+        "https://youtube.com@evil.site/live/abcdefghijk",
+        "rtmp://key",
+        "https://youtu.be/short",
+        "<script>",
+    ] {
+        assert!(video_ids(u).is_err());
+    }
+    let mut body = sample()["videos"].clone();
+    let first = youtube_streams(&body, &ids);
+    assert_eq!(first[0].chat, "first");
+    let mut b = Board::default();
+    b.channels = [
+        Channel {
+            count: Some(26),
+            status: "Live",
+        },
+        first[0].channel,
+        first[1].channel,
+    ];
+    assert_eq!(b.page(false, 0).viewers(), Some(961));
+    body["items"][0]["liveStreamingDetails"]["activeLiveChatId"] = json!("first");
+    assert_eq!(youtube_streams(&body, &ids)[1].chat, "");
+    b.offline();
+    assert_eq!(b.page(false, 0).viewers(), None);
+}
+
+#[test]
+fn combined_alerts_and_chat_process_duplicates_and_moderation() {
+    let mut b = Board::default();
+    let sample = sample();
+    for _ in 0..2 {
+        let yt = youtube(&sample["youtube"], 1, false);
+        assert_eq!(yt.interval_ms, 6890);
+        assert_eq!(yt.token, "continue-x");
+        for msg in yt.messages {
+            b.apply(msg)
+        }
+        for e in sample["twitch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(twitch)
+        {
+            b.apply(e)
+        }
+    }
+    assert_eq!(b.alerts.len(), 13);
+    assert_eq!(b.chat.len(), 8);
+    assert_eq!(b.chat[0].text, "hello world");
+    assert_eq!(b.alerts[0].alert, "sent a $5.00 Super Chat");
+    assert_eq!(b.alerts[11].name, "Anonymous");
+    assert_eq!(b.page(true, 0).lines[0].name, "Moon");
+    assert_eq!(b.page(true, 10).lines.len(), 3);
+    b.apply(twitch(&sample["twClear"]).unwrap());
+    for e in youtube(&sample["remove"], 1, false).messages {
+        b.apply(e);
+    }
+    assert_eq!(b.chat.len(), 4);
+    assert_eq!(b.alerts.len(), 11);
+    assert!(b.alerts.iter().all(|l| l.name != "Nova"));
+    b.apply(Event::Clear(0));
+    assert_eq!(b.chat.len(), 2);
+    assert_eq!(b.alerts.len(), 5);
+}
+
+#[test]
+fn private_default_simulcast_override_and_alert_expiry() {
+    let now = Instant::now();
+    let mut b = Board::default();
+    for e in youtube(&sample()["youtube"], 1, true).messages {
+        b.apply(e)
+    }
+    let mut opts = Options {
+        alerts: true,
+        chat: true,
+        ..Default::default()
+    };
+    assert!(b.display(opts, false, now).is_none());
+    let events = sample();
+    let chat = twitch(&events["twitch"][0]).unwrap();
+    b.apply(chat);
+    assert!(b.display(Options::default(), false, now).is_none());
+    assert!(b.display(opts, true, now).is_none());
+    opts.simulcast = true;
+    b.apply(twitch(&events["twitch"][1]).unwrap());
+    for style in 0..4 {
+        opts.style = style;
+        let display = b.display(opts, true, now).unwrap();
+        assert_eq!(display.alert.as_ref().unwrap().name, "Terry");
+        assert_eq!(display.messages[0].as_ref().unwrap().name, "Jordan");
+        let tile = paint(&display);
+        assert!(tile.bitmap.data().len() < 500_000);
+        for (w, h) in [(720, 1280), (1280, 720), (2560, 1440)] {
+            let [l, t, r, bot] = tile.rect(w, h);
+            assert!(0 < l && 0 < t && l < r && t < bot && r < w as i32 && bot < h as i32);
+        }
+    }
+    assert!(b
+        .display(opts, true, now + Duration::from_secs(6))
+        .unwrap()
+        .alert
+        .is_none());
+    b.apply(Event::Remove(0, "chat1".into()));
+    assert!(b.display(opts, true, now).is_none());
+}
+
+#[test]
+fn bounded_backlog_and_scope_filtered_subscriptions() {
+    let mut b = Board::default();
+    let mut msg = sample()["twitch"][5].clone();
+    for n in 0..2048 {
+        msg["metadata"]["message_id"] = json!(n.to_string());
+        b.apply(twitch(&msg).unwrap());
+    }
+    assert_eq!(b.alerts.len(), 200);
+    assert_eq!(b.chat.len(), 200);
+    let list = subscriptions(
+        "20",
+        "session",
+        &["user:read:chat".into(), "moderator:read:followers".into()],
+    );
+    assert_eq!(list.len(), 6);
+    assert!(list
+        .iter()
+        .all(|v| v["transport"]["session_id"] == "session"));
+    assert_eq!(list[5]["version"], "2");
+    assert_eq!(list[5]["condition"]["moderator_user_id"], "20");
+}
+
+#[test]
+fn audience_controls_stay_available_during_capture_but_accounts_do_not() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action, Editor, Effect, Page as Screen},
+        live::{Live, Mode},
+        studio::Studio,
+    };
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(920, 560, 1.);
+    let open = |t| Action::Open(Screen::Audience(t));
+    ui.render(&mut c);
+    assert!(ui.area(Action::Events).is_some());
+    ui.open(Screen::View);
+    ui.render(&mut c);
+    assert!(ui.area(open(Tab::Chat)).is_some());
+    ui.action(open(Tab::Chat), "");
+    ui.render(&mut c);
+    assert!(ui.area(open(Tab::Accounts)).is_some());
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.action(open(Tab::Alerts), "");
+    ui.render(&mut c);
+    assert!(ui.area(open(Tab::Accounts)).is_none());
+    assert_eq!(ui.action(open(Tab::Accounts), ""), Effect::None);
+    assert_eq!(ui.action(Action::Audience(Command::Pair), ""), Effect::None);
+    ui.action(open(Tab::Overlay), "");
+    ui.render(&mut c);
+    for cmd in [
+        Command::Chat,
+        Command::Alerts,
+        Command::Simulcast,
+        Command::Colour(1),
+        Command::Anchor(0),
+        Command::Style(2),
+    ] {
+        assert!(ui.area(Action::Audience(cmd)).is_some());
+        assert_eq!(ui.action(Action::Audience(cmd), ""), Effect::Persist);
+    }
+    let data = serde_json::to_string(&ui.doc).unwrap();
+    let restored = Studio::read(&data, || panic!());
+    assert!(restored.audience.overlay.permitted(true));
+    assert_eq!(restored.audience.overlay.style, 2);
+    assert!(
+        !data.contains("access_token")
+            && !data.contains("refresh_token")
+            && !data.contains("test-access")
+    );
+}
+
+#[test]
+fn shared_design_and_event_overrides_reach_the_tile_and_leave_history_intact() {
+    let mut settings = Settings::default();
+    settings.overlay.alerts = true;
+    settings.rules[0].colours[0] = Some(0x2288bb);
+    settings.rules[0].sound = Some(Sound::Chime);
+    settings.rules[1].style = Some(2);
+    settings.rules[1].anchor = Some(8);
+    settings.rules[1].volume = Some(30);
+    settings.rules[1].seconds = Some(4);
+    settings.rules[1].title = "Welcome {name}!".into();
+    let mut b = Board::default();
+    let now = Instant::now();
+    let follow = twitch(&sample()["twitch"][1]).unwrap();
+    b.apply(follow.clone());
+    let display = b.configured_display(&settings, false, now).unwrap();
+    let line = display.alert.as_ref().unwrap();
+    assert_eq!(line.kind, 1);
+    assert_eq!(line.title(&display.design), "Welcome Terry!");
+    assert_eq!(display.options.style, 2);
+    assert_eq!(display.design.colours[1], 0x2288bb);
+    assert_eq!(display.design.volume, 30);
+    assert_eq!(display.design.samples().unwrap().len(), 24000);
+    let r = paint(&display).rect(1280, 720);
+    assert!(r[0] > 640 && r[1] > 360);
+    assert!(b
+        .configured_display(&settings, false, now + Duration::from_secs(4))
+        .is_none());
+    settings.rules[1].disabled = true;
+    settings.rules[1].restore();
+    assert!(settings.rules[1].disabled);
+    assert_eq!(settings.resolve(1).anchor, 1);
+    assert_eq!(settings.rules[1].title, "Welcome {name}!");
+    let mut b = Board::default();
+    b.apply(follow);
+    assert!(b.configured_display(&settings, false, now).is_none());
+    assert_eq!(b.page(true, 0).total, 1);
+    let saved = serde_json::to_string(&settings).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), settings);
+}
+
+#[test]
+fn all_anchors_visible_in_wide_and_portrait_and_all_controls_reachable() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action, Editor, Page as Screen},
+        studio::Studio,
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Screen::Audience(Tab::Overlay));
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.render(&mut c);
+    for i in 0..9 {
+        let a = Action::Audience(Command::Anchor(i));
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        ui.action(a, "");
+        for (w, h) in [(720, 1280), (1280, 720)] {
+            let [l, t, r, b] = paint(&ui.doc.audience.preview(0)).rect(w, h);
+            assert!(l >= 0 && t >= 0 && r <= w as i32 && b <= h as i32);
+        }
+    }
+    ui.action(Action::Audience(Command::Advanced(true)), "");
+    ui.render(&mut c);
+    for cmd in [
+        Command::Image,
+        Command::Wave,
+        Command::SaveTitle,
+        Command::PickColour(2),
+        Command::Play,
+    ] {
+        let a = Action::Audience(cmd);
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    }
+}

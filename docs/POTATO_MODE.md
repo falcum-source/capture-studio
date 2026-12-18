@@ -16,7 +16,10 @@ devices the defaults are simply lower.
 5. **No live preview while capturing** (a static "LIVE" screen with the time and bitrate). Showing the capture costs
    a second decode or a GPU copy.
 6. **The UI does nothing in the background:** no animations, blur, shaders or moving pictures; status updates at most
-   1 per second and only when a value changes; nothing rebuilds while the app isn't in the foreground.
+   1 per second and only when a value changes; pause work when minimized.
+   The owner requested two Windows exceptions for visible windows without focus. The idle GPU preview
+   stays active across app switches at the Preview setting. The separate Events window checks once a
+   second for changes. Hide the editor preview for minimum load. Capture still uses the timer.
 7. **Bounded queues everywhere.** If the network falls behind, drop non-key frames and lower the bitrate. Never let
    memory grow.
 8. **Constant bitrate with a hard cap** (Destinova's `wmf_rate_cap.h` on Windows). Adapt down only on real congestion

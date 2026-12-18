@@ -1,0 +1,168 @@
+//! Render real studio controls headlessly. No media capture or network access.
+use capture_studio::{
+    draw::Canvas,
+    editor::{Action, Editor, Page},
+    studio::Studio,
+};
+fn main() {
+    let dir = std::env::args().nth(1).expect("output directory");
+    let mut ui = Editor::new(Studio::read("", || 1));
+    for (name, w, h, page) in [
+        ("studio", 1280, 800, Page::Studio),
+        ("compact", 920, 580, Page::Studio),
+        ("preview", 980, 600, Page::View),
+        (
+            "recording",
+            980,
+            600,
+            Page::Profile(capture_studio::outputs::RECORDING),
+        ),
+        ("audio", 980, 600, Page::Audio),
+        ("settings", 1130, 715, Page::Output),
+        ("multi", 1150, 720, Page::Output),
+        ("profile", 1150, 720, Page::Profile(2)),
+        ("check", 1150, 720, Page::Hardware),
+        ("keys", 1150, 720, Page::Keys),
+        ("scene-icon", 1150, 720, Page::SceneKeys(0)),
+        ("sources", 1280, 800, Page::AddSource),
+        ("vertical", 1180, 720, Page::Studio),
+        (
+            "chat",
+            1180,
+            720,
+            Page::Audience(capture_studio::audience::Tab::Chat),
+        ),
+        (
+            "accounts",
+            920,
+            560,
+            Page::Audience(capture_studio::audience::Tab::Accounts),
+        ),
+        (
+            "on-stream",
+            1180,
+            720,
+            Page::Audience(capture_studio::audience::Tab::Overlay),
+        ),
+        (
+            "alerts",
+            1280,
+            800,
+            Page::Audience(capture_studio::audience::Tab::Alerts),
+        ),
+        (
+            "subscribers",
+            980,
+            600,
+            Page::Audience(capture_studio::audience::Tab::Subscribers),
+        ),
+        (
+            "media",
+            1000,
+            610,
+            Page::Audience(capture_studio::audience::Tab::Overlay),
+        ),
+        ("updates", 1000, 610, Page::Updates),
+        ("picker", 1000, 610, Page::Targets),
+        ("obs", 1000, 610, Page::Obs(capture_studio::obs::Tab::Home)),
+        ("live", 1180, 715, Page::Studio),
+        ("tiny-live", 850, 520, Page::Studio),
+        ("performance", 900, 560, Page::Performance),
+        ("live-audio", 1000, 665, Page::LiveAudio),
+    ] {
+        let mut c = Canvas::new(w, h, 1.);
+        if name == "alerts" {
+            use capture_studio::audience::*;
+            let data: serde_json::Value =
+                serde_json::from_str(include_str!("../../fixtures/audience.json")).unwrap();
+            let mut board = ui.audience.board.lock().unwrap();
+            for msg in data["twitch"].as_array().unwrap().iter().filter_map(twitch) {
+                board.apply(msg);
+            }
+            for event in youtube(&data["youtube"], 1, false)
+                .messages
+                .into_iter()
+                .take(4)
+            {
+                board.apply(event);
+            }
+            board.channels = [
+                Channel {
+                    count: Some(26),
+                    status: "Connected",
+                },
+                Channel {
+                    count: Some(35),
+                    status: "Connected",
+                },
+                Channel {
+                    count: Some(900),
+                    status: "Connected",
+                },
+            ];
+        }
+        if name == "sources" {
+            ui.open(Page::AddScene);
+            ui.action(Action::Apply, "Gameplay");
+            ui.open(Page::AddText);
+            ui.action(Action::Apply, "Live from the studio");
+        }
+        if name == "vertical" {
+            ui.action(Action::Layout(true), "");
+        }
+        ui.open(page);
+        ui.audience.advanced = name == "media";
+        ui.audience.kind = if name == "media" { 1 } else { 0 };
+        if name == "multi" {
+            ui.action(Action::Tier(2), "");
+            ui.action(Action::Example, "");
+        }
+        if name == "check" {
+            use capture_studio::check::{check, Hardware};
+            let hw = Hardware {
+                ram_mb: 16384,
+                cores: 8,
+                vram_mb: 8192,
+                gpu: "Sample graphics card".into(),
+                encoder: "Test H.264 hardware encoder".into(),
+            };
+            ui.report = Some(check(hw, ui.draft.as_ref().unwrap(), |g| g.len() < 3));
+        }
+        if name == "picker" {
+            ui.targets = vec![
+                "Primary display".into(),
+                "Example game".into(),
+                "Music player".into(),
+            ];
+        }
+        if name.contains("live") {
+            use capture_studio::live::{Live, Mode};
+            ui.doc.replay = 3;
+            ui.doc.mic = true;
+            let mut live = Live::new(Mode::Record, &ui.doc);
+            live.started = true;
+            live.seconds = 182;
+            live.kbps = 7600;
+            live.buffered = 60;
+            ui.live = Some(live);
+        }
+        if name == "performance" {
+            let p = &mut ui.performance;
+            p.cpu = Some(4.3);
+            p.memory_mb = Some(81);
+            p.encoder = "Example hardware encoder".into();
+            p.formats = 2;
+            p.heat = Some(72);
+            p.seconds = 180;
+            p.rate = 10500;
+            p.average = 9900;
+            for (i, t) in p.targets.iter_mut().enumerate() {
+                t.active = true;
+                t.connected = i != 2;
+                t.kbps = if t.connected { 5500 } else { 0 };
+            }
+        }
+        ui.render(&mut c);
+        c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();
+    }
+}

@@ -1,0 +1,521 @@
+use capture_studio::{
+    draw::Canvas,
+    editor::{Action, Editor, Effect, Field, Page, Toggle},
+    studio::Studio,
+};
+
+#[test]
+fn editor_resizes_clamps_and_exports_transparent_frames() {
+    let mut ui = Editor::new(Studio::default());
+    let mut canvas = Canvas::new(920, 580, 1.);
+    ui.open(Page::AddText);
+    assert_eq!(ui.action(Action::Apply, "Channel name"), Effect::Persist);
+    ui.render(&mut canvas);
+    let layer = ui.layer_rects[0][0];
+    assert!(ui.press(Action::SelectLayer(Some(0)), layer.cx(), layer.cy()));
+    ui.motion(9999., 9999.);
+    ui.drag = None;
+    ui.render(&mut canvas);
+    assert!((ui.layer_rects[0][0].r() - ui.stages[0].r()).abs() < 0.1);
+    assert!((ui.layer_rects[0][0].b() - ui.stages[0].b()).abs() < 0.1);
+    let overlay = ui.overlay(false).unwrap().unwrap();
+    assert_eq!(overlay.pixel(0, 0).unwrap().alpha(), 0);
+    assert_eq!(overlay.pixel(1279, 719).unwrap().alpha(), 255);
+    ui.action(Action::Lock(0), "");
+    assert!(!ui.press(Action::Resize(0), ui.stages[0].r(), ui.stages[0].b()));
+    ui.action(Action::Visible(0), "");
+    assert!(ui.overlay(false).unwrap().is_none());
+}
+#[test]
+fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
+    use capture_studio::{editor::SourceList, studio::MAX_OVERLAYS};
+    for (width, height, scale) in [(920, 560, 1.), (1392, 840, 1.5)] {
+        let mut ui = Editor::new(Studio::default());
+        let mut canvas = Canvas::new(width, height, scale);
+        assert_eq!(
+            ui.action(Action::Targets, ""),
+            Effect::Targets(SourceList::All)
+        );
+        assert!(SourceList::All.accepts(0) && SourceList::All.accepts(612));
+        for i in 0..MAX_OVERLAYS {
+            ui.open(Page::AddText);
+            ui.action(Action::Apply, &format!("Caption {i}"));
+        }
+        for list in [SourceList::Displays, SourceList::Windows] {
+            ui.open(Page::AddSource);
+            ui.render(&mut canvas);
+            assert!(ui.area(Action::Picture).is_none());
+            assert!(ui.area(Action::Open(Page::AddText)).is_none());
+            let browse = Action::Browse(list);
+            let row = ui.area(browse).unwrap();
+            assert_eq!(ui.hit(row.cx(), row.cy()), Some(browse));
+            assert_eq!(ui.action(browse, ""), Effect::Targets(list));
+            assert_eq!(list.accepts(0), list == SourceList::Displays);
+            assert_eq!(list.accepts(612), list == SourceList::Windows);
+            ui.source_list = list;
+            ui.targets.clear();
+            ui.open(Page::Targets);
+            ui.render(&mut canvas);
+            let refresh = ui.area(browse).expect("refresh the same kind of source");
+            assert_eq!(ui.hit(refresh.cx(), refresh.cy()), Some(browse));
+            ui.targets.push("Test".to_owned());
+            ui.render(&mut canvas);
+            assert!(ui.area(Action::Target(0)).is_some());
+            ui.action(Action::Close, "");
+            assert_eq!(ui.doc.scene().layers.len(), MAX_OVERLAYS);
+        }
+    }
+}
+
+#[test]
+fn sheets_intercept_input_and_cancel_is_lossless() {
+    let mut ui = Editor::new(Studio::default());
+    let mut canvas = Canvas::new(1150, 720, 1.25);
+    ui.open(Page::Output);
+    ui.open(Page::Profile(0));
+    ui.action(Action::Site(3), "");
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::Field(Field::Key)).is_some());
+    assert!(ui.area(Action::Open(Page::AddSource)).is_none());
+    ui.action(Action::Tier(2), "");
+    ui.open(Page::Replay);
+    ui.action(Action::Replay(7), "");
+    ui.open(Page::Audio);
+    ui.action(Action::Toggle(Toggle::Mic), "");
+    ui.action(Action::Toggle(Toggle::Strong), "");
+    ui.open(Page::Output);
+    ui.action(Action::Tier(0), "");
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(draft.replay, 3);
+    assert!(!draft.strong);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.replay, 0);
+    assert!(!ui.doc.mic);
+    assert_eq!(ui.doc.outputs.streams[0].site, 0);
+}
+#[test]
+fn scenes_and_sources_survive_restart() {
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::AddScene);
+    ui.action(Action::Apply, "Gameplay");
+    for name in ["Front", "Back"] {
+        ui.open(Page::AddText);
+        ui.action(Action::Apply, name);
+    }
+    ui.action(Action::Move(0, false), "");
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    let doc = Studio::read(&saved, || panic!());
+    assert_eq!(doc.scenes.len(), 2);
+    assert_eq!(doc.scene().name, "Gameplay");
+    assert_eq!(doc.scene().layers[0].name(), "Front");
+}
+
+#[test]
+fn horizontal_is_always_present_and_portrait_has_its_own_positions() {
+    let mut ui = Editor::new(Studio::default());
+    let mut canvas = Canvas::new(1180, 720, 1.);
+    ui.open(Page::AddText);
+    ui.action(Action::Apply, "Live from the studio");
+    ui.action(Action::Layout(true), "");
+    ui.render(&mut canvas);
+    let [wide, tall] = ui.stages;
+    assert!((wide.w / wide.h - 16. / 9.).abs() < 0.0001);
+    assert!((tall.w / tall.h - 9. / 16.).abs() < 0.0001);
+    assert_eq!(wide.h, tall.h);
+    assert!(tall.x > wide.r());
+    let bounds = ui.layer_rects[1][0];
+    let before = ui.doc.scene().layers[0].positions;
+    ui.side = 1;
+    assert!(ui.press(Action::SelectLayer(Some(0)), bounds.cx(), bounds.cy()));
+    ui.motion(tall.cx(), tall.cy());
+    ui.drag = None;
+    let after = ui.doc.scene().layers[0].positions;
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    ui.action(Action::Layout(false), "");
+    ui.render(&mut canvas);
+    assert_eq!(ui.stages[1].w, 0.);
+    assert_eq!(ui.side, 0);
+    assert_eq!(ui.doc.scene().layers[0].positions, after);
+    let vertical = ui.overlay(true).unwrap().unwrap();
+    assert_eq!((vertical.width(), vertical.height()), (720, 1280));
+}
+#[test]
+fn formats_save_independently_and_follow_the_selected_recording() {
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::Output);
+    ui.action(Action::Tier(2), "");
+    ui.action(Action::Example, "");
+    let draft = ui.draft.as_ref().unwrap();
+    assert!(draft.vertical);
+    let groups = draft.groups();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].quality.width, 2560);
+    assert!(groups[0].record);
+    assert_eq!(groups[2].quality.width, 1080);
+    assert_eq!(groups[2].quality.height, 1920);
+    ui.open(Page::Profile(0));
+    ui.action(Action::Resolution(1080), "");
+    ui.action(Action::Bitrate(-10000), "");
+    ui.open(Page::Profile(3));
+    ui.action(Action::Follow(Some(2)), "");
+    let draft = ui.draft.take().unwrap();
+    assert_eq!(draft.groups().len(), 2);
+    assert_eq!(draft.groups()[0].slots, vec![0, 1]);
+    assert!(draft.groups()[1].record);
+    let doc = Studio::read(&serde_json::to_string(&draft).unwrap(), || panic!());
+    assert_eq!(doc.outputs, draft.outputs);
+    assert_ne!(
+        doc.outputs.streams[0].credential(0),
+        doc.outputs.streams[2].credential(2)
+    );
+    ui.doc = doc;
+    ui.open(Page::Studio);
+    ui.action(Action::Layout(false), "");
+    assert!(!ui.doc.outputs.local().vertical);
+    assert!(!ui.doc.vertical);
+}
+
+#[test]
+fn checking_is_opt_in_and_review_is_cancellable() {
+    use capture_studio::check::{check, Hardware};
+    let mut ui = Editor::new(Studio::default());
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.open(Page::Output);
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::CheckPc).is_some());
+    assert_eq!(ui.action(Action::CheckPc, ""), Effect::CheckPc);
+    assert_eq!(ui.page, Page::Hardware);
+    assert!(ui.checking);
+    let hw = Hardware {
+        ram_mb: 16384,
+        cores: 8,
+        vram_mb: 8192,
+        encoder: "Test".into(),
+        gpu: "Test".into(),
+    };
+    ui.report = Some(check(hw, &ui.doc, |_| true));
+    ui.checking = false;
+    ui.render(&mut canvas);
+    assert_eq!(ui.draft.as_ref().unwrap().tier, 0);
+    assert!(ui.area(Action::Recommend).is_some());
+    ui.action(Action::Recommend, "");
+    assert_eq!(ui.draft.as_ref().unwrap().tier, 2);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.tier, 0);
+}
+
+#[test]
+fn shortcuts_reject_duplicates_and_follow_the_scene() {
+    use capture_studio::keys::*;
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::AddScene);
+    ui.action(Action::Apply, "Gameplay");
+    ui.open(Page::SceneKeys(1));
+    ui.action(Action::SceneIcon(1), "");
+    ui.action(Action::Listen(SCENES + 1), "");
+    ui.assign(Binding { mods: 0, key: 65 });
+    assert!(ui.error);
+    ui.assign(ui.doc.shortcuts.actions[REPLAY].unwrap());
+    assert!(ui.error);
+    ui.assign(Binding { mods: 2, key: 49 });
+    assert!(!ui.error);
+    ui.doc = ui.draft.take().unwrap();
+    assert_eq!(ui.doc.target_scene(NEXT), Some(0));
+    assert_eq!(ui.doc.target_scene(PREVIOUS), Some(0));
+    assert_eq!(ui.doc.target_scene(SCENES + 1), Some(1));
+    ui.open(Page::SceneOptions);
+    ui.action(Action::Duplicate, "");
+    assert_eq!(ui.doc.scene().icon, 1);
+    assert_eq!(ui.doc.scene().shortcut, None);
+    ui.doc.scenes.remove(0);
+    ui.doc.normalise();
+    let data = serde_json::to_string(&ui.doc).unwrap();
+    let doc = Studio::read(&data, || panic!());
+    assert_eq!(doc.scenes[0].shortcut.unwrap().label(), "Ctrl + 1");
+    assert!(doc.scenes[1].shortcut.is_none());
+}
+
+#[test]
+fn capture_hides_preview_and_keeps_mute_and_replay_available() {
+    use capture_studio::{
+        editor::Toggle,
+        live::{Live, Mode},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.replay = 1;
+    let mut c = Canvas::new(850, 520, 1.);
+    ui.render(&mut c);
+    assert!(ui.area(Action::Targets).is_some());
+    assert!(ui.area(Action::Start(Mode::Record)).is_some());
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    ui.live.as_mut().unwrap().buffered = 5;
+    ui.render(&mut c);
+    assert!(ui.area(Action::Stop).is_some() && ui.area(Action::SaveReplay).is_some());
+    assert!(ui.area(Action::Start(Mode::Record)).is_none());
+    assert!(ui.stages.iter().all(|r| r.w == 0.));
+    assert!(ui.area(Action::Layout(true)).is_none());
+    assert_eq!(ui.action(Action::Open(Page::Output), ""), Effect::None);
+    assert_eq!(ui.action(Action::Toggle(Toggle::Mic), ""), Effect::Persist);
+    assert!(ui.doc.mic);
+    ui.action(Action::Open(Page::LiveAudio), "");
+    assert!(ui.draft.is_none());
+    ui.render(&mut c);
+    assert!(ui.area(Action::Toggle(Toggle::Clean)).is_some());
+    assert!(ui.area(Action::Toggle(Toggle::Strong)).is_none());
+}
+
+#[test]
+fn manual_update_controls_follow_state_and_are_disabled_during_capture() {
+    use capture_studio::{
+        live::{Live, Mode},
+        updates::{Command, Release, State},
+    };
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.render(&mut c);
+    assert!(ui.area(Action::Open(Page::Updates)).is_none());
+    ui.open(Page::View);
+    ui.render(&mut c);
+    assert!(ui.area(Action::Open(Page::Updates)).is_some());
+    ui.action(Action::Open(Page::Updates), "");
+    let r = Release {
+        size: 1000000,
+        version: "2.0.0".into(),
+        digest: String::new(),
+        address: String::new(),
+    };
+    for (state, expected) in [
+        (State::Idle, Some(Command::Check)),
+        (State::Checking, None),
+        (State::Available(r.clone()), Some(Command::Download)),
+        (State::Downloading, None),
+        (State::Ready(r), Some(Command::Install)),
+        (State::Error("Network unavailable"), Some(Command::Check)),
+    ] {
+        ui.updates = state;
+        ui.render(&mut c);
+        for cmd in [Command::Check, Command::Download, Command::Install] {
+            assert_eq!(
+                ui.area(Action::Update(cmd)).is_some(),
+                expected == Some(cmd)
+            );
+        }
+    }
+    ui.action(Action::Close, "");
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    ui.render(&mut c);
+    assert!(ui.area(Action::Open(Page::Updates)).is_none());
+    assert_eq!(ui.action(Action::Open(Page::Updates), ""), Effect::None);
+    assert_eq!(
+        ui.action(Action::Update(Command::Install), ""),
+        Effect::None
+    );
+}
+
+#[test]
+fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessible() {
+    use capture_studio::editor::Preview;
+    for (w, h, scale) in [(920, 560, 1.), (1392, 840, 1.5), (2552, 1415, 1.25)] {
+        let mut ui = Editor::new(Studio::read(r#"{"vertical":true}"#, || 0));
+        assert!(ui.doc.preview);
+        ui.action(Action::Layout(true), "");
+        let mut canvas = Canvas::new(w, h, scale);
+        ui.preview = Preview::Visible;
+        ui.render(&mut canvas);
+        for stage in ui.stages {
+            let [x, y, right, bottom] = canvas.bounds_px(stage);
+            assert!(right > x && bottom > y);
+            for row in y..bottom {
+                let start = (row * w + x) as usize;
+                assert!(canvas.pixels.pixels()[start..start + (right - x) as usize]
+                    .iter()
+                    .all(|p| p.alpha() == 0));
+            }
+        }
+        let settings = ui.area(Action::Open(Page::View)).unwrap();
+        assert_eq!(
+            ui.hit(settings.cx(), settings.cy()),
+            Some(Action::Open(Page::View))
+        );
+        let base = ui.area(Action::Targets).unwrap();
+        assert_eq!(ui.hit(base.cx(), base.cy()), Some(Action::Targets));
+        ui.open(Page::AddText);
+        ui.action(Action::Apply, "Overlay");
+        ui.render(&mut canvas);
+        for side in 0..=1 {
+            let r = ui.layer_rects[side][0];
+            assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::SelectLayer(Some(0))));
+            assert_ne!(
+                canvas
+                    .pixels
+                    .pixel((r.cx() * scale) as u32, (r.cy() * scale) as u32)
+                    .unwrap()
+                    .alpha(),
+                0
+            );
+        }
+        assert_eq!(ui.action(Action::TogglePreview, ""), Effect::Persist);
+        let doc = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || 0);
+        assert!(!doc.preview);
+        assert_eq!(doc.scene().layers.len(), 1);
+    }
+}
+
+#[test]
+fn choose_cursor_without_changing_sources_or_preview() {
+    let mut ui = Editor::new(Studio::read(r#"{"preview":false}"#, || 0));
+    assert!(ui.doc.cursor);
+    ui.targets = (0..15).map(|id| format!("Monitor {id}")).collect();
+    ui.open(Page::Targets);
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.render(&mut c);
+    ui.action(Action::MoreTargets(true), "");
+    ui.render(&mut c);
+    for a in [
+        Action::MoreTargets(false),
+        Action::ToggleCursor,
+        Action::MoreTargets(true),
+    ] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    }
+    assert_eq!(ui.action(Action::ToggleCursor, ""), Effect::Persist);
+    assert_eq!(ui.page, Page::Targets);
+    assert_eq!(ui.target_offset, 6);
+    let doc = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || 0);
+    assert!(!doc.cursor && !doc.preview);
+}
+
+#[test]
+fn hiding_preview_reclaims_space_and_keeps_scene_contents_and_controls() {
+    use capture_studio::live::Mode;
+    for (w, h, scale) in [(920, 560, 1.), (1200, 736, 1.), (2560, 1440, 1.25)] {
+        let mut ui = Editor::new(Studio::default());
+        let mut c = Canvas::new(w, h, scale);
+        ui.open(Page::AddText);
+        ui.action(Action::Apply, "On screen");
+        ui.render(&mut c);
+        let old_rows = ui.rows;
+        let old_overlay = ui.overlay(false).unwrap().unwrap();
+        assert_eq!(ui.action(Action::TogglePreview, ""), Effect::Persist);
+        ui.render(&mut c);
+        assert!(ui.stages.iter().all(|r| r.w == 0.));
+        assert!(ui.rows > old_rows);
+        assert_eq!(
+            ui.overlay(false).unwrap().unwrap().data(),
+            old_overlay.data()
+        );
+        for a in [
+            Action::Open(Page::View),
+            Action::Start(Mode::Record),
+            Action::Open(Page::AddSource),
+            Action::Open(Page::LayerOptions(0)),
+            Action::Gain(1),
+            Action::Targets,
+            Action::SelectLayer(Some(0)),
+        ] {
+            let r = ui.area(a).unwrap();
+            assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+            if a == Action::SelectLayer(Some(0)) {
+                assert!(!ui.press(a, r.cx(), r.cy()));
+            }
+        }
+        ui.action(Action::TogglePreview, "");
+        ui.render(&mut c);
+        assert!(ui.stages[0].w > 0.);
+        assert_eq!(ui.rows, old_rows);
+    }
+}
+
+#[test]
+fn failed_display_exclusion_and_restore_are_both_retried() {
+    use capture_studio::editor::WindowVisibility;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut state = WindowVisibility::default();
+    state.sync(false, false, start, |_| panic!());
+    state.sync(true, false, start, |_| false);
+    assert!(state.warning().is_some() && state != WindowVisibility::Hidden);
+    state.sync(true, false, start, |_| panic!());
+    state.sync(true, false, start + Duration::from_secs(1), |hide| hide);
+    assert!(state.warning().is_none() && state == WindowVisibility::Hidden);
+    state.sync(true, false, start, |_| panic!());
+    state.sync(false, false, start, |_| false);
+    assert!(state.warning().is_some() && state != WindowVisibility::Hidden);
+    state.sync(false, true, start, |hide| !hide);
+    assert!(state == WindowVisibility::Visible && state.warning().is_none());
+    state.sync(true, false, start, |_| false);
+    state.sync(false, false, start, |hide| !hide);
+    assert!(state == WindowVisibility::Visible);
+}
+
+#[test]
+fn studio_is_visible_by_default_and_view_preferences_are_independent() {
+    use capture_studio::editor::Preview;
+    let mut ui = Editor::new(Studio::read(r#"{"cursor":false}"#, || 0));
+    let mut c = Canvas::new(920, 560, 1.);
+    assert!(ui.doc.preview && !ui.doc.hide_on_primary);
+    ui.preview = Preview::Failed;
+    ui.render(&mut c);
+    let r = ui.area(Action::RetryPreview).unwrap();
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::RetryPreview));
+    assert_eq!(ui.action(Action::RetryPreview, ""), Effect::Redraw);
+    assert!(ui.preview == Preview::Paused);
+    ui.open(Page::Output);
+    ui.render(&mut c);
+    let r = ui.area(Action::Open(Page::View)).unwrap();
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::Open(Page::View)));
+    ui.open(Page::View);
+    ui.render(&mut c);
+    for a in [Action::HideOnPrimary, Action::TogglePreview] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        assert_eq!(ui.action(a, ""), Effect::Redraw);
+    }
+    let doc = Studio::read(
+        &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
+        || 0,
+    );
+    assert!(doc.hide_on_primary && !doc.preview && !doc.cursor);
+    ui.action(Action::Close, "");
+    assert!(ui.doc.preview && !ui.doc.hide_on_primary);
+}
+
+#[test]
+fn preview_settings_and_microphone_are_separate_from_output_profiles() {
+    let mut ui = Editor::new(Studio::read(r#"{"tier":2}"#, || 0));
+    let before = ui.doc.outputs.local();
+    ui.microphones = vec![
+        ("mic-1".into(), "Studio USB".into()),
+        ("mic-2".into(), "Headset".into()),
+    ];
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.render(&mut c);
+    for a in [Action::Events, Action::Open(Page::View)] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    }
+    ui.open(Page::View);
+    ui.render(&mut c);
+    for a in [
+        Action::PreviewRate(60),
+        Action::PreviewSize(720),
+        Action::Open(Page::Audio),
+    ] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        ui.action(a, "");
+    }
+    ui.action(Action::Microphone(1), "");
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(draft.editor_fps(), 60);
+    assert_eq!(ui.microphone_label(draft), "Studio USB");
+    let saved = Studio::read(&serde_json::to_string(draft).unwrap(), || 0);
+    assert_eq!(saved.microphone, "mic-1");
+    assert_eq!(saved.preview_lines, 720);
+    assert_eq!(saved.outputs.local(), before);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.editor_fps(), 30);
+    assert!(ui.doc.microphone.is_empty());
+}

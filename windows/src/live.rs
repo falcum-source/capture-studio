@@ -1,0 +1,208 @@
+//! Explicit local actions can never publish, even with saved stream keys.
+use crate::{
+    outputs::Group,
+    studio::{Studio, SECONDS},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Record,
+    Buffer,
+    Stream,
+}
+impl Mode {
+    pub fn plan(self, source: &Studio) -> Result<Studio, &'static str> {
+        let mut doc = source.clone();
+        match self {
+            Self::Stream => {
+                if doc.outputs.active().next().is_none() {
+                    return Err("Set up a stream output first.");
+                }
+            }
+            Self::Record | Self::Buffer => {
+                if self == Self::Buffer && SECONDS[doc.replay] == 0 {
+                    return Err("Choose a replay length first.");
+                }
+                let local = doc.outputs.local();
+                doc.outputs.streams = Default::default();
+                doc.outputs.record = local;
+                doc.outputs.follow = None;
+                doc.full = self == Self::Record;
+            }
+        }
+        if doc.tier == 0 && doc.groups().len() > 1 {
+            return Err("Potato mode needs matching output formats. Use PC check to review them.");
+        }
+        Ok(doc)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Live {
+    pub mode: Mode,
+    pub started: bool,
+    pub stopping: bool,
+    pub seconds: u64,
+    pub kbps: u64,
+    pub buffered: u64,
+    pub saving: bool,
+    pub hot: bool,
+    pub outputs: usize,
+    pub connected: usize,
+    pub failed: usize,
+    pub disk_failed: bool,
+    pub replay_failed: bool,
+    pub audio_failed: bool,
+    full: bool,
+    pub groups: Vec<Group>,
+}
+impl Live {
+    pub fn new(mode: Mode, plan: &Studio) -> Self {
+        Self {
+            mode,
+            started: false,
+            stopping: false,
+            seconds: 0,
+            kbps: 0,
+            buffered: 0,
+            saving: false,
+            hot: false,
+            outputs: plan.outputs.active().count(),
+            connected: 0,
+            failed: 0,
+            disk_failed: false,
+            replay_failed: false,
+            audio_failed: false,
+            full: plan.full,
+            groups: plan.groups(),
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        if self.stopping {
+            "Finishing"
+        } else if !self.started {
+            "Starting"
+        } else {
+            match self.mode {
+                Mode::Record => "Recording",
+                Mode::Buffer => "Replay buffer",
+                Mode::Stream if self.failed == self.outputs => "Stream stopped",
+                Mode::Stream if self.connected == 0 => "Connecting",
+                Mode::Stream => "Live",
+            }
+        }
+    }
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.disk_failed {
+            Some("Local capture stopped. Check the recording folder.")
+        } else if self.outputs > 0 && self.failed == self.outputs {
+            Some(if self.full {
+                "All streams stopped. Recording locally."
+            } else {
+                "All streams stopped. Check the connection and stream keys."
+            })
+        } else if self.failed > 0 {
+            Some("Some streams stopped. See Performance for details.")
+        } else if self.audio_failed {
+            Some("Audio encoder unavailable. Capturing silent video.")
+        } else if self.replay_failed {
+            Some("Replay unavailable. Full recording continues.")
+        } else {
+            None
+        }
+    }
+
+    // At stop, a transient note (e.g. a successful replay save) must
+    // never stand in for the result of finalising the full recording.
+    pub fn completion(&self, saved: Option<&str>, note: Option<String>) -> (String, bool) {
+        if self.disk_failed {
+            return (
+                "Local capture failed. Check disk space and try Repair on the MP4.".into(),
+                true,
+            );
+        }
+        let mut message = if let Some(name) = saved {
+            format!("Saved {name}")
+        } else if self.full {
+            return (
+                "No recording saved. Wait for the first video frame before stopping.".into(),
+                true,
+            );
+        } else {
+            note.unwrap_or_else(|| "Capture stopped".into())
+        };
+        if self.failed > 0 {
+            message.push_str(&format!(
+                " · {} of {} streams failed",
+                self.failed, self.outputs
+            ));
+        }
+        if self.audio_failed {
+            message.push_str(" · Audio encoder failed");
+        }
+        if self.replay_failed {
+            message.push_str(" · Replay unavailable");
+        }
+        (
+            message,
+            self.failed > 0 || self.audio_failed || self.replay_failed,
+        )
+    }
+    pub fn elapsed(&self) -> String {
+        let s = self.seconds;
+        format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    }
+}
+#[test]
+fn terminal_output_status_survives_other_success_notes() {
+    let mut doc = Studio::default();
+    doc.full = true;
+    doc.tier = 2;
+    doc.outputs.example();
+    let mut live = Live::new(Mode::Stream, &doc);
+    live.started = true;
+    assert_eq!(live.label(), "Connecting");
+    live.connected = 1;
+    live.failed = 1;
+    assert_eq!(live.label(), "Live");
+    assert!(live.warning().is_some());
+    live.connected = 0;
+    live.failed = live.outputs;
+    assert_eq!(live.label(), "Stream stopped");
+    assert!(live.warning().unwrap().contains("Recording locally"));
+    let replay = || Some("Saved Replay.mp4".into());
+    let (msg, error) = live.completion(Some("Recording.mp4"), replay());
+    assert!(error && msg.contains("Recording.mp4") && msg.contains("3 of 3"));
+    live.failed = 0;
+    let (msg, error) = live.completion(None, replay());
+    assert!(error && msg.starts_with("No recording"));
+    live.disk_failed = true;
+    let (msg, error) = live.completion(None, replay());
+    assert!(error && msg.contains("Repair"));
+    live.disk_failed = false;
+    live.replay_failed = true;
+    let (msg, error) = live.completion(Some("Recording.mp4"), replay());
+    assert!(error && msg.contains("Recording.mp4") && msg.contains("Replay unavailable"));
+    live.replay_failed = false;
+    assert_eq!(
+        live.completion(Some("Recording.mp4"), replay()),
+        ("Saved Recording.mp4".into(), false)
+    );
+}
+#[test]
+fn local_shortcuts_never_send_to_saved_streams() {
+    let mut doc = Studio::default();
+    doc.tier = 2;
+    doc.outputs.example();
+    doc.replay = 1;
+    let profile = doc.outputs.local();
+    for mode in [Mode::Record, Mode::Buffer] {
+        let plan = mode.plan(&doc).unwrap();
+        assert_eq!(plan.outputs.active().count(), 0);
+        assert_eq!(plan.outputs.local(), profile);
+        assert_eq!(plan.full, mode == Mode::Record);
+        assert_eq!(plan.groups().len(), 1);
+    }
+    assert_eq!(Mode::Stream.plan(&doc).unwrap().outputs.active().count(), 3);
+    assert!(Mode::Stream.plan(&Studio::default()).is_err());
+    assert!(Mode::Buffer.plan(&Studio::default()).is_err());
+}

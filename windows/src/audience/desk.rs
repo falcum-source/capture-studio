@@ -1,0 +1,157 @@
+use super::{network::Shared, Snapshot, ROWS};
+use crate::editor::{Editor, Effect, Page};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Chat,
+    Alerts,
+    Overlay,
+    Accounts,
+    Subscribers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Newer,
+    Older,
+    Chat,
+    Alerts,
+    Simulcast,
+    Style(usize),
+    Kind(usize),
+    Advanced(bool),
+    EnableKind,
+    Restore,
+    PickColour(usize),
+    ResetColours,
+    SaveTitle,
+    Image,
+    RemoveImage,
+    Sound(bool),
+    Wave,
+    Volume(i8),
+    Play,
+    Colour(usize),
+    Anchor(usize),
+    Duration(i8),
+    SaveYouTube,
+    ForgetYouTube,
+    Pair,
+    ConnectOwner(usize),
+    DisconnectOwner(usize),
+    Activate,
+    ForgetTwitch,
+    Test,
+}
+
+#[derive(Default)]
+pub struct Desk {
+    pub board: Shared,
+    pub snapshot: Snapshot,
+    pub offset: usize,
+    pub testing: bool,
+    pub kind: usize,
+    pub advanced: bool,
+    pub artwork: Option<tiny_skia::Pixmap>,
+    pub account: String,
+    pub google: bool,
+    pub owners: [String; 2],
+    pub linking: Option<usize>,
+    pub code: String,
+    pub pairing: bool,
+    pub protected: bool,
+}
+impl Desk {
+    pub fn view(&mut self, alerts: bool) -> bool {
+        let Ok(b) = self.board.try_lock() else {
+            return false;
+        };
+        let total = if alerts { b.alerts.len() } else { b.chat.len() };
+        if self.offset >= total {
+            self.offset = 0;
+        }
+        let s = b.page(alerts, self.offset);
+        if self.snapshot == s {
+            return false;
+        }
+        self.snapshot = s;
+        true
+    }
+}
+impl Editor {
+    pub fn audience_command(&mut self, cmd: Command) -> Effect {
+        use Command::*;
+        let n = self.audience.kind;
+        let current = self.doc.audience.resolve(n);
+        let settings = &mut self.doc.audience.overlay;
+        let volume = self.doc.audience.rules[0].volume.unwrap_or(70);
+        let rule = &mut self.doc.audience.rules[n];
+        match cmd {
+            Chat => settings.chat = !settings.chat,
+            Alerts => settings.alerts = !settings.alerts,
+            Simulcast => settings.simulcast = !settings.simulcast,
+            Kind(i) if i < super::KINDS.len() => {
+                self.audience.kind = i;
+                return Effect::Redraw;
+            }
+            Advanced(on) => {
+                self.audience.advanced = on;
+                return Effect::Redraw;
+            }
+            EnableKind if n != 0 => rule.disabled = !rule.disabled,
+            Restore => rule.restore(),
+            ResetColours => {
+                rule.colours = Default::default();
+                if n == 0 {
+                    settings.colour = 0;
+                }
+            }
+            Sound(on) => {
+                rule.sound = Some(if on {
+                    super::Sound::Chime
+                } else {
+                    super::Sound::Off
+                })
+            }
+            Volume(dx) => {
+                rule.volume = Some(
+                    rule.volume
+                        .unwrap_or(volume)
+                        .saturating_add_signed(dx)
+                        .min(100),
+                )
+            }
+            RemoveImage => rule.image = None,
+            Style(i) if n == 0 => settings.style = i,
+            Style(i) => rule.style = Some(i.min(3)),
+            Colour(i) if i < super::COLOURS.len() => {
+                if n == 0 {
+                    settings.colour = i;
+                    rule.colours[0] = None;
+                } else {
+                    rule.colours[0] = Some(super::COLOURS[i]);
+                }
+            }
+            Anchor(i) if n == 0 => settings.anchor = i,
+            Anchor(i) => rule.anchor = Some(i.min(8)),
+            Duration(dx) if n == 0 => settings.seconds = settings.seconds.saturating_add_signed(dx),
+            Duration(dx) => {
+                rule.seconds = Some(current.seconds.saturating_add_signed(dx).clamp(2, 15))
+            }
+            PickColour(_) | SaveTitle | Image | Wave => return Effect::Audience(cmd),
+            Newer | Older => {
+                if cmd == Newer {
+                    self.audience.offset = self.audience.offset.saturating_sub(ROWS);
+                } else if self.audience.offset + ROWS < self.audience.snapshot.total {
+                    self.audience.offset += ROWS;
+                }
+                self.audience.view(self.page == Page::Audience(Tab::Alerts));
+                return Effect::Redraw;
+            }
+            _ if self.live.is_none() => return Effect::Audience(cmd),
+            _ => return Effect::None,
+        }
+        settings.clean();
+        Effect::Persist
+    }
+}

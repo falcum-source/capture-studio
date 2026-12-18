@@ -1,0 +1,305 @@
+{
+  "videos": {
+    "items": [
+      {
+        "id": "zzzzzzzzzzz",
+        "liveStreamingDetails": {
+          "activeLiveChatId": "second",
+          "concurrentViewers": "900",
+          "actualStartTime": "2026-03-01T00:00:00Z"
+        }
+      },
+      {
+        "id": "abcdefghijk",
+        "liveStreamingDetails": {
+          "activeLiveChatId": "first",
+          "concurrentViewers": "35"
+        }
+      }
+    ]
+  },
+  "youtube": {
+    "pollingIntervalMillis": 6890,
+    "nextPageToken": "continue-x",
+    "items": [
+      {
+        "id": "yt0",
+        "snippet": {
+          "type": "textMessageEvent",
+          "textMessageDetails": {
+            "messageText": "hello\nworld"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member0",
+          "displayName": "User 0"
+        }
+      },
+      {
+        "id": "yt1",
+        "snippet": {
+          "type": "superChatEvent",
+          "superChatDetails": {
+            "userComment": "Love the stream!",
+            "amountDisplayString": "$5.00"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member1",
+          "displayName": "Nova"
+        }
+      },
+      {
+        "id": "yt2",
+        "snippet": {
+          "type": "superStickerEvent",
+          "superStickerDetails": {
+            "amountDisplayString": "€1.50",
+            "superStickerMetadata": {
+              "altText": "Wave"
+            }
+          }
+        },
+        "authorDetails": {
+          "channelId": "member2",
+          "displayName": "User 2"
+        }
+      },
+      {
+        "id": "yt3",
+        "snippet": {
+          "type": "newSponsorEvent",
+          "newSponsorDetails": {
+            "memberLevelName": "Member"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member3",
+          "displayName": "User 3"
+        }
+      },
+      {
+        "id": "yt4",
+        "snippet": {
+          "type": "memberMilestoneChatEvent",
+          "memberMilestoneChatDetails": {
+            "memberMonth": 6,
+            "userComment": "Nice!"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member4",
+          "displayName": "User 4"
+        }
+      },
+      {
+        "id": "yt5",
+        "snippet": {
+          "type": "membershipGiftingEvent",
+          "membershipGiftingDetails": {
+            "giftMembershipsCount": 10
+          }
+        },
+        "authorDetails": {
+          "channelId": "member5",
+          "displayName": "User 5"
+        }
+      },
+      {
+        "id": "yt6",
+        "snippet": {
+          "type": "giftMembershipReceivedEvent",
+          "giftMembershipReceivedDetails": {
+            "memberLevelName": "Gold"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member6",
+          "displayName": "User 6"
+        }
+      },
+      {
+        "id": "yt7",
+        "snippet": {
+          "type": "giftEvent",
+          "giftDetails": {
+            "giftName": "Apple"
+          }
+        },
+        "authorDetails": {
+          "channelId": "member7",
+          "displayName": "User 7"
+        }
+      }
+    ]
+  },
+  "remove": {
+    "items": [
+      {
+        "id": "del1",
+        "snippet": {
+          "type": "messageDeletedEvent",
+          "messageDeletedDetails": {
+            "deletedMessageId": "yt1"
+          }
+        }
+      },
+      {
+        "id": "del2",
+        "snippet": {
+          "type": "userBannedEvent",
+          "userBannedDetails": {
+            "bannedUserDetails": {
+              "channelId": "member4"
+            }
+          }
+        }
+      },
+      {
+        "id": "del3",
+        "snippet": {
+          "type": "messageRetractedEvent",
+          "messageRetractedDetails": {
+            "retractedMessageId": "yt0"
+          }
+        }
+      }
+    ]
+  },
+  "twitch": [
+    {
+      "metadata": {
+        "subscription_type": "channel.chat.message",
+        "message_id": "tw0",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "chatter_user_name": "Jordan",
+          "chatter_user_id": "555",
+          "message_id": "chat1",
+          "message": {
+            "text": "Hello Twitch!"
+          }
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.follow",
+        "message_id": "tw1",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry"
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.subscribe",
+        "message_id": "tw2",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "is_gift": false
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.subscription.message",
+        "message_id": "tw3",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "message": {
+            "text": "Great!"
+          },
+          "cumulative_months": 8
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.subscription.gift",
+        "message_id": "tw4",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "total": 3
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.cheer",
+        "message_id": "tw5",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "is_anonymous": true,
+          "bits": 20,
+          "message": "Yay!"
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.raid",
+        "message_id": "tw6",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "from_broadcaster_user_name": "Moon",
+          "viewers": 120
+        }
+      }
+    },
+    {
+      "metadata": {
+        "subscription_type": "channel.subscribe",
+        "message_id": "tw7",
+        "message_type": "notification"
+      },
+      "payload": {
+        "event": {
+          "user_id": "444",
+          "user_name": "Terry",
+          "is_gift": true
+        }
+      }
+    }
+  ],
+  "twClear": {
+    "metadata": {
+      "message_type": "notification",
+      "subscription_type": "channel.chat.clear_user_messages",
+      "message_id": "clear"
+    },
+    "payload": {
+      "event": {
+        "target_user_id": "555"
+      }
+    }
+  }
+}
