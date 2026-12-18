@@ -20,6 +20,7 @@ pub fn check() -> Result<State> {
     let agent = crate::download::https().map_err(|_| NETWORK)?;
     let response = match agent
         .get(updates::LATEST)
+        .set("Cache-Control", "no-cache")
         .set("Accept", "application/vnd.github+json")
         .call()
     {

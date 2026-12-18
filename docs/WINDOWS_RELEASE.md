@@ -1,7 +1,8 @@
-Open **Controls → Settings → Updates** and choose **Check for updates**. On the original 0.1.0 build, open **Updates** from the top bar. When the update is ready, close and reopen the app or choose **Install and restart**.
+Open **Updates → Check for updates** on 0.1.0 or **Controls → Settings → Updates** on newer builds. Once the update is ready, close and reopen the app or select **Install and restart** while idle.
 
-- Cursor tracking continues when the desktop picture stops changing.
-- Window capture checks the pointer over the client area, child controls and title bar using physical screen coordinates.
-- The editor keeps its own mouse pointer when cursor capture is disabled.
+- Primary display lists monitors only. Use **Add source** to switch between monitors and individual windows.
+- Window capture checks available windows in the background. Refresh rescans the list. Previous and Next move through six choices at a time.
+- **Settings → Appearance** adds accent colours, typefaces, scaling, background darkness, optional Windows 11 glass and a rounded corners switch.
+- **Get latest update** requests fresh release information from GitHub.
 
-The portable Windows x64 build is unsigned. Please check your preview with a paused video, during a title-bar drag and after releasing it. Confirm the pointer in a short local recording.
+This portable Windows x64 build is unsigned. Glass depends on Windows and your system settings. Protected video can still appear black.

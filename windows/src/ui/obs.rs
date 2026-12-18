@@ -19,7 +19,7 @@ impl View<'_> {
             _ => 482.,
         };
         let dialog = rect(b.cx() - 277., b.cy() - height / 2., 554., height);
-        self.c.border(dialog, DIALOG, 0x393d49);
+        self.c.border(dialog, DIALOG, BORDER);
         let x = dialog.x + 24.;
         let right = dialog.r() - 24.;
         let top = dialog.y + 72.;
@@ -79,7 +79,7 @@ impl View<'_> {
                     let r = row(42. + i as f32 * 76., 69.);
                     self.c
                         .fill(r, if self.over(action) { 0x373c48 } else { LIGHT });
-                    self.c.icon(icon, x + 26., r.cy(), 21., BLUE);
+                    self.c.icon(icon, x + 26., r.cy(), 21., ACCENT);
                     self.c.text(x + 54., r.cy() - 11., title, 15., true, WHITE);
                     self.c.text(x + 54., r.cy() + 12., note, 13., false, MUTED);
                     self.hit(r, action);
@@ -195,8 +195,8 @@ impl View<'_> {
                         |i| command(Do::Output(i)),
                     );
                     let q = p.suggested(&ui.doc, ui.obs.slot);
-                    self.c.fill(row(198., 58.), BLUE_BG);
-                    self.c.centre(row(198., 58.), &q.label(), 16., true, BLUE);
+                    self.c.fill(row(198., 58.), SELECTED);
+                    self.c.centre(row(198., 58.), &q.label(), 16., true, ACCENT);
                     info(
                         self,
                         269.,

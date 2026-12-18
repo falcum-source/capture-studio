@@ -82,9 +82,44 @@ impl Quality {
     }
 }
 
+pub const ACCENTS: [u32; 6] = [0xc9f569, 0x70e2c2, 0x88d7ff, 0xc3acff, 0xff9fbb, 0xffc478];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub accent: usize,
+    pub font: usize,
+    pub scale: u8,
+    pub darkness: u8,
+    pub glass: u8,
+    pub rounded: bool,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            accent: 0,
+            font: 0,
+            scale: 100,
+            darkness: 0,
+            glass: 0,
+            rounded: true,
+        }
+    }
+}
+impl Appearance {
+    pub fn normalise(&mut self) {
+        self.accent = self.accent.min(ACCENTS.len() - 1);
+        self.font = self.font.min(2);
+        self.scale = self.scale.clamp(80, 140);
+        self.darkness = self.darkness.min(100);
+        self.glass = self.glass.min(100);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Studio {
+    pub appearance: Appearance,
     pub plugins: crate::obs::Plugins,
     pub outputs: Outputs,
     pub audience: crate::audience::Settings,
@@ -115,6 +150,7 @@ pub struct Studio {
 impl Default for Studio {
     fn default() -> Self {
         Self {
+            appearance: Appearance::default(),
             plugins: Default::default(),
             outputs: Default::default(),
             audience: Default::default(),
@@ -191,6 +227,7 @@ impl Studio {
         }
     }
     pub fn normalise(&mut self) {
+        self.appearance.normalise();
         if !matches!(self.preview_lines, 0 | 540 | 720 | 1080) {
             self.preview_lines = 0;
         }

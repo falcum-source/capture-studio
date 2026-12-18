@@ -34,9 +34,9 @@ fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
         let mut canvas = Canvas::new(width, height, scale);
         assert_eq!(
             ui.action(Action::Targets, ""),
-            Effect::Targets(SourceList::All)
+            Effect::Targets(SourceList::Displays)
         );
-        assert!(SourceList::All.accepts(0) && SourceList::All.accepts(612));
+        assert_eq!(ui.target_kind, SourceList::Displays);
         for i in 0..MAX_OVERLAYS {
             ui.open(Page::AddText);
             ui.action(Action::Apply, &format!("Caption {i}"));
@@ -518,4 +518,151 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
     ui.action(Action::Close, "");
     assert_eq!(ui.doc.editor_fps(), 30);
     assert!(ui.doc.microphone.is_empty());
+}
+
+#[test]
+fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
+    use capture_studio::editor::SourceList::{Displays, Windows};
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(920, 560, 1.);
+    for (active, list) in [(Displays, Windows), (Windows, Displays)] {
+        ui.target_kind = active;
+        assert_eq!(ui.action(Action::Targets, ""), Effect::Targets(active));
+        ui.source_list = list;
+        ui.open(Page::Targets);
+        ui.finding_windows = true;
+        ui.render(&mut c);
+        assert!(ui.area(Action::Browse(list)).is_none());
+        ui.action(Action::Close, "");
+        assert!(!ui.finding_windows && ui.targets.is_empty());
+        ui.targets = (0..14).map(|id| format!("Source {id}")).collect();
+        ui.open(Page::Targets);
+        let mut footer = None;
+        for (start, forward) in [
+            (0, true),
+            (6, true),
+            (12, true),
+            (12, false),
+            (6, false),
+            (0, false),
+        ] {
+            ui.render(&mut c);
+            assert_eq!(ui.target_offset, start);
+            assert_eq!(
+                *footer.get_or_insert(ui.area(Action::ToggleCursor)),
+                ui.area(Action::ToggleCursor)
+            );
+            assert!(ui.area(Action::Browse(list)).is_some());
+            assert_eq!(ui.area(Action::MoreTargets(false)).is_some(), start > 0);
+            assert_eq!(ui.area(Action::MoreTargets(true)).is_some(), start < 12);
+            for id in 0..14 {
+                let shown = (start..start + 6).contains(&id);
+                let action = Action::Target(id);
+                assert_eq!(ui.area(action).is_some(), shown);
+                if let Some(row) = ui.area(action) {
+                    assert_eq!(ui.hit(row.cx(), row.cy()), Some(action));
+                }
+                assert_eq!(
+                    ui.action(action, ""),
+                    if shown {
+                        Effect::Target(id)
+                    } else {
+                        Effect::None
+                    }
+                );
+            }
+            ui.action(Action::MoreTargets(forward), "");
+        }
+        ui.action(Action::Close, "");
+        assert_eq!(ui.action(Action::Target(0), ""), Effect::None);
+        assert_eq!(ui.action(Action::Targets, ""), Effect::Targets(active));
+    }
+}
+
+#[test]
+fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
+    use capture_studio::editor::StyleSlider::{Darkness, Glass, Text};
+    let mut ui = Editor::new(Studio::read(r#"{"tier":1,"preview":true}"#, || 0));
+    ui.open(Page::AddText);
+    ui.action(Action::Apply, "Live title");
+    let original = ui.overlay_at(640, 360).unwrap().unwrap();
+    let default = ui.appearance();
+    for (width, height, scale) in [(920, 560, 1.), (1288, 784, 1.4), (850, 520, 0.9)] {
+        let mut c = Canvas::new(width, height, scale);
+        ui.open(Page::View);
+        ui.render(&mut c);
+        let open = Action::Open(Page::Appearance);
+        let area = ui.area(open).unwrap();
+        assert_eq!(ui.hit(area.cx(), area.cy()), Some(open));
+        ui.action(open, "");
+        ui.render(&mut c);
+        for action in [Action::Accent(3), Action::Typeface(1), Action::Rounded] {
+            let r = ui.area(action).unwrap();
+            assert_eq!(ui.hit(r.cx(), r.cy()), Some(action));
+            ui.action(action, "");
+        }
+        for kind in [Glass, Darkness, Text] {
+            let a = Action::Style(kind);
+            let r = ui.area(a).unwrap();
+            assert!(ui.press(a, r.cx(), r.cy()));
+            if kind == Text {
+                ui.motion(r.x - 5., r.cy());
+                assert_eq!(ui.appearance().scale, 80);
+                ui.motion(r.r() + 5., r.cy());
+            }
+            ui.drag = None;
+        }
+        ui.render(&mut c);
+        let style = ui.appearance();
+        assert_eq!((style.glass, style.darkness, style.scale), (50, 50, 140));
+        assert_eq!((style.font, style.accent, style.rounded), (1, 3, false));
+        let saved = Studio::read(
+            &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
+            || 0,
+        );
+        assert_eq!(saved.appearance, style);
+        let loaded = Editor::new(saved);
+        assert_eq!(
+            loaded.overlay_at(640, 360).unwrap().unwrap().data(),
+            original.data()
+        );
+        let mut styled = Canvas::new(640, 360, 1.);
+        styled.style = style;
+        let bounds = styled.bounds();
+        loaded.draw_layer(&mut styled, bounds, 0, 0);
+        assert_eq!(styled.pixels.data(), original.data());
+        assert_eq!(styled.style, style);
+        ui.action(Action::ResetAppearance, "");
+        assert_eq!(ui.appearance(), default);
+        ui.action(Action::Rounded, "");
+        ui.action(Action::Close, "");
+        assert_eq!(ui.appearance(), default);
+    }
+}
+
+#[test]
+fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
+    use capture_studio::draw::{rect, BASE, BORDER, CARD, DIALOG, RAIL};
+    let mut c = Canvas::new(100, 100, 1.);
+    c.style.glass = 50;
+    c.clear(BASE);
+    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
+    c.glass_supported = true;
+    c.clear(BASE);
+    c.border(rect(5., 5., 90., 90.), CARD, BORDER);
+    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 112);
+    assert_eq!(c.pixels.pixel(50, 50).unwrap().alpha(), 125);
+    assert_eq!((c.opacity(RAIL), c.opacity(DIALOG)), (143, 242));
+    c.style.glass = 0;
+    c.clear(BASE);
+    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
+    let doc = Studio::read(
+        r#"{"appearance":{"accent":99,"scale":250,"glass":234,"font":88,"darkness":171}}"#,
+        || 0,
+    );
+    let s = doc.appearance;
+    assert_eq!(
+        (s.accent, s.scale, s.glass, s.font, s.darkness),
+        (5, 140, 100, 2, 100)
+    );
 }

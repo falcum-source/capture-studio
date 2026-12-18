@@ -7,13 +7,14 @@ use crate::{draw::*, editor::*, live::Mode, studio::*};
 
 const GUTTER: f32 = 12.;
 const PAD: f32 = 14.;
-const DIALOG: Ink = 0x202229;
+mod appearance;
 
 struct View<'a> {
     c: &'a mut Canvas,
     hits: Vec<Hit>,
     hover: Option<Action>,
     focus: Option<Action>,
+    pressed: Option<Action>,
 }
 impl View<'_> {
     fn hit(&mut self, area: Rect, action: Action) {
@@ -22,7 +23,7 @@ impl View<'_> {
             self.c.line(
                 &[(area.x + 4., area.b() - 1.), (area.r() - 4., area.b() - 1.)],
                 2.,
-                BLUE,
+                ACCENT,
             );
         }
     }
@@ -30,29 +31,43 @@ impl View<'_> {
         self.hover == Some(a)
     }
     fn button(&mut self, r: Rect, icon: Option<Icon>, label: &str, action: Action, primary: bool) {
-        let hovered = self.over(action);
-        let bg = match (primary, hovered) {
-            (true, true) => 0xacc2ff,
-            (true, false) => BLUE,
-            (false, true) => 0x383c47,
-            (false, false) => 0x2a2d36,
-        };
-        let fg = if primary { 0x101a33 } else { WHITE };
-        self.c.fill(r, bg);
-        if let Some(icon) = icon {
-            let size = if r.w < 180. { 13. } else { 14. };
-            let x = (r.w - self.c.measure(label, size, true) - 26.) / 2. + r.x;
-            self.c.icon(icon, x + 9., r.cy(), 18., fg);
-            self.c.text(x + 26., r.cy(), label, size, true, fg);
+        let stop = matches!(action, Action::Stop | Action::Delete);
+        let mut bg = if stop {
+            RED
+        } else if primary {
+            self.c.ink(ACCENT)
         } else {
-            self.c.centre(r, label, 14., true, fg);
+            0x292b31
+        };
+        if self.pressed == Some(action) {
+            bg = mix(bg, 0, 14);
+        } else if self.over(action) {
+            bg = mix(bg, 0xffffff, 7);
+        }
+        let fg = if primary || stop { 0x111215 } else { WHITE };
+        let face = rect(r.x, r.cy() - r.h.min(34.) / 2., r.w, r.h.min(34.));
+        self.c.round(face, bg, 8.);
+        let reserve = if icon.is_some() { 26. } else { 0. };
+        let size = 14. * ((r.w - reserve - 10.) / self.c.measure(label, 14., true)).clamp(0.73, 1.);
+        if let Some(icon) = icon {
+            let x = (r.w - self.c.measure(label, size, true) - 26.).max(6.) / 2. + r.x;
+            self.c.icon(icon, x + 9., r.cy(), 18., fg);
+            self.c.fit_text(
+                rect(x + 26., r.y, r.r() - x - 28., r.h),
+                label,
+                size,
+                true,
+                fg,
+            );
+        } else {
+            self.c.centre(r, label, size, true, fg);
         }
         self.hit(r, action);
     }
     fn small(&mut self, x: f32, y: f32, icon: Icon, action: Action, colour: Ink) {
         let area = rect(x - 14., y - 14., 28., 28.);
         let colour = if self.over(action) {
-            self.c.fill(area, 0x373c48);
+            self.c.round_alpha(area, WHITE, 14., 17, false);
             WHITE
         } else {
             colour
@@ -67,16 +82,16 @@ impl View<'_> {
         selected: usize,
         action: impl Fn(usize) -> Action,
     ) {
-        self.c.fill(r, BASE);
+        self.c.round(r, RAIL, 9.);
         let w = (r.w - 6.) / labels.len() as f32;
         for (i, t) in labels.iter().enumerate() {
             let slot = rect(r.x + 3. + i as f32 * w, r.y + 3., w, r.h - 6.);
             let a = action(i);
             let ink = if i == selected {
-                self.c.fill(slot, 0x393e4a);
+                self.c.round_alpha(slot, 0x5b5e66, 7., 191, false);
                 WHITE
             } else if self.over(a) {
-                self.c.fill(slot, LIGHT);
+                self.c.round_alpha(slot, WHITE, 7., 17, false);
                 WHITE
             } else {
                 MUTED
@@ -87,40 +102,42 @@ impl View<'_> {
     }
     fn switch(&mut self, r: Rect, label: &str, value: bool, action: Action, enabled: bool) {
         if enabled && self.over(action) {
-            self.c.fill(r, LIGHT);
+            self.c.round_alpha(r, WHITE, 8., 17, false);
         }
-        self.c.text(
-            r.x + 8.,
-            r.cy(),
+        self.c.fit_text(
+            rect(r.x + 8., r.y, r.w - 61., r.h),
             label,
             14.,
             false,
             if enabled { WHITE } else { MUTED },
         );
         let track = rect(r.r() - 45., r.cy() - 10., 37., 20.);
-        self.c.fill(
+        self.c.round(
             track,
             if !enabled {
                 BORDER
             } else if value {
-                BLUE
+                ACCENT
             } else {
-                0x505664
+                0x505259
             },
+            10.,
         );
-        self.c.fill(
-            rect(
-                if value { track.r() - 17. } else { track.x + 3. },
-                track.y + 3.,
-                14.,
-                14.,
-            ),
-            if enabled && value {
-                BASE
-            } else if enabled {
-                WHITE
-            } else {
+        let x = if value {
+            track.r() - 10.
+        } else {
+            track.x + 10.
+        };
+        self.c.dot(
+            x,
+            track.cy(),
+            7.,
+            if !enabled {
                 DIM
+            } else if value {
+                RAIL
+            } else {
+                WHITE
             },
         );
         if enabled {
@@ -136,7 +153,7 @@ impl View<'_> {
             r.y + 23.,
             icon,
             action,
-            if icon == Icon::Plus { BLUE } else { MUTED },
+            if icon == Icon::Plus { ACCENT } else { MUTED },
         );
         self.c.fill(rect(r.x + 1., r.y + 45., r.w - 2., 1.), BORDER);
     }
@@ -145,7 +162,7 @@ impl View<'_> {
             ui.stages = [Rect::default(); 2];
             let line = |y: f32, h: f32| rect(r.x + 18., r.cy() + y - h / 2., r.w - 36., h);
             self.c
-                .centre(line(-75., 27.), &ui.doc.scene().name, 17., true, BLUE);
+                .centre(line(-75., 27.), &ui.doc.scene().name, 17., true, ACCENT);
             self.c
                 .centre(line(-24., 60.), &live.elapsed(), 44., true, WHITE);
             let mut info = format!("{:.2} Mbps", live.kbps as f32 / 1000.);
@@ -190,7 +207,7 @@ impl View<'_> {
         let both = ui.doc.vertical;
         let gap = if both { 14. } else { 0. };
         let aspect = if both { wide + portrait } else { wide };
-        let h = (r.h - if both { 57. } else { 48. }).min((r.w - 48. - gap) / aspect);
+        let h = (r.h - if both { 48. } else { 32. }).min((r.w - 48. - gap) / aspect);
         let x = r.cx() - (h * aspect + gap) / 2.;
         let y = r.cy() - h / 2. - if both { 9. } else { 0. };
         ui.stages[0] = rect(x, y, h * wide, h);
@@ -238,14 +255,20 @@ impl View<'_> {
         if ui.preview == Preview::Visible && ui.doc.preview && ui.page == Page::Studio {
             c.erase(stage);
         } else {
-            c.fill(stage, 0x191c24);
+            c.fill(stage, 0x0d0e10);
             let name = match ui.preview {
                 _ if !ui.doc.preview => "Preview off",
                 Preview::Starting => "Opening preview…",
                 Preview::Failed => "Preview unavailable",
                 _ => "Preview paused",
             };
-            c.icon(Icon::Display, stage.cx(), stage.cy() - 28., 34., 0x7584a5);
+            c.icon(
+                ui.target_kind.icon(),
+                stage.cx(),
+                stage.cy() - 28.,
+                34.,
+                DIM,
+            );
             c.centre(
                 rect(stage.x + 4., stage.cy() - 5., stage.w - 8., 28.),
                 name,
@@ -257,11 +280,18 @@ impl View<'_> {
             let (action, label) = if ui.preview == Preview::Failed {
                 (Action::RetryPreview, "Retry preview")
             } else if ui.doc.preview {
-                (Action::Targets, "Choose source")
+                (
+                    Action::Targets,
+                    if ui.target_kind == SourceList::Displays {
+                        "Change display"
+                    } else {
+                        "Change window"
+                    },
+                )
             } else {
                 (Action::TogglePreview, "Show preview")
             };
-            let colour = if self.over(action) { WHITE } else { BLUE };
+            let colour = if self.over(action) { WHITE } else { ACCENT };
             self.c.centre(area, label, 13., true, colour);
             self.hit(area, action);
         }
@@ -280,8 +310,8 @@ impl View<'_> {
                 let r = ui.layer_rects[side][i];
                 let (x, y, u, v) = (r.x, r.y, r.r(), r.b());
                 self.c
-                    .line(&[(x, y), (u, y), (u, v), (x, v), (x, y)], 1.5, BLUE);
-                self.c.fill(rect(u - 5., v - 5., 10., 10.), BLUE);
+                    .line(&[(x, y), (u, y), (u, v), (x, v), (x, y)], 1.5, ACCENT);
+                self.c.fill(rect(u - 5., v - 5., 10., 10.), ACCENT);
                 self.hit(rect(u - 10., v - 10., 20., 20.), Action::Resize(i));
             }
         }
@@ -360,13 +390,14 @@ impl View<'_> {
                 Action::SelectLayer(Some(i))
             };
             if selected || self.over(action) {
-                self.c.fill(row, if selected { BLUE_BG } else { LIGHT });
+                self.c
+                    .round(row, if selected { SELECTED } else { LIGHT }, 8.);
             }
-            let colour = if selected { BLUE } else { WHITE };
+            let colour = if selected { ACCENT } else { WHITE };
             let icon = if scenes {
                 crate::keys::ICONS[doc.scenes[i].icon].0
             } else if base {
-                Icon::Display
+                ui.target_kind.icon()
             } else {
                 match layers[i].source {
                     Source::Text(_) => Icon::Text,
@@ -385,7 +416,7 @@ impl View<'_> {
                 row.x + 19.,
                 row.cy(),
                 17.,
-                if selected { BLUE } else { MUTED },
+                if selected { ACCENT } else { MUTED },
             );
             let reserve = if ui.live.is_some() {
                 9.
@@ -416,7 +447,7 @@ impl View<'_> {
                     row.cy(),
                     Icon::More,
                     Action::Open(Page::SceneOptions),
-                    BLUE,
+                    ACCENT,
                 );
             } else if base {
                 self.small(
@@ -424,9 +455,10 @@ impl View<'_> {
                     row.cy(),
                     if doc.preview { Icon::Eye } else { Icon::Hidden },
                     Action::TogglePreview,
-                    if doc.preview { BLUE } else { MUTED },
+                    if doc.preview { ACCENT } else { MUTED },
                 );
-                self.c.icon(Icon::More, row.r() - 17., row.cy(), 15., BLUE);
+                self.c
+                    .icon(Icon::More, row.r() - 17., row.cy(), 15., ACCENT);
             } else if !scenes {
                 self.small(
                     row.r() - 77.,
@@ -472,14 +504,15 @@ impl View<'_> {
             if self.over(a) {
                 self.c.fill(area, LIGHT);
             }
-            self.c.icon(Icon::Plus, area.x + 18., area.cy(), 16., BLUE);
+            self.c
+                .icon(Icon::Plus, area.x + 18., area.cy(), 16., ACCENT);
             self.c.text(
                 area.x + 36.,
                 area.cy(),
                 if scenes { "New scene" } else { "Add source" },
                 13.,
                 true,
-                BLUE,
+                ACCENT,
             );
             self.hit(area, a);
         }
@@ -506,7 +539,7 @@ impl View<'_> {
                 (_, true) => Icon::Mic,
                 (_, false) => Icon::Muted,
             };
-            self.small(r.x + 25., y, icon, a, if on { BLUE } else { RED });
+            self.small(r.x + 25., y, icon, a, if on { ACCENT } else { RED });
             self.c.fit_text(
                 rect(r.x + 46., y - 12., r.w - 112., 24.),
                 if i == 0 {
@@ -529,20 +562,7 @@ impl View<'_> {
                 MUTED,
             );
             let track = rect(r.x + 20., y + h * 0.35, r.w - 40., 4.);
-            self.c.fill(track, 0x3d424f);
-            let w = track.w * doc.gains[i] as f32 / 100.;
-            if w > 0. {
-                self.c
-                    .fill(rect(track.x, track.y, w, 4.), if on { BLUE } else { DIM });
-            }
-            self.c.fill(
-                rect(track.x + w - 3., track.cy() - 8., 6., 16.),
-                if on { WHITE } else { MUTED },
-            );
-            self.hit(
-                rect(track.x, track.cy() - 11., track.w, 22.),
-                Action::Gain(i),
-            );
+            self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
             if i == 0 {
                 self.c
                     .fill(rect(r.x + 16., r.y + 48. + h, r.w - 32., 1.), BORDER);
@@ -551,7 +571,7 @@ impl View<'_> {
     }
     fn controls(&mut self, ui: &Editor, r: Rect) {
         let doc = &ui.doc;
-        let h = (r.h - 57.) / 4.;
+        let h = ((r.h - 57.) / 4.).min(40.);
         let row = |i: f32| rect(r.x + 12., r.y + 54. + i * h, r.w - 24., h - 5.);
         if let Some(live) = &ui.live {
             self.panel(r, "Controls", Action::Recordings, Icon::Folder);
@@ -690,7 +710,7 @@ impl View<'_> {
             MUTED,
         );
         self.c.fill(rect(273., y - 7., 1., 14.), BORDER);
-        self.c.text(289., y, TIERS[ui.doc.tier], 12.5, true, BLUE);
+        self.c.text(289., y, TIERS[ui.doc.tier], 12.5, true, ACCENT);
         self.button(
             rect(b.r() - 148., y - 14., 136., 28.),
             Some(Icon::Chart),
@@ -737,6 +757,7 @@ impl View<'_> {
 impl Editor {
     pub fn render(&mut self, c: &mut Canvas) {
         let b = c.bounds();
+        c.style = self.appearance();
         c.clear(BASE);
         let mut hits = std::mem::take(&mut self.hits);
         hits.clear();
@@ -745,10 +766,11 @@ impl Editor {
             hits,
             hover: self.hover,
             focus: self.focus,
+            pressed: self.pressed,
         };
 
         if self.doc.preview || self.live.is_some() {
-            let h = (b.h * 0.29).clamp(193., 260.);
+            let h = (b.h * 0.26).clamp(205., 226.);
             let dock_y = b.b() - h - 36.;
             self.rows = ((h - 60.) / 39.).floor() as usize;
             v.stage(self, rect(GUTTER, 0., b.w - 2. * GUTTER, dock_y));
@@ -802,7 +824,7 @@ impl View<'_> {
             r,
             0x14161b,
             if self.focus == Some(Action::Field(field)) {
-                BLUE
+                ACCENT
             } else {
                 0x3e424e
             },
@@ -813,19 +835,28 @@ impl View<'_> {
         );
     }
     fn dialog(&mut self, ui: &Editor, b: Rect) {
-        self.c.tint(b, 0x030407, 165);
+        self.c.tint(
+            b,
+            0x030407,
+            if ui.page == Page::Appearance { 92 } else { 165 },
+        );
         use Page::*;
         let (title, height) = match ui.page {
-            Output | Audio | Replay | Profile(_) | Hardware | Keys | SceneKeys(_) | Page::View => {
-                ("Settings", 536.)
-            }
+            Output
+            | Audio
+            | Replay
+            | Profile(_)
+            | Hardware
+            | Keys
+            | SceneKeys(_)
+            | Page::View
+            | Page::Appearance => ("Settings", 536.),
             Targets => (
                 match ui.source_list {
-                    SourceList::All => "Choose a display or window",
                     SourceList::Displays => "Display capture",
                     SourceList::Windows => "Window capture",
                 },
-                463.,
+                199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 369.),
             AddSource => ("Add source", 377.),
@@ -853,7 +884,16 @@ impl View<'_> {
         let bottom = dialog.b() - 64.;
         let mid = |dy: f32, h: f32| rect(x, y + dy, width, h);
         let small = |dy: f32| rect(x, y + dy, width, 42.);
-        self.c.border(dialog, DIALOG, 0x393d49);
+        self.c.border(dialog, DIALOG, BORDER);
+        if rail > 0. {
+            self.c.round_alpha(
+                rect(dialog.x + 1., dialog.y + 1., rail - 1., dialog.h - 2.),
+                RAIL,
+                13.,
+                self.c.opacity(RAIL),
+                true,
+            );
+        }
         self.c
             .text(dialog.x + 24., dialog.y + 35., title, 19., true, WHITE);
         self.small(
@@ -873,6 +913,7 @@ impl View<'_> {
                 ("Audio", Audio),
                 ("Replay", Replay),
                 ("Keybinds", Keys),
+                ("Appearance", Page::Appearance),
                 ("PC check", Hardware),
                 ("Chat & events", Audience(crate::audience::Tab::Chat)),
                 ("Alert designer", Audience(crate::audience::Tab::Overlay)),
@@ -891,26 +932,46 @@ impl View<'_> {
             for (i, (label, page)) in tabs.iter().enumerate() {
                 let r = rect(
                     dialog.x + 10.,
-                    y + i as f32 * 39. + if i >= 7 { 12. } else { 0. },
+                    y + i as f32 * 36. + if i >= 8 { 10. } else { 0. },
                     rail - 20.,
-                    36.,
+                    33.,
                 );
                 let a = Action::Open(*page);
                 let selected = *page == active;
+                let icon = [
+                    Icon::Display,
+                    Icon::Record,
+                    Icon::Stream,
+                    Icon::Speaker,
+                    Icon::Replay,
+                    Icon::Grid,
+                    Icon::Sliders,
+                    Icon::Chart,
+                    Icon::Chat,
+                    Icon::Heart,
+                    Icon::Folder,
+                    Icon::Down,
+                ][i];
                 if selected {
-                    self.c.fill(r, BLUE_BG);
-                    self.c.fill(rect(r.x, r.y, 3., r.h), BLUE);
+                    self.c.round_alpha(r, 0x5b5e66, 8., 148, false);
+                    let progress = ui
+                        .marker_started
+                        .map_or(1., |start| (start.elapsed().as_secs_f32() / 0.12).min(1.));
+                    let h = 16. - 12. * (1. - progress).powi(2);
+                    self.c
+                        .round(rect(r.x + 1., r.cy() - h / 2., 3., h), WHITE, 1.5);
                     self.c.text(x, dialog.y + 35., label, 18., true, WHITE);
                 } else if self.over(a) {
-                    self.c.fill(r, LIGHT);
+                    self.c.round_alpha(r, WHITE, 8., 17, false);
                 }
-                self.c.text(
-                    r.x + 14.,
-                    r.cy(),
+                let ink = if selected { WHITE } else { MUTED };
+                self.c.icon(icon, r.x + 21., r.cy(), 17., ink);
+                self.c.fit_text(
+                    rect(r.x + 39., r.y, r.w - 41., r.h),
                     label,
                     14.,
                     selected,
-                    if selected { BLUE } else { WHITE },
+                    ink,
                 );
                 if *page == Updates && matches!(ui.updates, crate::updates::State::Ready(_)) {
                     self.c.right(r.r() - 10., r.cy(), "Ready", 12., true, MINT);
@@ -918,7 +979,7 @@ impl View<'_> {
                 self.hit(r, a);
             }
             self.c
-                .fill(rect(dialog.x + 20., y + 275., rail - 40., 1.), BORDER);
+                .fill(rect(dialog.x + 20., y + 291., rail - 40., 1.), BORDER);
             if let Profile(slot) = ui.page {
                 let out = &doc.outputs;
                 let local = slot == crate::outputs::RECORDING;
@@ -937,7 +998,7 @@ impl View<'_> {
                     format!("Output {}", slot + 1)
                 };
                 self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
-                self.c.right(right, y + 18., &p.label(), 13., false, BLUE);
+                self.c.right(right, y + 18., &p.label(), 13., false, ACCENT);
                 let mut editable = true;
                 if local {
                     self.c
@@ -1043,7 +1104,7 @@ impl View<'_> {
                         &format!("{} kbps", p.kbps),
                         14.,
                         true,
-                        BLUE,
+                        ACCENT,
                     );
                     self.c.text(
                         x,
@@ -1068,7 +1129,7 @@ impl View<'_> {
                     );
                 }
             } else {
-                if !matches!(ui.page, Page::View | Audio) {
+                if !matches!(ui.page, Page::View | Page::Appearance | Audio) {
                     let sub = match ui.page {
                         Output => "Set the device mode and choose each stream’s video quality.",
                         Hardware => "Test these settings on this PC before recording.",
@@ -1078,6 +1139,7 @@ impl View<'_> {
                     self.c.text(x, y + 21., sub, 14., false, MUTED);
                 }
                 match ui.page {
+                    Page::Appearance => self.appearance(doc.appearance, x, y, width),
                     Page::View => {
                         self.c.text(x, y + 21., "Canvas layout", 14., true, WHITE);
                         self.segments(
@@ -1158,13 +1220,14 @@ impl View<'_> {
                             } else {
                                 format!("{}  ·  {}", i + 1, SITES[doc.outputs.streams[i].site])
                             };
-                            self.c.fill(row, if self.over(a) { LIGHT } else { CARD });
+                            self.c
+                                .round(row, if self.over(a) { LIGHT } else { CARD }, 8.);
                             self.c.icon(
                                 if local { Icon::Record } else { Icon::Stream },
                                 x + 21.,
                                 row.cy(),
                                 17.,
-                                if enabled { BLUE } else { MUTED },
+                                if enabled { ACCENT } else { MUTED },
                             );
                             self.c.text(x + 40., row.cy(), &name, 14., true, WHITE);
                             self.c.right(
@@ -1177,14 +1240,14 @@ impl View<'_> {
                                 },
                                 13.,
                                 false,
-                                if enabled { MUTED } else { BLUE },
+                                if enabled { MUTED } else { ACCENT },
                             );
                             self.c.icon(
                                 if enabled { Icon::Edit } else { Icon::Plus },
                                 right - 22.,
                                 row.cy(),
                                 16.,
-                                BLUE,
+                                ACCENT,
                             );
                             self.hit(row, a);
                         }
@@ -1251,7 +1314,7 @@ impl View<'_> {
                             v.c.fill(
                                 pad,
                                 if capture {
-                                    BLUE_BG
+                                    SELECTED
                                 } else if v.over(a) {
                                     LIGHT
                                 } else {
@@ -1263,7 +1326,11 @@ impl View<'_> {
                                 &label,
                                 13.,
                                 true,
-                                if capture || b.is_none() { BLUE } else { WHITE },
+                                if capture || b.is_none() {
+                                    ACCENT
+                                } else {
+                                    WHITE
+                                },
                             );
                             v.hit(pad, a);
                             if b.is_some() || capture {
@@ -1293,14 +1360,14 @@ impl View<'_> {
                                     y + 76.,
                                     Icon::Up,
                                     Action::Open(SceneKeys((index + count - 1) % count)),
-                                    BLUE,
+                                    ACCENT,
                                 );
                                 self.small(
                                     right - 16.,
                                     y + 76.,
                                     Icon::Down,
                                     Action::Open(SceneKeys((index + 1) % count)),
-                                    BLUE,
+                                    ACCENT,
                                 );
                             }
                             row(self, SCENES + index, mid(108., 42.), "Switch to this scene");
@@ -1314,11 +1381,11 @@ impl View<'_> {
                                     62.,
                                 );
                                 let a = Action::SceneIcon(i);
-                                let ink = if scene.icon == i { BLUE } else { MUTED };
+                                let ink = if scene.icon == i { ACCENT } else { MUTED };
                                 self.c.fill(
                                     r,
                                     if scene.icon == i {
-                                        BLUE_BG
+                                        SELECTED
                                     } else if self.over(a) {
                                         LIGHT
                                     } else {
@@ -1382,7 +1449,7 @@ impl View<'_> {
                                 "Checking your graphics card and video encoder…",
                                 16.,
                                 true,
-                                BLUE,
+                                ACCENT,
                             );
                             self.c.centre(
                                 mid(154., 36.),
@@ -1408,7 +1475,7 @@ impl View<'_> {
                                     &format!("Suggested · {}", TIERS[plan.tier]),
                                     15.,
                                     true,
-                                    BLUE,
+                                    ACCENT,
                                 );
                                 self.c.right(
                                     right,
@@ -1568,7 +1635,7 @@ impl View<'_> {
                             ui.microphone_label(doc),
                             14.,
                             true,
-                            BLUE,
+                            ACCENT,
                         );
                         self.switch(
                             small(246.),
@@ -1666,7 +1733,7 @@ impl View<'_> {
                                 "Enable replay to record clips only.",
                                 13.,
                                 false,
-                                BLUE,
+                                ACCENT,
                             );
                         }
                     }
@@ -1701,7 +1768,7 @@ impl View<'_> {
                     let r = mid(4. + i * 54., 50.);
                     if enabled {
                         if v.over(a) {
-                            v.c.fill(r, BORDER);
+                            v.c.round(r, LIGHT, 8.);
                         }
                         v.hit(r, a);
                     }
@@ -1717,26 +1784,22 @@ impl View<'_> {
                         x + 19.,
                         r.cy(),
                         19.,
-                        if ink == WHITE { BLUE } else { ink },
+                        if ink == WHITE { ACCENT } else { ink },
                     );
                     v.c.text(x + 44., r.cy(), name, 14., false, ink);
                 };
             match ui.page {
                 Targets => {
-                    self.c.text(
-                        x,
-                        y + 15.,
-                        match ui.source_list {
-                            SourceList::Displays => {
-                                "Use this monitor for the screen and device sound."
-                            }
-                            _ => "Window capture includes sound from that app only.",
-                        },
-                        13.,
-                        false,
-                        MUTED,
-                    );
-                    if ui.targets.is_empty() {
+                    let page = ui.target_page();
+                    if ui.finding_windows {
+                        self.c.centre(
+                            mid(95., 42.),
+                            "Checking available windows…",
+                            14.,
+                            true,
+                            MUTED,
+                        );
+                    } else if ui.targets.is_empty() {
                         self.c.centre(
                             mid(95., 42.),
                             "No matching sources found.",
@@ -1752,35 +1815,51 @@ impl View<'_> {
                             false,
                         );
                     }
-                    for (n, (id, name)) in ui
-                        .targets
-                        .iter()
-                        .enumerate()
-                        .skip(ui.target_offset)
-                        .take(6)
-                        .enumerate()
-                    {
+                    if !page.is_empty() {
+                        if !ui.message.is_empty() {
+                            self.c.fit_text(
+                                rect(x, y, width - 108., 26.),
+                                &ui.message,
+                                13.,
+                                false,
+                                RED,
+                            );
+                        } else {
+                            self.c.text(
+                                x,
+                                y + 13.,
+                                &format!("{}–{} of {}", page.start + 1, page.end, ui.targets.len()),
+                                14.,
+                                false,
+                                MUTED,
+                            );
+                        }
+                        self.button(
+                            rect(right - 100., y - 4., 100., 34.),
+                            None,
+                            "Refresh",
+                            Action::Browse(ui.source_list),
+                            false,
+                        );
+                    }
+                    for (n, id) in page.enumerate() {
+                        let name = &ui.targets[id];
                         let row = mid(38. + n as f32 * 44., 41.);
                         if self.over(Action::Target(id)) {
-                            self.c.fill(row, LIGHT);
+                            self.c.round(row, LIGHT, 8.);
                         }
-                        self.c.icon(
-                            if ui.source_list == SourceList::Windows {
-                                Icon::Window
-                            } else {
-                                Icon::Display
-                            },
-                            x + 16.,
-                            row.cy(),
-                            18.,
-                            BLUE,
-                        );
+                        self.c
+                            .icon(ui.source_list.icon(), x + 16., row.cy(), 18., ACCENT);
                         self.c.fit_text(
                             rect(x + 38., row.y, width - 46., row.h),
                             name,
                             14.,
                             false,
-                            if name == &ui.target { BLUE } else { WHITE },
+                            if Some(id) == ui.current_target {
+                                ACCENT
+                            } else {
+                                WHITE
+                            },
                         );
                         self.hit(row, Action::Target(id));
                     }
@@ -1800,7 +1879,7 @@ impl View<'_> {
                             false,
                         );
                     }
-                    if ui.target_offset + 6 < ui.targets.len() {
+                    if ui.target_page().end < ui.targets.len() {
                         self.button(
                             rect(right - 104., bottom, 104., 37.),
                             None,
@@ -1875,11 +1954,16 @@ impl View<'_> {
                         if room {
                             self.hit(row, a);
                             if self.over(a) {
-                                self.c.fill(row, BORDER);
+                                self.c.round(row, LIGHT, 8.);
                             }
                         }
-                        self.c
-                            .icon(icon, x + 20., row.cy(), 22., if room { BLUE } else { DIM });
+                        self.c.icon(
+                            icon,
+                            x + 20.,
+                            row.cy(),
+                            22.,
+                            if room { ACCENT } else { DIM },
+                        );
                         self.c.text(
                             x + 48.,
                             row.cy() - 10.,
@@ -2007,7 +2091,7 @@ impl View<'_> {
                 }
             }
         }
-        if !ui.message.is_empty() {
+        if !ui.message.is_empty() && ui.page != Page::Targets {
             self.c.fit_text(
                 rect(
                     x,

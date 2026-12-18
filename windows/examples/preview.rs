@@ -10,6 +10,7 @@ fn main() {
     for (name, w, h, page) in [
         ("studio", 1280, 800, Page::Studio),
         ("compact", 920, 580, Page::Studio),
+        ("appearance", 1080, 660, Page::Appearance),
         ("preview", 980, 600, Page::View),
         (
             "recording",
@@ -64,6 +65,7 @@ fn main() {
         ),
         ("updates", 1000, 610, Page::Updates),
         ("picker", 1000, 610, Page::Targets),
+        ("windows", 1000, 610, Page::Targets),
         ("obs", 1000, 610, Page::Obs(capture_studio::obs::Tab::Home)),
         ("live", 1180, 715, Page::Studio),
         ("tiny-live", 850, 520, Page::Studio),
@@ -129,11 +131,17 @@ fn main() {
             ui.report = Some(check(hw, ui.draft.as_ref().unwrap(), |g| g.len() < 3));
         }
         if name == "picker" {
+            ui.current_target = Some(0);
             ui.targets = vec![
                 "Primary display".into(),
-                "Example game".into(),
-                "Music player".into(),
+                "Display at 2560, 0 · 1920 × 1080".into(),
             ];
+        }
+        if name == "windows" {
+            ui.source_list = capture_studio::editor::SourceList::Windows;
+            ui.targets = (1..=15).map(|i| format!("Example window {i}")).collect();
+            ui.current_target = None;
+            ui.target_offset = 6;
         }
         if name.contains("live") {
             use capture_studio::live::{Live, Mode};

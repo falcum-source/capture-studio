@@ -1,6 +1,7 @@
 //! Desktop duplication for local displays, Windows.Graphics.Capture for
 //! individual windows and displays that cannot be duplicated by this GPU.
 //! Both sources leave the frame on the same D3D11 device as the consumer.
+use capture_studio::editor::SourceList;
 mod display;
 mod pointer;
 pub use pointer::{CursorMode, Pointer};
@@ -21,7 +22,7 @@ use windows::{
     Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
         Foundation::*,
-        Graphics::{Direct3D11::*, Dxgi::IDXGIDevice, Gdi::*},
+        Graphics::{Direct3D11::*, Dwm::*, Dxgi::IDXGIDevice, Gdi::*},
         System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
         UI::WindowsAndMessaging::*,
     },
@@ -45,7 +46,74 @@ impl Default for Target {
     }
 }
 impl Target {
-    pub fn choices() -> Vec<Self> {
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.window == other.window && self.display() == other.display()
+    }
+
+    // Reject cheap, common non-sources before asking Windows to create an item.
+    // No capture session or frame pool is started in the picker.
+    unsafe fn candidate(w: HWND, interop: &IGraphicsCaptureItemInterop) -> Option<Self> {
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == 0
+            || pid == std::process::id()
+            || !IsWindowVisible(w).as_bool()
+            || IsIconic(w).as_bool()
+            || w == GetShellWindow()
+            || GetWindowLongW(w, GWL_STYLE) as u32 & WS_CHILD.0 != 0
+            || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
+        {
+            return None;
+        }
+        let mut bounds = RECT::default();
+        GetClientRect(w, &mut bounds).ok()?;
+        let mut cloaked = 0u32;
+        let mut affinity = 0;
+        if bounds.right <= bounds.left
+            || bounds.bottom <= bounds.top
+            || (DwmGetWindowAttribute(w, DWMWA_CLOAKED, std::ptr::addr_of_mut!(cloaked).cast(), 4)
+                .is_ok()
+                && cloaked != 0)
+            || (GetWindowDisplayAffinity(w, &mut affinity).is_ok() && affinity != 0)
+        {
+            return None;
+        }
+        let mut title = [0u16; 256];
+        let length = GetWindowTextW(w, &mut title);
+        if length <= 0 {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&title[..length as usize]);
+        if name.trim().is_empty() {
+            return None;
+        }
+        let item: GraphicsCaptureItem = interop.CreateForWindow(w).ok()?;
+        let size = item.Size().ok()?;
+        (size.Width > 0 && size.Height > 0).then_some(Self {
+            name,
+            pid,
+            monitor: 0,
+            window: w.0 as isize,
+        })
+    }
+
+    pub fn available(&self) -> bool {
+        unsafe {
+            if let Some(m) = self.display() {
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                return GetMonitorInfoW(m, &mut info).as_bool();
+            }
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                .ok()
+                .and_then(|f| Self::candidate(HWND(self.window as _), &f))
+                .is_some_and(|t| self.same_source(&t))
+        }
+    }
+
+    pub fn choices(list: SourceList) -> Vec<Self> {
         unsafe extern "system" fn display(m: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) -> BOOL {
             let targets = &mut *(p.0 as *mut Vec<Target>);
             let mut info = MONITORINFO {
@@ -74,39 +142,38 @@ impl Target {
             TRUE
         }
         unsafe extern "system" fn window(w: HWND, p: LPARAM) -> BOOL {
-            let targets = &mut *(p.0 as *mut Vec<Target>);
-            if !IsWindowVisible(w).as_bool()
-                || GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as i32 != 0
-            {
-                return TRUE;
-            }
-            let mut pid = 0;
-            GetWindowThreadProcessId(w, Some(&mut pid));
-            if pid == std::process::id() || pid == 0 {
-                return TRUE;
-            }
-            let mut title = [0u16; 160];
-            let length = GetWindowTextW(w, &mut title);
-            if length > 0 {
-                targets.push(Target {
-                    name: String::from_utf16_lossy(&title[..length as usize]),
-                    window: w.0 as isize,
-                    pid,
-                    monitor: 0,
-                });
-            }
-            (targets.len() < 100).into()
+            (*(p.0 as *mut Vec<HWND>)).push(w);
+            TRUE
         }
-        let mut targets = Vec::<Target>::new();
         unsafe {
-            let data = LPARAM(&mut targets as *mut _ as isize);
-            let _ = EnumDisplayMonitors(None, None, Some(display), data);
-            if targets.is_empty() {
-                targets.push(Target::default());
+            match list {
+                SourceList::Displays => {
+                    let mut targets = Vec::<Target>::new();
+                    let _ = EnumDisplayMonitors(
+                        None,
+                        None,
+                        Some(display),
+                        LPARAM(&mut targets as *mut _ as isize),
+                    );
+                    targets
+                }
+                SourceList::Windows => {
+                    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+                        return vec![];
+                    }
+                    let Ok(interop) = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                    else {
+                        return vec![];
+                    };
+                    let mut handles = Vec::<HWND>::new();
+                    let _ = EnumWindows(Some(window), LPARAM(&mut handles as *mut _ as isize));
+                    handles
+                        .into_iter()
+                        .filter_map(|w| Self::candidate(w, &interop))
+                        .collect()
+                }
             }
-            let _ = EnumWindows(Some(window), data);
         }
-        targets
     }
     fn display(&self) -> Option<HMONITOR> {
         if self.window != 0 {

@@ -15,7 +15,7 @@ impl View<'_> {
         self.c.tint(b, 0x030407, 165);
         let width = if t == Tab::Overlay { 876. } else { 704. };
         let d = rect(b.cx() - width / 2., b.cy() - 266., width, 532.);
-        self.c.border(d, DIALOG, 0x393d49);
+        self.c.border(d, DIALOG, BORDER);
         let x = d.x + 22.;
         let y = d.y;
         let w = d.w - 44.;
@@ -116,7 +116,7 @@ impl View<'_> {
                         d.cx(),
                         y + 249.,
                         30.,
-                        BLUE,
+                        ACCENT,
                     );
                     self.c.centre(row(275., 32.), title, 17., true, WHITE);
                     let sub = if !setup {
@@ -213,10 +213,10 @@ impl View<'_> {
                     self.c
                         .right(right - 90., y + 494., &text, 13., false, MUTED);
                     if desk.offset > 0 {
-                        self.small(right - 56., y + 494., Icon::Up, cmd(Cmd::Newer), BLUE);
+                        self.small(right - 56., y + 494., Icon::Up, cmd(Cmd::Newer), ACCENT);
                     }
                     if desk.offset + stats.lines.len() < stats.total {
-                        self.small(right - 14., y + 494., Icon::Down, cmd(Cmd::Older), BLUE);
+                        self.small(right - 14., y + 494., Icon::Down, cmd(Cmd::Older), ACCENT);
                     }
                 }
             }
@@ -229,7 +229,7 @@ impl View<'_> {
                     let r = rect(x, y + 110. + i as f32 * 36., 166., 33.);
                     let a = cmd(Cmd::Kind(i));
                     if i == n {
-                        self.c.fill(r, BLUE_BG);
+                        self.c.fill(r, SELECTED);
                     } else if self.over(a) {
                         self.c.fill(r, LIGHT);
                     }
@@ -240,7 +240,7 @@ impl View<'_> {
                         13.,
                         true,
                         if i == n {
-                            BLUE
+                            ACCENT
                         } else if config.rules[i].disabled {
                             DIM
                         } else {
@@ -303,7 +303,13 @@ impl View<'_> {
                     self.c
                         .text(x + 253., y + 307., "Duration", 13., true, MUTED);
                     if opts.seconds > 2 {
-                        self.small(x + 340., y + 307., Icon::Down, cmd(Cmd::Duration(-1)), BLUE);
+                        self.small(
+                            x + 340.,
+                            y + 307.,
+                            Icon::Down,
+                            cmd(Cmd::Duration(-1)),
+                            ACCENT,
+                        );
                     }
                     self.c.centre(
                         rect(x + 357., y + 290., 48., 34.),
@@ -313,7 +319,7 @@ impl View<'_> {
                         WHITE,
                     );
                     if opts.seconds < 15 {
-                        self.small(x + 420., y + 307., Icon::Up, cmd(Cmd::Duration(1)), BLUE);
+                        self.small(x + 420., y + 307., Icon::Up, cmd(Cmd::Duration(1)), ACCENT);
                     }
                     self.c
                         .text(right - 186., y + 319., "Position", 13., true, MUTED);
@@ -328,7 +334,7 @@ impl View<'_> {
                         self.c.fill(
                             r,
                             if i == opts.anchor {
-                                BLUE
+                                ACCENT
                             } else if self.over(a) {
                                 MUTED
                             } else {
@@ -438,7 +444,7 @@ impl View<'_> {
                         },
                     );
                     self.c.text(x, y + 429., "Volume", 13., true, MUTED);
-                    self.small(x + 86., y + 429., Icon::Down, cmd(Cmd::Volume(-10)), BLUE);
+                    self.small(x + 86., y + 429., Icon::Down, cmd(Cmd::Volume(-10)), ACCENT);
                     self.c.centre(
                         rect(x + 105., y + 412., 60., 34.),
                         &format!("{}%", example.design.volume),
@@ -446,7 +452,7 @@ impl View<'_> {
                         true,
                         WHITE,
                     );
-                    self.small(x + 184., y + 429., Icon::Up, cmd(Cmd::Volume(10)), BLUE);
+                    self.small(x + 184., y + 429., Icon::Up, cmd(Cmd::Volume(10)), ACCENT);
                     if ui.live.is_none() {
                         self.button(
                             rect(right - 146., y + 412., 146., 34.),

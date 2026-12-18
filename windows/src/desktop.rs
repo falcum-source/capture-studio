@@ -4,8 +4,8 @@ use crate::{capture::Capture, screen::Target};
 use capture_studio::audience::Tab;
 use capture_studio::{
     check::Report,
-    draw::{Canvas, Icon, BLUE},
-    editor::{Action, Editor, Effect, Field, Page, Preview, WindowVisibility},
+    draw::{Canvas, Icon, ACCENT},
+    editor::{Action, Editor, Effect, Field, Page, Preview, SourceList, WindowVisibility},
     live::Mode,
     obs::Pick,
     outputs::{Destination, SLOTS},
@@ -21,7 +21,7 @@ use windows::{
         Graphics::{Dwm::*, Gdi::*},
         System::{LibraryLoader::*, Threading::*, WinRT::*},
         UI::{
-            Controls::{Dialogs::*, EM_SETLIMITTEXT, EM_SETSEL},
+            Controls::{Dialogs::*, EM_SETLIMITTEXT, EM_SETSEL, MARGINS},
             HiDpi::*,
             Input::KeyboardAndMouse::*,
             Shell::{
@@ -153,6 +153,7 @@ unsafe fn choose_obs(h: HWND, pick: Pick) -> Option<PathBuf> {
 }
 
 thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
+const WINDOWS_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
 const OWNER_PICK: u32 = WM_APP + 12;
 const OWNER_READY: u32 = WM_APP + 13;
@@ -169,6 +170,7 @@ const STATUS: usize = 22;
 const PREVIEW: usize = 23;
 const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
+const NAV_TIMER: usize = 26;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
 
@@ -181,6 +183,7 @@ struct Window {
     h: HWND,
     target: Target,
     targets: Vec<Target>,
+    window_list: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
     capture: Option<Capture>,
     preview: Option<crate::preview::Preview>,
     retries: usize,
@@ -189,6 +192,8 @@ struct Window {
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
+    surface: Option<(bool, bool)>,
+    glass_supported: bool,
     pending: [String; SLOTS],
     hotkeys: crate::hotkeys::Hotkeys,
     repair_worker: Option<RepairJob>,
@@ -234,6 +239,7 @@ impl Window {
             h,
             target: Target::default(),
             targets: vec![],
+            window_list: None,
             capture: None,
             preview: None,
             retries: 0,
@@ -249,6 +255,8 @@ impl Window {
             ui: Editor::new(doc),
             guests: Default::default(),
             canvas: None,
+            surface: None,
+            glass_supported: false,
             scale: 0.,
             fields,
             font: HFONT::default(),
@@ -826,6 +834,44 @@ impl Window {
         }
         self.failed_preview();
     }
+    // Keep the normal HWND and DirectComposition preview. Windows supplies
+    // the blur. We only change the surface on toggles or composition changes.
+    unsafe fn sync_surface(&mut self) {
+        let style = self.ui.appearance();
+        let wanted = (style.rounded, style.glass > 0);
+        if self.surface == Some(wanted) {
+            return;
+        }
+        self.surface = Some(wanted);
+        let corner = if wanted.0 {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        let _ = DwmSetWindowAttribute(
+            self.h,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::addr_of!(corner).cast(),
+            4,
+        );
+        let backdrop = if wanted.1 {
+            DWMSBT_TRANSIENTWINDOW
+        } else {
+            DWMSBT_NONE
+        };
+        let supported = DwmSetWindowAttribute(
+            self.h,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::addr_of!(backdrop).cast(),
+            4,
+        )
+        .is_ok();
+        let margins = MARGINS {
+            cxLeftWidth: if supported && wanted.1 { -1 } else { 0 },
+            ..Default::default()
+        };
+        self.glass_supported = DwmExtendFrameIntoClientArea(self.h, &margins).is_ok() && supported;
+    }
     unsafe fn paint(&mut self, dc: HDC) {
         let mut client = RECT::default();
         if GetClientRect(self.h, &mut client).is_err() || IsIconic(self.h).as_bool() {
@@ -835,7 +881,11 @@ impl Window {
         if w < 1 || h < 1 {
             return;
         }
-        let scale = (GetDpiForWindow(self.h) as f32 / 96.)
+        self.sync_surface();
+        // Scale layout and hit targets together on save. Do not shift the
+        // controls under the mouse while the slider is being dragged.
+        let scale = (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32
+            / 100.)
             .min(w as f32 / 920.)
             .min(h as f32 / 560.)
             .max(0.25);
@@ -877,6 +927,7 @@ impl Window {
         }
         let c = self.canvas.as_mut().unwrap();
         c.scale = scale;
+        c.glass_supported = self.glass_supported;
         self.ui.render(c);
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -989,6 +1040,67 @@ impl Window {
             self.model();
         }
     }
+    fn set_choices(&mut self, choices: Vec<Target>) {
+        self.ui.finding_windows = false;
+        self.ui.current_target = choices.iter().position(|t| t.same_source(&self.target));
+        self.ui.targets = choices.iter().map(|t| t.name.clone()).collect();
+        self.targets = choices;
+    }
+    unsafe fn browse(&mut self, list: SourceList) {
+        self.ui.open(Page::Targets);
+        self.ui.target_offset = 0;
+        self.ui.source_list = list;
+        if list == SourceList::Displays {
+            self.set_choices(Target::choices(list));
+            return;
+        }
+        self.set_choices(vec![]);
+        self.ui.finding_windows = true;
+        if self.window_list.is_some() {
+            return;
+        }
+        // The slow WinRT checks run once per browse, never on a page turn.
+        // Transfer descriptors only. No COM objects cross apartment boundaries.
+        let (send, recv) = std::sync::mpsc::channel();
+        let hwnd = self.h.0 as isize;
+        if std::thread::Builder::new()
+            .name("window-picker".into())
+            .spawn(move || {
+                let choices = if RoInitialize(RO_INIT_MULTITHREADED).is_ok() {
+                    let found = Target::choices(SourceList::Windows);
+                    RoUninitialize();
+                    found
+                } else {
+                    vec![]
+                };
+                if send.send(choices).is_ok() {
+                    let _ = PostMessageW(HWND(hwnd as _), WINDOWS_READY, WPARAM(0), LPARAM(0));
+                }
+            })
+            .is_ok()
+        {
+            self.window_list = Some(recv);
+        } else {
+            self.ui.finding_windows = false;
+        }
+    }
+    unsafe fn windows_ready(&mut self) {
+        let Some(rx) = self.window_list.as_ref() else {
+            return;
+        };
+        let Ok(found) = rx.try_recv() else {
+            return;
+        };
+        self.window_list = None;
+        if self.ui.page == Page::Targets
+            && self.ui.source_list == SourceList::Windows
+            && self.ui.finding_windows
+        {
+            self.set_choices(found);
+            self.redraw();
+        }
+    }
+
     unsafe fn act(&mut self, a: Action) {
         if a == Action::RetryPreview {
             self.close_preview();
@@ -1055,27 +1167,25 @@ impl Window {
             Effect::PickObs(pick) => {
                 let _ = PostMessageW(self.h, OBS_PICK, WPARAM(pick as usize), LPARAM(0));
             }
-            Effect::Targets(list) => {
-                self.ui.source_list = list;
-                self.targets = Target::choices();
-                self.targets.retain(|t| list.accepts(t.pid));
-                self.ui.targets = self
-                    .targets
-                    .iter()
-                    .map(|target| target.name.clone())
-                    .collect();
-                self.ui.target_offset = 0;
-                self.ui.open(Page::Targets);
-            }
+            Effect::Targets(list) => self.browse(list),
             Effect::Target(i) => {
-                self.close_preview();
-                if let Some(t) = self.targets.get(i) {
+                if let Some(t) = self
+                    .targets
+                    .get(i)
+                    .filter(|t| self.ui.source_list.accepts(t.pid) && t.available())
+                    .cloned()
+                {
+                    self.close_preview();
+                    self.ui.target_kind = self.ui.source_list;
                     self.target = t.clone();
                     self.ui.target = t.name.clone();
                     self.ui.selected = None;
+                } else {
+                    self.ui
+                        .notice("Source unavailable. Refresh and try again.", true);
+                    self.redraw();
+                    return;
                 }
-                self.targets.clear();
-                self.ui.targets.clear();
                 self.ui.open(Page::Studio);
             }
             Effect::None => return,
@@ -1116,6 +1226,18 @@ impl Window {
             Effect::ApplySettings => self.apply(),
             Effect::CheckPc => self.check_pc(false),
             Effect::Redraw => {}
+        }
+        if old_page != self.ui.page
+            && self.ui.draft.is_some()
+            && self.ui.doc.tier > 0
+            && GetForegroundWindow() == self.h
+            && SetTimer(self.h, NAV_TIMER, 24, None) != 0
+        {
+            self.ui.marker_started = Some(std::time::Instant::now());
+        }
+        if old_page == Page::Targets && self.ui.page != Page::Targets {
+            self.targets.clear();
+            self.window_list = None;
         }
         let new_slot = self.ui.slot();
         let new_site =
@@ -1267,9 +1389,23 @@ impl Window {
                     self.act(action);
                 }
             }
+            VK_PRIOR | VK_NEXT if self.ui.page == Page::Targets => {
+                self.act(Action::MoreTargets(key == VK_NEXT))
+            }
             VK_LEFT | VK_RIGHT => {
-                if let Some(Action::Gain(i)) = self.ui.focus {
-                    let delta = if key == VK_LEFT { -5 } else { 5 };
+                let delta = if key == VK_LEFT { -5 } else { 5 };
+                if let (Some(Action::Style(kind)), Some(doc)) =
+                    (self.ui.focus, self.ui.draft.as_mut())
+                {
+                    use capture_studio::editor::StyleSlider::*;
+                    let (value, min, max) = match kind {
+                        Glass => (&mut doc.appearance.glass, 0, 100),
+                        Darkness => (&mut doc.appearance.darkness, 0, 100),
+                        Text => (&mut doc.appearance.scale, 80, 140),
+                    };
+                    *value = value.saturating_add_signed(delta).clamp(min, max);
+                    self.redraw();
+                } else if let Some(Action::Gain(i)) = self.ui.focus {
                     self.ui.doc.gains[i] =
                         self.ui.doc.gains[i].saturating_add_signed(delta).min(100);
                     self.persist();
@@ -1297,6 +1433,7 @@ impl Window {
                 }
                 let _ = SetFocus(self.h);
                 if let Some(a) = hit {
+                    self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
                         SetCapture(self.h);
                         self.redraw();
@@ -1308,11 +1445,16 @@ impl Window {
                     self.redraw();
                 }
             }
-            WM_LBUTTONUP if self.ui.drag.is_some() => {
-                self.ui.motion(x, y);
-                self.ui.drag = None;
-                let _ = ReleaseCapture();
-                self.persist();
+            WM_LBUTTONUP => {
+                self.ui.pressed = None;
+                if self.ui.drag.is_some() {
+                    self.ui.motion(x, y);
+                    self.ui.drag = None;
+                    let _ = ReleaseCapture();
+                    if self.ui.draft.is_none() {
+                        self.persist();
+                    }
+                }
                 self.redraw();
             }
             WM_MOUSEMOVE => {
@@ -1320,6 +1462,7 @@ impl Window {
                     self.ui.motion(x, y);
                     self.redraw();
                 } else if self.ui.hover != hit {
+                    self.ui.pressed = None;
                     self.ui.hover = hit;
                     self.redraw();
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1361,6 +1504,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_MOVE=>with_window(|window|window.sync_visibility(false)),
         WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window|{
             window.close_preview();
+            window.surface=None;
             window.sync_visibility(true);
             window.redraw();
         }),
@@ -1392,12 +1536,19 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return DefWindowProcW(h,msg,w,l);
         }
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(msg,l)),
-        WM_CAPTURECHANGED=>with_window(|window|{if window.ui.drag.take().is_some(){window.persist();}}),
-        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.redraw();}),
+        WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.drag.take().is_some() && window.ui.draft.is_none(){window.persist();}}),
+        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE=>with_window(|window|{
             let active=w.0&0xffff!=WA_INACTIVE as usize;
             window.timer(active);
             if active{window.tick();window.redraw();}
+        }),
+        WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
+            if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
+                let _=KillTimer(h,NAV_TIMER);
+                window.ui.marker_started=None;
+            }
+            window.redraw();
         }),
         WM_TIMER if w.0==UPDATE_TIMER=>with_window(|window|window.auto_update(true)),
         WM_TIMER if w.0==REOPEN=>with_window(|window|window.retry_preview()),
@@ -1418,6 +1569,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         OWNER_PICK=>{if let Some(path)=choose_file(h,w!("Google OAuth Desktop JSON\0*.json\0\0"),w!("Choose your Google desktop OAuth client file")){with_window(|window|window.link_owner(w.0,path));}}
         OWNER_READY=>with_window(|window|window.linked()),
         PAIRED=>with_window(|window|window.paired()),
+        WINDOWS_READY=>with_window(|window|window.windows_ready()),
         UPDATE_READY=>with_window(|window|window.update_ready()),
         PC_READY=>with_window(|window|window.pc_ready()),
         OBS_PICK=>{
@@ -1455,7 +1607,7 @@ pub fn run() -> Result<()> {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = w!("app.capturestudio");
         let mut logo = Canvas::new(64, 64, 1.);
-        logo.icon(Icon::Logo, 32., 32., 62., BLUE);
+        logo.icon(Icon::Logo, 32., 32., 62., ACCENT);
         let icon = CreateIconFromResourceEx(
             &logo.pixels.encode_png().unwrap(),
             true,
@@ -1499,7 +1651,7 @@ pub fn run() -> Result<()> {
         )?;
         for (attr, value) in [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
-            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
         ] {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }

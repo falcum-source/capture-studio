@@ -4,7 +4,7 @@ impl View<'_> {
     pub(super) fn performance(&mut self, ui: &Editor, b: Rect) {
         self.c.tint(b, 0x030407, 165);
         let box_ = rect(b.cx() - 309., b.cy() - 242., 618., 484.);
-        self.c.border(box_, DIALOG, 0x393d49);
+        self.c.border(box_, DIALOG, BORDER);
         let x = box_.x + 24.;
         let y = box_.y;
         let right = box_.r() - 24.;

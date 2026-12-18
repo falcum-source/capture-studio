@@ -6,7 +6,7 @@ impl View<'_> {
         use State::*;
         self.c.tint(b, 0x030407, 165);
         let panel = rect(b.cx() - 271., b.cy() - 144., 542., 288.);
-        self.c.border(panel, DIALOG, 0x393d49);
+        self.c.border(panel, DIALOG, BORDER);
         let x = panel.x + 24.;
         let y = panel.y;
         let w = panel.w - 48.;
@@ -31,11 +31,11 @@ impl View<'_> {
             Checking => (
                 "Checking for updates…".into(),
                 "You can keep using Capture Studio.",
-                BLUE,
+                ACCENT,
             ),
             Unpublished => (
-                "No public release yet".into(),
-                "Waiting for the first stable Windows release on GitHub.",
+                "Update channel unavailable".into(),
+                "GitHub returned no stable release. Try checking again later.",
                 WHITE,
             ),
             Current => (
@@ -50,12 +50,12 @@ impl View<'_> {
                     r.size as f32 / 1e6
                 ),
                 "Download and verify the update. You choose when to restart.",
-                BLUE,
+                ACCENT,
             ),
             Downloading => (
                 "Downloading and verifying…".into(),
                 "You can close this panel. The app will stay open.",
-                BLUE,
+                ACCENT,
             ),
             Ready(r) => (
                 format!("Version {} is ready", r.version),
@@ -90,7 +90,7 @@ impl View<'_> {
             Checking | Downloading => None,
             Available(_) => Some(("Download update", Command::Download)),
             Ready(_) => Some(("Install and restart", Command::Install)),
-            _ => Some(("Check for updates", Command::Check)),
+            _ => Some(("Get latest update", Command::Check)),
         };
         self.c.fill(rect(x, y + 200., w, 1.), BORDER);
         if let Some((label, command)) = action {

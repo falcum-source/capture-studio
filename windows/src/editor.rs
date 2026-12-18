@@ -18,6 +18,7 @@ pub enum Page {
     SceneKeys(usize),
     Audio,
     View,
+    Appearance,
     Replay,
     AddSource,
     SceneOptions,
@@ -31,14 +32,19 @@ pub enum Page {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceList {
-    All,
     Displays,
     Windows,
 }
+pub const TARGET_PAGE_SIZE: usize = 6;
 impl SourceList {
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Displays => Icon::Display,
+            Self::Windows => Icon::Window,
+        }
+    }
     pub fn accepts(self, pid: u32) -> bool {
         match self {
-            Self::All => true,
             Self::Displays => pid == 0,
             Self::Windows => pid != 0,
         }
@@ -60,7 +66,18 @@ pub enum Toggle {
     Strong,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleSlider {
+    Glass,
+    Darkness,
+    Text,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Accent(usize),
+    Typeface(usize),
+    Rounded,
+    Style(StyleSlider),
+    ResetAppearance,
     Obs(crate::obs::Command),
     Start(crate::live::Mode),
     Stop,
@@ -219,9 +236,14 @@ pub struct Editor {
     pub microphones: Vec<(String, String)>,
     pub performance: crate::performance::Performance,
     pub live: Option<crate::live::Live>,
+    pub pressed: Option<Action>,
+    pub marker_started: Option<std::time::Instant>,
     pub target: String,
     pub targets: Vec<String>,
+    pub finding_windows: bool,
+    pub target_kind: SourceList,
     pub source_list: SourceList,
+    pub current_target: Option<usize>,
     pub target_offset: usize,
     pub doc: Studio,
     pub page: Page,
@@ -278,9 +300,14 @@ impl Editor {
             auto_updates: true,
             microphones: Vec::new(),
             audience: Default::default(),
+            pressed: None,
+            marker_started: None,
             target: "Primary display".into(),
             targets: vec![],
-            source_list: SourceList::All,
+            finding_windows: false,
+            target_kind: SourceList::Displays,
+            source_list: SourceList::Displays,
+            current_target: None,
             target_offset: 0,
             scene_offset: doc.active,
             doc,
@@ -370,7 +397,19 @@ impl Editor {
         self.message = text.to_owned();
         self.error = error;
     }
+    pub fn appearance(&self) -> Appearance {
+        self.draft.as_ref().unwrap_or(&self.doc).appearance
+    }
+    pub fn target_page(&self) -> std::ops::Range<usize> {
+        self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
+    }
     pub fn open(&mut self, page: Page) {
+        if page != Page::Targets {
+            self.finding_windows = false;
+            self.targets.clear();
+            self.target_offset = 0;
+            self.current_target = None;
+        }
         self.page = page;
         if let Page::Audience(tab) = page {
             self.audience.offset = 0;
@@ -392,6 +431,7 @@ impl Editor {
             Page::Output
                 | Page::Audio
                 | Page::View
+                | Page::Appearance
                 | Page::Replay
                 | Page::Profile(_)
                 | Page::Hardware
@@ -549,6 +589,11 @@ impl Editor {
             Update(cmd) => return Effect::Update(cmd),
             Audience(cmd) => return self.audience_command(cmd),
             Events => return Effect::Events,
+            Accent(i) if draft && i < ACCENTS.len() => doc.appearance.accent = i,
+            Typeface(i) if draft && i <= 2 => doc.appearance.font = i,
+            Rounded if draft => doc.appearance.rounded = !doc.appearance.rounded,
+            ResetAppearance if draft => doc.appearance = Appearance::default(),
+            Accent(_) | Typeface(_) | Rounded | ResetAppearance | Style(_) => return Effect::None,
             PreviewRate(v) => doc.preview_fps = v,
             PreviewSize(v) => doc.preview_lines = v,
             Microphone(delta) => {
@@ -564,15 +609,23 @@ impl Editor {
                     .map(|i| self.microphones[i].0.clone())
                     .unwrap_or_default();
             }
-            Targets => return Effect::Targets(SourceList::All),
+            Targets => return Effect::Targets(self.target_kind),
             Browse(list) => return Effect::Targets(list),
-            Target(i) => return Effect::Target(i),
-            MoreTargets(forward) => {
-                self.target_offset = if forward {
-                    (self.target_offset + 6).min(self.targets.len().saturating_sub(1))
+            Target(i) => {
+                return if self.page == Page::Targets && self.target_page().contains(&i) {
+                    Effect::Target(i)
                 } else {
-                    self.target_offset.saturating_sub(6)
+                    Effect::None
                 };
+            }
+            MoreTargets(forward) => {
+                if forward && self.target_page().end < self.targets.len() {
+                    self.target_offset += TARGET_PAGE_SIZE;
+                } else if !forward {
+                    self.target_offset = self.target_offset.saturating_sub(TARGET_PAGE_SIZE);
+                }
+                self.focus = None;
+                self.hover = None;
                 return Effect::Redraw;
             }
             Open(page) => {
@@ -816,7 +869,12 @@ impl Editor {
     }
     pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
         let from = match a {
-            Action::Gain(_) => self.area(a).unwrap(),
+            Action::Gain(_) | Action::Style(_) => {
+                let Some(area) = self.area(a) else {
+                    return false;
+                };
+                area
+            }
             Action::Resize(i) | Action::SelectLayer(Some(i)) => {
                 self.selected = Some(i);
                 let layer = &self.doc.scene().layers[i];
@@ -843,6 +901,18 @@ impl Editor {
         let Some(d) = self.drag else { return };
         let r = self.stages[self.side];
         match d.action {
+            Action::Style(slider) => {
+                let Some(doc) = self.draft.as_mut() else {
+                    return;
+                };
+                let ratio = ((x - d.from.x) / d.from.w).clamp(0., 1.);
+                let value = (ratio * 100.).round() as u8;
+                match slider {
+                    StyleSlider::Text => doc.appearance.scale = 80 + (ratio * 60.).round() as u8,
+                    StyleSlider::Darkness => doc.appearance.darkness = value,
+                    StyleSlider::Glass => doc.appearance.glass = value,
+                }
+            }
             Action::Gain(i) => {
                 self.doc.gains[i] =
                     (((x - d.from.x) / d.from.w).clamp(0., 1.) * 100.).round() as u8;
@@ -864,6 +934,8 @@ impl Editor {
     }
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Rect {
+        // Studio typography and accent preferences must not alter a scene.
+        let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
         let image = match &layer.source {
             Source::Picture(path) => self.image(path),
@@ -901,6 +973,7 @@ impl Editor {
                 );
             }
         }
+        c.style = style;
         r
     }
     pub fn overlay(&self, vertical: bool) -> Result<Option<Pixmap>, &'static str> {

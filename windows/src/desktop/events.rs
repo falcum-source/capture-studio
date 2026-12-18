@@ -14,6 +14,7 @@ thread_local! {
 #[derive(Default)]
 struct Feed {
     page: Snapshot,
+    style: capture_studio::studio::Appearance,
     offset: usize,
     hide: Option<bool>,
 }
@@ -59,7 +60,7 @@ pub(super) unsafe fn show() {
         HANDLE.set(h);
         for (attr, value) in [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
-            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
         ] {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
@@ -74,6 +75,21 @@ unsafe fn refresh(h: HWND, delta: i32) {
             && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
                 == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
         DATA.with_borrow_mut(|data| {
+            if data.style != window.ui.doc.appearance {
+                data.style = window.ui.doc.appearance;
+                let corner = if data.style.rounded {
+                    DWMWCP_ROUND
+                } else {
+                    DWMWCP_DONOTROUND
+                };
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    std::ptr::addr_of!(corner).cast(),
+                    4,
+                );
+                let _ = InvalidateRect(h, None, false);
+            }
             if data.hide != Some(hide)
                 && SetWindowDisplayAffinity(
                     h,
@@ -115,10 +131,11 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     if w < 1 || t < 1 {
         return;
     }
-    let scale = (GetDpiForWindow(h) as f32 / 96.)
+    let scale = (GetDpiForWindow(h) as f32 / 96. * data.style.scale as f32 / 100.)
         .min(w as f32 / 400.)
         .min(t as f32 / 374.);
     let mut c = Canvas::new(w as u32, t as u32, scale);
+    c.style = data.style;
     c.clear(BASE);
     let b = c.bounds();
     let page = &data.page;
@@ -126,7 +143,7 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     let label = page
         .viewers()
         .map_or_else(|| "All channels".into(), |n| format!("{n} watching"));
-    c.right(b.w - 18., 26., &label, 13., true, BLUE);
+    c.right(b.w - 18., 26., &label, 13., true, ACCENT);
     c.fill(rect(0., 51., b.w, 1.), BORDER);
     let statuses = page
         .subscriber_status
@@ -159,7 +176,7 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     }
     for (i, line) in page.lines.iter().enumerate() {
         let y = 57. + extra + height * i as f32;
-        c.fill(rect(10., y, b.w - 20., height - 4.), CARD);
+        c.round(rect(10., y, b.w - 20., height - 4.), CARD, 8.);
         c.text(
             20.,
             y + height * 0.45,

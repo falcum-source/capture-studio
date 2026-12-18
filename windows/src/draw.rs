@@ -1,6 +1,7 @@
 //! CPU rasterisation is only for the settings window and editing a static overlay.
 //! Capture textures never enter this module. No render loop or GPU context.
-use ab_glyph::{point, Font, FontRef, ScaleFont};
+use crate::studio::{Appearance, ACCENTS};
+use ab_glyph::{point, Font, FontArc, ScaleFont};
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
 };
@@ -45,30 +46,57 @@ fn colour(rgb: Ink) -> Color {
     Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
 }
 pub const WHITE: Ink = 0xeeeef3;
-pub const MUTED: Ink = 0xa7acbc;
-pub const DIM: Ink = 0x747b8e;
-pub const BLUE: Ink = 0x92adff;
-pub const BLUE_BG: Ink = 0x2d3853;
-pub const BASE: Ink = 0x101115;
-pub const CARD: Ink = 0x1b1d23;
-pub const BORDER: Ink = 0x30333c;
-pub const LIGHT: Ink = 0x272a32;
-pub const RED: Ink = 0xff858b;
-pub const MINT: Ink = 0x64d9ac;
+pub const MUTED: Ink = 0xb6bbc5;
+pub const DIM: Ink = 0x858995;
+// Non-RGB tokens keep theme colours distinct from literal artwork and swatches.
+pub const ACCENT: Ink = 0x01000000;
+pub const SELECTED: Ink = 0x01000001;
+pub const BASE: Ink = 0x191b20;
+pub const CARD: Ink = 0x151619;
+pub const RAIL: Ink = 0x111215;
+pub const DIALOG: Ink = 0x1e2026;
+pub const BORDER: Ink = 0x303236;
+pub const LIGHT: Ink = 0x2d2f35;
+pub const RED: Ink = 0xf0475a;
+pub const MINT: Ink = 0x70e2c2;
+
+pub fn mix(a: Ink, b: Ink, percent: u32) -> Ink {
+    let channel = |shift: u32| {
+        (((a >> shift & 255) * (100 - percent) + (b >> shift & 255) * percent + 50) / 100) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+// System typefaces are only read on request, once per process.
+fn system_fonts() -> Option<&'static [ab_glyph::FontArc; 2]> {
+    static FONTS: std::sync::OnceLock<Option<[ab_glyph::FontArc; 2]>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+            let load =
+                |name| ab_glyph::FontArc::try_from_vec(std::fs::read(dir.join(name)).ok()?).ok();
+            Some([load("segoeui.ttf")?, load("seguisb.ttf")?])
+        })
+        .as_ref()
+}
 
 pub struct Canvas {
     pub pixels: Pixmap,
     pub scale: f32,
-    fonts: [FontRef<'static>; 2],
+    fonts: [FontArc; 2],
+    pub style: Appearance,
+    pub glass_supported: bool,
 }
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
         Self {
             pixels: Pixmap::new(w, h).unwrap(),
             scale,
+            style: Appearance::default(),
+            glass_supported: false,
             fonts: [
-                FontRef::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
-                FontRef::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
+                FontArc::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
+                FontArc::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
             ],
         }
     }
@@ -109,8 +137,38 @@ impl Canvas {
             row[x as usize * 4..right as usize * 4].fill(0);
         }
     }
+    pub fn ink(&self, c: Ink) -> Ink {
+        let accent = ACCENTS[self.style.accent];
+        match c {
+            ACCENT => accent,
+            SELECTED => mix(0x1c1e22, accent, 10),
+            RAIL | CARD | BASE | DIALOG => mix(c, 0, self.style.darkness as u32 * 3 / 4),
+            _ => c,
+        }
+    }
+    pub fn opacity(&self, c: Ink) -> u8 {
+        if !self.glass_supported || self.style.glass == 0 {
+            return 255;
+        }
+        // Midpoint opacity for rail, panels and workspace is 56%, 49%, 44%.
+        let mid = match c {
+            RAIL => 143,
+            CARD => 125,
+            BASE => 112,
+            DIALOG => return 242,
+            _ => return 255,
+        };
+        let amount = self.style.glass as u32;
+        if amount <= 50 {
+            (255 - (255 - mid) * amount / 50) as u8
+        } else {
+            (mid - (amount - 50) * mid / 150) as u8
+        }
+    }
     pub fn clear(&mut self, c: Ink) {
-        self.pixels.fill(colour(c));
+        let mut bg = colour(self.ink(c));
+        bg.set_alpha(self.opacity(c) as f32 / 255.);
+        self.pixels.fill(bg);
     }
     fn transform(&self) -> Transform {
         Transform::from_scale(self.scale, self.scale)
@@ -123,21 +181,81 @@ impl Canvas {
             tiny_skia::Rect::from_ltrb(r.x.round(), r.y.round(), r.r().round(), r.b().round())
         {
             let mut paint = Paint::default();
-            let mut ink = colour(c);
+            let mut ink = colour(self.ink(c));
             ink.set_alpha(a as f32 / 255.);
             paint.set_color(ink);
             paint.anti_alias = false;
             self.pixels.fill_rect(area, &paint, self.transform(), None);
         }
     }
+    fn shape(&self, r: Rect, radius: f32) -> Option<tiny_skia::Path> {
+        if r.w <= 0. || r.h <= 0. {
+            return None;
+        }
+        let d = if self.style.rounded {
+            radius.min(r.w / 2.).min(r.h / 2.)
+        } else {
+            0.
+        };
+        let k = d * 0.35;
+        let (x, y, w, h) = (r.x, r.y, r.r(), r.b());
+        let mut p = PathBuilder::new();
+        p.move_to(x + d, y);
+        p.line_to(w - d, y);
+        p.cubic_to(w - k, y, w, y + k, w, y + d);
+        p.line_to(w, h - d);
+        p.cubic_to(w, h - k, w - k, h, w - d, h);
+        p.line_to(x + d, h);
+        p.cubic_to(x + k, h, x, h - k, x, h - d);
+        p.line_to(x, y + d);
+        p.cubic_to(x, y + k, x + k, y, x + d, y);
+        p.close();
+        p.finish()
+    }
+    pub fn round(&mut self, r: Rect, c: Ink, radius: f32) {
+        self.round_alpha(r, c, radius, 255, false);
+    }
+    pub fn round_alpha(&mut self, r: Rect, c: Ink, radius: f32, alpha: u8, replace: bool) {
+        let Some(p) = self.shape(r, radius) else {
+            return;
+        };
+        let mut paint = Paint::default();
+        let mut ink = colour(self.ink(c));
+        ink.set_alpha(alpha as f32 / 255.);
+        paint.set_color(ink);
+        if replace {
+            paint.blend_mode = tiny_skia::BlendMode::Source;
+        }
+        self.pixels
+            .fill_path(&p, &paint, FillRule::Winding, self.transform(), None);
+    }
     pub fn border(&mut self, r: Rect, bg: Ink, stroke: Ink) {
-        self.fill(r, stroke);
-        self.fill(r.inset(1.), bg);
+        let radius = match bg {
+            DIALOG => 14.,
+            CARD => 12.,
+            _ => 8.,
+        };
+        self.round_alpha(r, bg, radius, self.opacity(bg), bg == CARD);
+        let Some(p) = self.shape(r.inset(0.5), radius - 0.5) else {
+            return;
+        };
+        let mut paint = Paint::default();
+        if stroke == BORDER {
+            paint.set_color_rgba8(255, 255, 255, 20);
+        } else {
+            paint.set_color(colour(self.ink(stroke)));
+        }
+        let stroke = Stroke {
+            width: 1.,
+            ..Stroke::default()
+        };
+        self.pixels
+            .stroke_path(&p, &paint, &stroke, self.transform(), None);
     }
     fn path(&mut self, p: PathBuilder, c: Ink, width: f32) {
         let Some(p) = p.finish() else { return };
         let mut paint = Paint::default();
-        paint.set_color(colour(c));
+        paint.set_color(colour(self.ink(c)));
         if width > 0. {
             let stroke = Stroke {
                 width,
@@ -177,14 +295,23 @@ impl Canvas {
         self.pixels
             .draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
     }
+    fn font(&self, bold: bool) -> &FontArc {
+        if self.style.font == 2 {
+            if let Some(fonts) = system_fonts() {
+                return &fonts[bold as usize];
+            }
+        }
+        &self.fonts[(bold || self.style.font == 1) as usize]
+    }
     pub fn measure(&self, text: &str, size: f32, bold: bool) -> f32 {
-        let font = &self.fonts[bold as usize];
+        let font = self.font(bold);
         let f = font.as_scaled(size * font.height_unscaled() / font.units_per_em().unwrap());
         text.chars().map(|ch| f.h_advance(f.glyph_id(ch))).sum()
     }
     /// Baseline alignment around a common visual centre, independent of glyph descenders.
     pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, bold: bool, c: Ink) {
-        let font = &self.fonts[bold as usize];
+        let c = self.ink(c);
+        let font = self.font(bold).clone();
         let f = font
             .as_scaled(size * self.scale * font.height_unscaled() / font.units_per_em().unwrap());
         let mut pos = point(
