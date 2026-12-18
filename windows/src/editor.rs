@@ -74,7 +74,7 @@ pub enum AudioEndpoint {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StyleSlider {
-    Glass,
+    Transparency,
     Darkness,
     Text,
 }
@@ -83,6 +83,7 @@ pub enum Action {
     Accent(usize),
     Typeface(usize),
     Rounded,
+    Frosted(bool),
     Style(StyleSlider),
     ResetAppearance,
     Obs(crate::obs::Command),
@@ -645,9 +646,12 @@ impl Editor {
             Events => return Effect::Events,
             Accent(i) if draft && i < ACCENTS.len() => doc.appearance.accent = i,
             Typeface(i) if draft && i <= 2 => doc.appearance.font = i,
-            Rounded if draft => doc.appearance.rounded = !doc.appearance.rounded,
+            Rounded if draft => doc.appearance.rounded_controls = !doc.appearance.rounded_controls,
+            Frosted(value) if draft => doc.appearance.frosted = value,
             ResetAppearance if draft => doc.appearance = Appearance::default(),
-            Accent(_) | Typeface(_) | Rounded | ResetAppearance | Style(_) => return Effect::None,
+            Accent(_) | Typeface(_) | Rounded | Frosted(_) | ResetAppearance | Style(_) => {
+                return Effect::None
+            }
             PreviewRate(v) => doc.preview_fps = v,
             PreviewSize(v) => doc.preview_lines = v,
             Mixer(i) => {
@@ -1033,7 +1037,7 @@ impl Editor {
                 match slider {
                     StyleSlider::Text => doc.appearance.scale = 80 + (ratio * 60.).round() as u8,
                     StyleSlider::Darkness => doc.appearance.darkness = value,
-                    StyleSlider::Glass => doc.appearance.glass = value,
+                    StyleSlider::Transparency => doc.appearance.transparency = value,
                 }
             }
             Action::Gain(i) => {

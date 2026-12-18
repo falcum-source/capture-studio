@@ -587,7 +587,7 @@ fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
 
 #[test]
 fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
-    use capture_studio::editor::StyleSlider::{Darkness, Glass, Text};
+    use capture_studio::editor::StyleSlider::{Darkness, Text, Transparency};
     let mut ui = Editor::new(Studio::read(r#"{"tier":1,"preview":true}"#, || 0));
     ui.open(Page::AddText);
     ui.action(Action::Apply, "Live title");
@@ -602,12 +602,17 @@ fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
         assert_eq!(ui.hit(area.cx(), area.cy()), Some(open));
         ui.action(open, "");
         ui.render(&mut c);
-        for action in [Action::Accent(3), Action::Typeface(1), Action::Rounded] {
+        for action in [
+            Action::Accent(3),
+            Action::Typeface(1),
+            Action::Rounded,
+            Action::Frosted(true),
+        ] {
             let r = ui.area(action).unwrap();
             assert_eq!(ui.hit(r.cx(), r.cy()), Some(action));
             ui.action(action, "");
         }
-        for kind in [Glass, Darkness, Text] {
+        for kind in [Transparency, Darkness, Text] {
             let a = Action::Style(kind);
             let r = ui.area(a).unwrap();
             assert!(ui.press(a, r.cx(), r.cy()));
@@ -620,12 +625,19 @@ fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
         }
         ui.render(&mut c);
         let style = ui.appearance();
-        assert_eq!((style.glass, style.darkness, style.scale), (50, 50, 140));
-        assert_eq!((style.font, style.accent, style.rounded), (1, 3, false));
+        assert_eq!(
+            (style.transparency, style.darkness, style.scale),
+            (50, 50, 140)
+        );
+        assert_eq!(
+            (style.font, style.accent, style.rounded_controls),
+            (1, 3, true)
+        );
         let saved = Studio::read(
             &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
             || 0,
         );
+        assert!(style.frosted);
         assert_eq!(saved.appearance, style);
         let loaded = Editor::new(saved);
         assert_eq!(
@@ -650,16 +662,16 @@ fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
 fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
     use capture_studio::draw::{rect, BASE, BORDER, CARD, DIALOG, RAIL};
     let mut c = Canvas::new(100, 100, 1.);
-    c.style.glass = 50;
+    c.style.transparency = 50;
     c.clear(BASE);
     assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
-    c.glass_supported = true;
+    c.backdrop = capture_studio::studio::Backdrop::Clear;
     c.clear(BASE);
     c.border(rect(5., 5., 90., 90.), CARD, BORDER);
-    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 112);
-    assert_eq!(c.pixels.pixel(50, 50).unwrap().alpha(), 125);
-    assert_eq!((c.opacity(RAIL), c.opacity(DIALOG)), (143, 242));
-    c.style.glass = 0;
+    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 128);
+    assert_eq!(c.pixels.pixel(50, 50).unwrap().alpha(), 128);
+    assert_eq!((c.opacity(RAIL), c.opacity(DIALOG)), (128, 255));
+    c.style.transparency = 0;
     c.clear(BASE);
     assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
     let doc = Studio::read(
@@ -668,7 +680,7 @@ fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
     );
     let s = doc.appearance;
     assert_eq!(
-        (s.accent, s.scale, s.glass, s.font, s.darkness),
+        (s.accent, s.scale, s.transparency, s.font, s.darkness),
         (5, 140, 100, 2, 100)
     );
 }
@@ -779,5 +791,102 @@ fn mixer_gears_open_correct_track_cancel_gain_and_lock_live_devices() {
     ] {
         assert!(ui.area(a).is_none());
         assert_eq!(ui.action(a, ""), Effect::None);
+    }
+}
+
+#[test]
+fn existing_profiles_upgrade_square_and_frost_is_independent() {
+    use capture_studio::studio::{Appearance, Backdrop};
+    let mut style = Appearance::default();
+    assert_eq!(style.backdrop(), Backdrop::Opaque);
+    assert!(!style.frosted && !style.rounded_controls);
+    style = Studio::read(
+        r#"{"appearance":{"rounded":true,"glass":42,"darkness":65,"font":1}}"#,
+        || 0,
+    )
+    .appearance;
+    assert!(!style.rounded_controls);
+    assert_eq!(
+        (style.transparency, style.darkness, style.font),
+        (42, 65, 1)
+    );
+    assert_eq!(style.backdrop(), Backdrop::Clear);
+    style.frosted = true;
+    assert_eq!(style.backdrop(), Backdrop::Acrylic);
+    style.transparency = 0;
+    assert_eq!(style.backdrop(), Backdrop::Opaque);
+    assert!(style.frosted);
+    style.transparency = 100;
+    style.frosted = false;
+    assert_eq!(style.backdrop(), Backdrop::Clear);
+    let mut canvas = Canvas::new(4, 4, 1.);
+    canvas.style = style;
+    use capture_studio::draw::{BASE, CARD, DIALOG, RAIL, WHITE};
+    for mode in [Backdrop::Clear, Backdrop::Acrylic] {
+        canvas.backdrop = mode;
+        for (amount, alpha) in [(0, 255), (25, 191), (50, 128), (75, 64), (100, 0)] {
+            canvas.style.transparency = amount;
+            for tint in [0, 50, 100] {
+                canvas.style.darkness = tint;
+                for bg in [BASE, CARD, RAIL] {
+                    canvas.clear(bg);
+                    let pixel = canvas.pixels.pixel(0, 0).unwrap();
+                    assert_eq!(pixel.alpha(), alpha);
+                    assert!(
+                        pixel.red() <= alpha && pixel.blue() <= alpha && pixel.green() <= alpha
+                    );
+                    if tint == 100 {
+                        assert_eq!(canvas.ink(bg), 0);
+                    }
+                }
+                assert_eq!((canvas.opacity(WHITE), canvas.opacity(DIALOG)), (255, 255));
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_docks_and_menus_fit_at_minimum_size_and_scaled_dpi() {
+    use capture_studio::{
+        draw::{rect, BORDER, CARD},
+        live::Mode,
+        studio::Backdrop,
+    };
+    let mut ui = Editor::new(Studio::default());
+    for (width, height, scale) in [(850, 520, 1.), (1380, 840, 1.5), (1920, 1080, 1.25)] {
+        let mut c = Canvas::new(width, height, scale);
+        for preview in [true, false] {
+            ui.doc.preview = preview;
+            ui.open(Page::Studio);
+            ui.render(&mut c);
+            assert!(ui.rows >= 5);
+            for a in [
+                Action::Open(Page::Menu(0)),
+                Action::Open(Page::Menu(4)),
+                Action::Gain(0),
+                Action::Gain(1),
+                Action::Mixer(0),
+                Action::Mixer(1),
+                Action::Open(Page::View),
+                Action::Start(Mode::Record),
+                Action::Events,
+            ] {
+                let r = ui.area(a).unwrap_or_else(|| panic!("missing {a:?}"));
+                assert!(r.x >= 0. && r.r() <= c.bounds().w && r.y >= 0. && r.b() <= c.bounds().h);
+                assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+            }
+            ui.open(Page::Menu(4));
+            ui.render(&mut c);
+            let r = ui.area(Action::Open(Page::Updates)).unwrap();
+            assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::Open(Page::Updates)));
+        }
+    }
+    let mut c = Canvas::new(120, 120, 1.);
+    c.backdrop = Backdrop::Clear;
+    for rounded in [false, true] {
+        c.style.rounded_controls = rounded;
+        c.pixels.data_mut().fill(0);
+        c.border(rect(5., 5., 100., 100.), CARD, BORDER);
+        assert_eq!(c.pixels.pixel(6, 6).unwrap().alpha(), 255);
     }
 }

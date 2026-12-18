@@ -11,10 +11,10 @@ impl View<'_> {
         );
         let x = track.x + w;
         let y = track.cy();
-        self.c
-            .round_alpha(rect(x - 8., y - 7., 16., 17.), 0, 8., 65, false);
-        self.c
-            .dot(x, y, if self.over(action) { 7.5 } else { 6.5 }, 0xffffff);
+        self.c.fill(
+            rect(x - 4., y - 8., 8., 16.),
+            if self.over(action) { ACCENT } else { WHITE },
+        );
         self.hit(rect(track.x, track.cy() - 13., track.w, 26.), action);
     }
 
@@ -52,22 +52,22 @@ impl View<'_> {
                 (style.scale as f32 - 80.) / 60.,
             ),
             (
-                "Darkness",
+                "Transparency",
+                StyleSlider::Transparency,
+                style.transparency,
+                style.transparency as f32 / 100.,
+            ),
+            (
+                "Dark tint",
                 StyleSlider::Darkness,
                 style.darkness,
                 style.darkness as f32 / 100.,
-            ),
-            (
-                "Frosted glass",
-                StyleSlider::Glass,
-                style.glass,
-                style.glass as f32 / 100.,
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            let cy = y + 120. + i as f32 * 49.;
+            let cy = y + 111. + i as f32 * 40.;
             self.c.text(x, cy, label, 14., true, WHITE);
             self.slider(
                 rect(start + 7., cy - 2., end - start - 78., 4.),
@@ -78,17 +78,28 @@ impl View<'_> {
             self.c
                 .right(end - 4., cy, &format!("{value}%"), 14., false, MUTED);
         }
-        let hint = if style.glass > 0 && !self.c.glass_supported {
-            "Glass unavailable here. The editor will stay opaque."
-        } else {
-            "Windows 11 controls glass availability. Recordings stay unchanged."
+        self.c.text(x, y + 231., "Frosted", 14., true, WHITE);
+        self.segments(
+            rect(start, y + 214., end - start, 34.),
+            &["No", "Yes"],
+            style.frosted as usize,
+            |v| Action::Frosted(v == 1),
+        );
+        use crate::studio::Backdrop;
+        let hint = match (style.backdrop(), self.c.backdrop) {
+            (Backdrop::Opaque, _) => "Increase transparency to see through the editor.",
+            (_, Backdrop::Opaque) => "Transparency unavailable here. The editor stays opaque.",
+            (Backdrop::Acrylic, Backdrop::Clear) => {
+                "Windows Acrylic unavailable. Using clear transparency."
+            }
+            (_, Backdrop::Acrylic) => "Windows Acrylic · Windows may limit effects to save power.",
+            _ => "Clear transparency · Preview and output keep their own opacity.",
         };
-        self.c.fit_text(row(231.), hint, 13., false, MUTED);
-        self.c.fill(rect(x, y + 276., width, 1.), BORDER);
+        self.c.fit_text(row(249.), hint, 13., false, MUTED);
         self.switch(
-            row(286.),
-            "Rounded corners",
-            style.rounded,
+            row(288.),
+            "Round button corners",
+            style.rounded_controls,
             Action::Rounded,
             true,
         );

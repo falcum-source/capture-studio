@@ -6,15 +6,20 @@ impl View<'_> {
         if active.is_some() {
             self.hit(b, Action::Close);
         }
-        self.c
-            .round_alpha(rect(0., 0., b.w, 34.), RAIL, 0., self.c.opacity(RAIL), true);
-        self.c.icon(Icon::Logo, 22., 17., 20., ACCENT);
+        self.c.round_alpha(
+            rect(0., 0., b.w, MENU_HEIGHT),
+            RAIL,
+            0.,
+            self.c.opacity(RAIL),
+            true,
+        );
+        self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
         for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
             .iter()
             .enumerate()
         {
-            let x = 43. + i as f32 * 67.;
-            let r = rect(x, 3., if i == 4 { 88. } else { 63. }, 28.);
+            let x = 29. + i as f32 * 52.;
+            let r = rect(x, 1., if i == 4 { 72. } else { 52. }, 24.);
             let a = if active == Some(i) {
                 Action::Close
             } else {
@@ -23,7 +28,7 @@ impl View<'_> {
             if self.over(a) || active == Some(i) {
                 self.c.round(r, LIGHT, 7.);
             }
-            self.c.centre(r, label, 13., true, WHITE);
+            self.c.centre(r, label, 12.5, false, WHITE);
             self.hit(r, a);
         }
         let Some(index) = active else {
@@ -79,18 +84,18 @@ impl View<'_> {
                 ("Updates", Open(Updates)),
             ],
         };
-        let x = 43. + index as f32 * 67.;
+        let x = 29. + index as f32 * 52.;
         self.c.border(
-            rect(x, 34., 208., items.len() as f32 * 34. + 12.),
+            rect(x, MENU_HEIGHT, 196., items.len() as f32 * 27. + 6.),
             DIALOG,
             BORDER,
         );
         for (n, (label, a)) in items.iter().enumerate() {
-            let r = rect(x + 6., 40. + n as f32 * 34., 196., 33.);
+            let r = rect(x + 3., MENU_HEIGHT + 3. + n as f32 * 27., 190., 27.);
             if self.over(*a) {
                 self.c.round(r, LIGHT, 7.);
             }
-            self.c.text(r.x + 12., r.cy(), label, 14., false, WHITE);
+            self.c.text(r.x + 12., r.cy(), label, 13., false, WHITE);
             self.hit(r, *a);
         }
     }

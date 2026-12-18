@@ -91,8 +91,12 @@ pub struct Appearance {
     pub font: usize,
     pub scale: u8,
     pub darkness: u8,
-    pub glass: u8,
-    pub rounded: bool,
+    #[serde(alias = "glass")]
+    pub transparency: u8,
+    pub frosted: bool,
+    // Legacy "rounded" was on even for untouched profiles. Start the new
+    // desktop controls square on upgrade, including those profiles.
+    pub rounded_controls: bool,
 }
 impl Default for Appearance {
     fn default() -> Self {
@@ -101,18 +105,33 @@ impl Default for Appearance {
             font: 0,
             scale: 100,
             darkness: 0,
-            glass: 0,
-            rounded: true,
+            transparency: 0,
+            frosted: false,
+            rounded_controls: false,
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Backdrop {
+    #[default]
+    Opaque,
+    Clear,
+    Acrylic,
+}
 impl Appearance {
+    pub fn backdrop(&self) -> Backdrop {
+        match (self.transparency, self.frosted) {
+            (0, _) => Backdrop::Opaque,
+            (_, false) => Backdrop::Clear,
+            (_, true) => Backdrop::Acrylic,
+        }
+    }
     pub fn normalise(&mut self) {
         self.accent = self.accent.min(ACCENTS.len() - 1);
         self.font = self.font.min(2);
         self.scale = self.scale.clamp(80, 140);
         self.darkness = self.darkness.min(100);
-        self.glass = self.glass.min(100);
+        self.transparency = self.transparency.min(100);
     }
 }
 

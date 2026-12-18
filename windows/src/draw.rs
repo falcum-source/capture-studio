@@ -85,7 +85,7 @@ pub struct Canvas {
     pub scale: f32,
     fonts: [FontArc; 2],
     pub style: Appearance,
-    pub glass_supported: bool,
+    pub backdrop: crate::studio::Backdrop,
 }
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
@@ -93,7 +93,7 @@ impl Canvas {
             pixels: Pixmap::new(w, h).unwrap(),
             scale,
             style: Appearance::default(),
-            glass_supported: false,
+            backdrop: Default::default(),
             fonts: [
                 FontArc::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
                 FontArc::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
@@ -142,28 +142,17 @@ impl Canvas {
         match c {
             ACCENT => accent,
             SELECTED => mix(0x1c1e22, accent, 10),
-            RAIL | CARD | BASE | DIALOG => mix(c, 0, self.style.darkness as u32 * 3 / 4),
+            RAIL | CARD | BASE | DIALOG => mix(c, 0, self.style.darkness as u32),
             _ => c,
         }
     }
     pub fn opacity(&self, c: Ink) -> u8 {
-        if !self.glass_supported || self.style.glass == 0 {
+        // Change only editor surfaces. Controls, type and GPU video never
+        // inherit an HWND-wide alpha. Replace backgrounds to avoid stacking.
+        if self.backdrop == crate::studio::Backdrop::Opaque || !matches!(c, BASE | RAIL | CARD) {
             return 255;
         }
-        // Midpoint opacity for rail, panels and workspace is 56%, 49%, 44%.
-        let mid = match c {
-            RAIL => 143,
-            CARD => 125,
-            BASE => 112,
-            DIALOG => return 242,
-            _ => return 255,
-        };
-        let amount = self.style.glass as u32;
-        if amount <= 50 {
-            (255 - (255 - mid) * amount / 50) as u8
-        } else {
-            (mid - (amount - 50) * mid / 150) as u8
-        }
+        ((255 * (100 - self.style.transparency.min(100) as u32) + 50) / 100) as u8
     }
     pub fn clear(&mut self, c: Ink) {
         let mut bg = colour(self.ink(c));
@@ -192,7 +181,7 @@ impl Canvas {
         if r.w <= 0. || r.h <= 0. {
             return None;
         }
-        let d = if self.style.rounded {
+        let d = if self.style.rounded_controls {
             radius.min(r.w / 2.).min(r.h / 2.)
         } else {
             0.
@@ -230,13 +219,13 @@ impl Canvas {
             .fill_path(&p, &paint, FillRule::Winding, self.transform(), None);
     }
     pub fn border(&mut self, r: Rect, bg: Ink, stroke: Ink) {
-        let radius = match bg {
-            DIALOG => 14.,
-            CARD => 12.,
-            _ => 8.,
+        let radius = if matches!(bg, DIALOG | CARD | RAIL) {
+            0.
+        } else {
+            5.
         };
         self.round_alpha(r, bg, radius, self.opacity(bg), bg == CARD);
-        let Some(p) = self.shape(r.inset(0.5), radius - 0.5) else {
+        let Some(p) = self.shape(r.inset(0.5), (radius - 0.5).max(0.)) else {
             return;
         };
         let mut paint = Paint::default();

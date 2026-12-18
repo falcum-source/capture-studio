@@ -5,8 +5,10 @@ mod performance;
 mod updater;
 use crate::{draw::*, editor::*, live::Mode, studio::*};
 
-const GUTTER: f32 = 12.;
-const PAD: f32 = 14.;
+const GUTTER: f32 = 4.;
+const MENU_HEIGHT: f32 = 26.;
+const LIST_TOP: f32 = 33.;
+const LIST_ROW: f32 = 28.;
 mod appearance;
 mod audio;
 mod menu;
@@ -113,51 +115,40 @@ impl View<'_> {
             false,
             if enabled { WHITE } else { MUTED },
         );
-        let track = rect(r.r() - 45., r.cy() - 10., 37., 20.);
-        self.c.round(
-            track,
-            if !enabled {
-                BORDER
-            } else if value {
-                ACCENT
-            } else {
-                0x505259
-            },
-            10.,
-        );
-        let x = if value {
-            track.r() - 10.
+        let box_area = rect(r.r() - 28., r.cy() - 8., 16., 16.);
+        self.c
+            .fill(box_area, if enabled && value { ACCENT } else { DIM });
+        if value {
+            self.c
+                .icon(Icon::Check, box_area.cx(), box_area.cy(), 14., RAIL);
         } else {
-            track.x + 10.
-        };
-        self.c.dot(
-            x,
-            track.cy(),
-            7.,
-            if !enabled {
-                DIM
-            } else if value {
-                RAIL
-            } else {
-                WHITE
-            },
-        );
+            self.c.fill(box_area.inset(1.), RAIL);
+        }
         if enabled {
             self.hit(r, action);
         }
     }
-    fn panel(&mut self, r: Rect, label: &str, action: Action, icon: Icon) {
+    fn dock(&mut self, r: Rect, label: &str) {
         self.c.border(r, CARD, BORDER);
-        self.c
-            .text(r.x + PAD + 2., r.y + 23., label, 15., true, WHITE);
+        self.c.round_alpha(
+            rect(r.x + 1., r.y + 1., r.w - 2., 28.),
+            RAIL,
+            0.,
+            self.c.opacity(RAIL),
+            true,
+        );
+        self.c.text(r.x + 9., r.y + 15., label, 13., true, WHITE);
+        self.c.fill(rect(r.x + 1., r.y + 29., r.w - 2., 1.), BORDER);
+    }
+    fn panel(&mut self, r: Rect, label: &str, action: Action, icon: Icon) {
+        self.dock(r, label);
         self.small(
-            r.r() - 24.,
-            r.y + 23.,
+            r.r() - 17.,
+            r.y + 15.,
             icon,
             action,
             if icon == Icon::Plus { ACCENT } else { MUTED },
         );
-        self.c.fill(rect(r.x + 1., r.y + 45., r.w - 2., 1.), BORDER);
     }
     fn stage(&mut self, ui: &mut Editor, r: Rect) {
         if let Some(live) = &ui.live {
@@ -207,9 +198,9 @@ impl View<'_> {
         let wide = 16. / 9.;
         let portrait = 9. / 16.;
         let both = ui.doc.vertical;
-        let gap = if both { 14. } else { 0. };
+        let gap = if both { 6. } else { 0. };
         let aspect = if both { wide + portrait } else { wide };
-        let h = (r.h - if both { 48. } else { 32. }).min((r.w - 48. - gap) / aspect);
+        let h = (r.h - if both { 40. } else { 20. }).min((r.w - 48. - gap) / aspect);
         let x = r.cx() - (h * aspect + gap) / 2.;
         let y = r.cy() - h / 2. - if both { 9. } else { 0. };
         ui.stages[0] = rect(x, y, h * wide, h);
@@ -334,16 +325,7 @@ impl View<'_> {
         let max = n.saturating_sub(ui.rows);
         *offset = (*offset).min(max);
         if ui.live.is_some() {
-            self.c.border(r, CARD, BORDER);
-            self.c.text(
-                r.x + 16.,
-                r.y + 23.,
-                if scenes { "Scenes" } else { "Sources" },
-                15.,
-                true,
-                WHITE,
-            );
-            self.c.fill(rect(r.x + 1., r.y + 45., r.w - 2., 1.), BORDER);
+            self.dock(r, if scenes { "Scenes" } else { "Sources" });
         } else {
             self.panel(
                 r,
@@ -359,8 +341,8 @@ impl View<'_> {
         if max > 0 {
             if *offset > 0 {
                 self.small(
-                    r.r() - 86.,
-                    r.y + 23.,
+                    r.r() - 73.,
+                    r.y + 15.,
                     Icon::Up,
                     Action::Scroll(scenes, -1),
                     MUTED,
@@ -368,8 +350,8 @@ impl View<'_> {
             }
             if *offset < max {
                 self.small(
-                    r.r() - 56.,
-                    r.y + 23.,
+                    r.r() - 45.,
+                    r.y + 15.,
                     Icon::Down,
                     Action::Scroll(scenes, 1),
                     MUTED,
@@ -377,7 +359,12 @@ impl View<'_> {
             }
         }
         for (k, i) in (*offset..n).take(ui.rows).enumerate() {
-            let row = rect(r.x + 8., r.y + 54. + k as f32 * 39., r.w - 16., 36.);
+            let row = rect(
+                r.x + 3.,
+                r.y + LIST_TOP + k as f32 * LIST_ROW,
+                r.w - 6.,
+                LIST_ROW,
+            );
             let base = !scenes && i == layers.len();
             let selected = if scenes {
                 i == doc.active
@@ -497,7 +484,12 @@ impl View<'_> {
             && n < ui.rows
             && n < if scenes { MAX_SCENES } else { MAX_OVERLAYS + 1 }
         {
-            let area = rect(r.x + 9., r.y + 54. + n as f32 * 39., r.w - 18., 34.);
+            let area = rect(
+                r.x + 3.,
+                r.y + LIST_TOP + n as f32 * LIST_ROW,
+                r.w - 6.,
+                LIST_ROW,
+            );
             let a = Action::Open(if scenes {
                 Page::AddScene
             } else {
@@ -531,9 +523,9 @@ impl View<'_> {
             }),
             Icon::Sliders,
         );
-        let h = (r.h - 52.) / 2.;
+        let h = (r.h - 34.) / 2.;
         for (i, on) in [doc.device, doc.mic].into_iter().enumerate() {
-            let y = r.y + 48. + i as f32 * h + h * 0.25;
+            let y = r.y + 32. + i as f32 * h + 15.;
             let a = Action::Toggle(if i == 0 { Toggle::Device } else { Toggle::Mic });
             let icon = match (i, on) {
                 (0, true) => Icon::Speaker,
@@ -541,9 +533,9 @@ impl View<'_> {
                 (_, true) => Icon::Mic,
                 (_, false) => Icon::Muted,
             };
-            self.small(r.x + 25., y, icon, a, if on { ACCENT } else { RED });
+            self.small(r.x + 17., y, icon, a, if on { ACCENT } else { RED });
             self.c.fit_text(
-                rect(r.x + 44., y - 12., r.w - 130., 24.),
+                rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
                     if ui.target_kind == SourceList::Windows && !doc.desktop_for_window {
                         "App audio"
@@ -562,38 +554,50 @@ impl View<'_> {
                 WHITE,
             );
             let properties = Action::Mixer(i);
-            self.hit(rect(r.x + 42., y - 13., r.w - 129., 26.), properties);
+            self.hit(rect(r.x + 32., y - 13., r.w - 110., 26.), properties);
             self.small(
-                r.r() - 24.,
+                r.r() - 17.,
                 y,
                 Icon::Settings,
                 properties,
                 if self.over(properties) { ACCENT } else { MUTED },
             );
             self.c.right(
-                r.r() - 44.,
+                r.r() - 36.,
                 y,
                 &format!("{}%", doc.gains[i]),
                 13.,
                 false,
                 MUTED,
             );
-            self.level(
-                rect(r.x + 20., y + h * 0.23, r.w - 40., 5.),
-                if on { ui.peaks[i] } else { 0 },
+            let peak = if on { ui.peaks[i] } else { 0 };
+            let meter = rect(r.x + 12., y + 15., r.w - 67., 7.);
+            self.level(meter, peak);
+            let reading = if peak == 0 {
+                "−∞ dB".to_owned()
+            } else {
+                format!("{:.0} dB", 20. * (peak as f32 / 32768.).log10())
+            };
+            self.c.right(
+                r.r() - 8.,
+                meter.cy(),
+                &reading,
+                11.,
+                false,
+                if peak >= 32767 { RED } else { MUTED },
             );
-            let track = rect(r.x + 20., y + h * 0.48, r.w - 40., 4.);
+            let track = rect(r.x + 12., y + 33., r.w - 24., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
             if i == 0 {
                 self.c
-                    .fill(rect(r.x + 16., r.y + 48. + h, r.w - 32., 1.), BORDER);
+                    .fill(rect(r.x + 6., r.y + 32. + h, r.w - 12., 1.), BORDER);
             }
         }
     }
     fn controls(&mut self, ui: &Editor, r: Rect) {
         let doc = &ui.doc;
-        let h = ((r.h - 57.) / 4.).min(40.);
-        let row = |i: f32| rect(r.x + 12., r.y + 54. + i * h, r.w - 24., h - 5.);
+        let h = ((r.h - 37.) / 4.).min(36.);
+        let row = |i: f32| rect(r.x + 6., r.y + 35. + i * h, r.w - 12., h - 3.);
         if let Some(live) = &ui.live {
             self.panel(r, "Controls", Action::Recordings, Icon::Folder);
             if live.stopping {
@@ -790,11 +794,11 @@ impl Editor {
             pressed: self.pressed,
         };
 
-        let bar = if self.live.is_none() { 34. } else { 0. };
+        let bar = if self.live.is_none() { MENU_HEIGHT } else { 0. };
         if self.doc.preview || self.live.is_some() {
-            let h = (b.h * 0.26).clamp(205., 226.);
+            let h = (b.h * 0.22).clamp(176., 204.);
             let dock_y = b.b() - h - 36.;
-            self.rows = ((h - 60.) / 39.).floor() as usize;
+            self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
             v.stage(self, rect(GUTTER, bar, b.w - 2. * GUTTER, dock_y - bar));
             let width = b.w - GUTTER * 5.;
             let w1 = (width * 0.19).max(168.);
@@ -810,7 +814,7 @@ impl Editor {
             self.layer_rects.iter_mut().for_each(Vec::clear);
             let top = GUTTER + bar;
             let h = b.h - top - 36.;
-            self.rows = ((h - 60.) / 39.).floor() as usize;
+            self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
             let width = b.w - 4. * GUTTER;
             let left = width * 0.26;
             let right = width * 0.34;
@@ -862,11 +866,10 @@ impl View<'_> {
         );
     }
     fn dialog(&mut self, ui: &Editor, b: Rect) {
-        self.c.tint(
-            b,
-            0x030407,
-            if ui.page == Page::Appearance { 92 } else { 165 },
-        );
+        // Show the actual panel alpha while adjusting the appearance draft.
+        if ui.page != Page::Appearance {
+            self.c.tint(b, 0x030407, 165);
+        }
         use Page::*;
         let (title, height) = match ui.page {
             Output
@@ -877,7 +880,7 @@ impl View<'_> {
             | Keys
             | SceneKeys(_)
             | Page::View
-            | Page::Appearance => ("Settings", 536.),
+            | Page::Appearance => ("Settings", 512.),
             Targets => (
                 match ui.source_list {
                     SourceList::Displays => "Display capture",
@@ -905,7 +908,7 @@ impl View<'_> {
         };
         let dialog = rect(b.cx() - w / 2., b.cy() - height / 2., w, height);
         let x = dialog.x + 24. + rail;
-        let y = dialog.y + 76.;
+        let y = dialog.y + if rail > 0. { 54. } else { 76. };
         let width = w - 48. - rail;
         let right = x + width;
         let bottom = dialog.b() - 64.;
@@ -916,16 +919,22 @@ impl View<'_> {
             self.c.round_alpha(
                 rect(dialog.x + 1., dialog.y + 1., rail - 1., dialog.h - 2.),
                 RAIL,
-                13.,
+                0.,
                 self.c.opacity(RAIL),
                 true,
             );
         }
-        self.c
-            .text(dialog.x + 24., dialog.y + 35., title, 19., true, WHITE);
+        self.c.text(
+            dialog.x + 24.,
+            dialog.y + if rail > 0. { 24. } else { 35. },
+            title,
+            16.,
+            true,
+            WHITE,
+        );
         self.small(
             right - 8.,
-            dialog.y + 35.,
+            dialog.y + if rail > 0. { 24. } else { 35. },
             Icon::Close,
             Action::Close,
             MUTED,
@@ -987,7 +996,7 @@ impl View<'_> {
                     let h = 16. - 12. * (1. - progress).powi(2);
                     self.c
                         .round(rect(r.x + 1., r.cy() - h / 2., 3., h), WHITE, 1.5);
-                    self.c.text(x, dialog.y + 35., label, 18., true, WHITE);
+                    self.c.text(x, dialog.y + 24., label, 16., true, WHITE);
                 } else if self.over(a) {
                     self.c.round_alpha(r, WHITE, 8., 17, false);
                 }

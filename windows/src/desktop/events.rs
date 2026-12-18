@@ -60,7 +60,7 @@ pub(super) unsafe fn show() {
         HANDLE.set(h);
         for (attr, value) in [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
-            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
         ] {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
@@ -77,17 +77,6 @@ unsafe fn refresh(h: HWND, delta: i32) {
         DATA.with_borrow_mut(|data| {
             if data.style != window.ui.doc.appearance {
                 data.style = window.ui.doc.appearance;
-                let corner = if data.style.rounded {
-                    DWMWCP_ROUND
-                } else {
-                    DWMWCP_DONOTROUND
-                };
-                let _ = DwmSetWindowAttribute(
-                    h,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    std::ptr::addr_of!(corner).cast(),
-                    4,
-                );
                 let _ = InvalidateRect(h, None, false);
             }
             if data.hide != Some(hide)
@@ -176,7 +165,7 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     }
     for (i, line) in page.lines.iter().enumerate() {
         let y = 57. + extra + height * i as f32;
-        c.round(rect(10., y, b.w - 20., height - 4.), CARD, 8.);
+        c.fill(rect(3., y, b.w - 6., height - 1.), CARD);
         c.text(
             20.,
             y + height * 0.45,

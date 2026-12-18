@@ -1,8 +1,7 @@
-Open **Controls → Settings → Updates → Get latest update**. On 0.1.0, use **Updates → Check for updates** on the top bar. When the update is ready, choose **Install and restart** while idle.
+Open **Settings → Updates → Get latest update**. On 0.1.0, use **Updates → Check for updates**. Choose **Install and restart** while idle.
 
-- Use the **File**, **Edit**, **View**, **Tools** and **Settings** menus for quick access to studio controls.
-- Click the gear beside either mixer input to choose a device, adjust gain and filters or run a ten-second level test. Active Windows endpoints include virtual devices such as Wave Link when installed.
-- Window capture defaults to the selected app. Choosing **Desktop** includes other apps on that playback device. Mic monitoring starts off. Use separate headphones to avoid feedback.
-- Includes the 0.1.4 preview timing changes. Use **Performance** to compare focused and background preview rates during motion.
+- Square windows and panels, smaller menus, tighter scene and source lists, and individual peak readings in the mixer. Existing profiles start with square controls.
+- **Settings → Appearance** now has separate **Transparency** and **Dark tint** percentages. Try 45% transparency with **Frosted → No** for a clear view through the editor. Choose **Yes** to request Windows Desktop Acrylic.
+- The editor starts opaque on new installations. Windows version, power settings and accessibility policy can limit effects. The Events window stays opaque. The appearance controls leave scene artwork and the capture pipeline unchanged.
 
-Stop recording before changing devices. The Windows x64 build is unsigned.
+Includes the 0.1.5 device selectors and preview timing improvements. Windows x64, unsigned.

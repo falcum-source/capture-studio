@@ -23,6 +23,8 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
     let height =
         if display.alert.is_some() { 80 } else { 0 } + if count != 0 { count * 36 + 12 } else { 0 };
     let mut c = Canvas::new(600, height.max(1) as u32, 1.);
+    // Stream artwork keeps its original geometry regardless of editor style.
+    c.style.rounded_controls = true;
     let mut y = 0.;
     if let Some(a) = &display.alert {
         let area = rect(0., 0., 600., 76.);

@@ -1,7 +1,9 @@
 mod audience;
 mod events;
+mod surface;
 use crate::{capture::Capture, screen::Target};
 use capture_studio::audience::Tab;
+use capture_studio::studio::Backdrop;
 use capture_studio::{
     check::Report,
     draw::{Canvas, Icon, ACCENT},
@@ -194,8 +196,9 @@ struct Window {
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
-    surface: Option<(bool, bool)>,
-    glass_supported: bool,
+    surface: Option<Backdrop>,
+    backdrop: Backdrop,
+    paint_session: Option<surface::PaintSession>,
     pending: [String; SLOTS],
     hotkeys: crate::hotkeys::Hotkeys,
     repair_worker: Option<RepairJob>,
@@ -259,7 +262,8 @@ impl Window {
             guests: Default::default(),
             canvas: None,
             surface: None,
-            glass_supported: false,
+            backdrop: Backdrop::Opaque,
+            paint_session: surface::PaintSession::start(),
             scale: 0.,
             fields,
             font: HFONT::default(),
@@ -916,43 +920,14 @@ impl Window {
         }
         self.failed_preview();
     }
-    // Keep the normal HWND and DirectComposition preview. Windows supplies
-    // the blur. We only change the surface on toggles or composition changes.
     unsafe fn sync_surface(&mut self) {
-        let style = self.ui.appearance();
-        let wanted = (style.rounded, style.glass > 0);
-        if self.surface == Some(wanted) {
-            return;
+        let wanted = self.ui.appearance().backdrop();
+        if self.surface != Some(wanted) {
+            self.surface = Some(wanted);
+            if self.paint_session.is_some() {
+                self.backdrop = surface::configure(self.h, wanted);
+            }
         }
-        self.surface = Some(wanted);
-        let corner = if wanted.0 {
-            DWMWCP_ROUND
-        } else {
-            DWMWCP_DONOTROUND
-        };
-        let _ = DwmSetWindowAttribute(
-            self.h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            std::ptr::addr_of!(corner).cast(),
-            4,
-        );
-        let backdrop = if wanted.1 {
-            DWMSBT_TRANSIENTWINDOW
-        } else {
-            DWMSBT_NONE
-        };
-        let supported = DwmSetWindowAttribute(
-            self.h,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            std::ptr::addr_of!(backdrop).cast(),
-            4,
-        )
-        .is_ok();
-        let margins = MARGINS {
-            cxLeftWidth: if supported && wanted.1 { -1 } else { 0 },
-            ..Default::default()
-        };
-        self.glass_supported = DwmExtendFrameIntoClientArea(self.h, &margins).is_ok() && supported;
     }
     unsafe fn paint(&mut self, dc: HDC) {
         let mut client = RECT::default();
@@ -1009,7 +984,7 @@ impl Window {
         }
         let c = self.canvas.as_mut().unwrap();
         c.scale = scale;
-        c.glass_supported = self.glass_supported;
+        c.backdrop = self.backdrop;
         self.ui.render(c);
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -1037,20 +1012,28 @@ impl Window {
                 }
             }
         }
-        SetDIBitsToDevice(
-            dc,
-            0,
-            0,
-            w as _,
-            h as _,
-            0,
-            0,
-            0,
-            h as _,
-            c.pixels.data().as_ptr().cast(),
-            &bmi,
-            DIB_RGB_COLORS,
-        );
+        let composed = self.backdrop != Backdrop::Opaque;
+        if !composed || !surface::present(dc, &client, c.pixels.data()) {
+            if composed {
+                // Retry opaque on the next paint without changing saved preferences.
+                self.backdrop = surface::configure(self.h, Backdrop::Opaque);
+                let _ = InvalidateRect(self.h, None, false);
+            }
+            SetDIBitsToDevice(
+                dc,
+                0,
+                0,
+                w as _,
+                h as _,
+                0,
+                0,
+                0,
+                h as _,
+                c.pixels.data().as_ptr().cast(),
+                &bmi,
+                DIB_RGB_COLORS,
+            );
+        }
         if failed {
             self.failed_preview();
             self.redraw();
@@ -1496,7 +1479,7 @@ impl Window {
                 {
                     use capture_studio::editor::StyleSlider::*;
                     let (value, min, max) = match kind {
-                        Glass => (&mut doc.appearance.glass, 0, 100),
+                        Transparency => (&mut doc.appearance.transparency, 0, 100),
                         Darkness => (&mut doc.appearance.darkness, 0, 100),
                         Text => (&mut doc.appearance.scale, 80, 140),
                     };
@@ -1609,6 +1592,10 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             size.ptMinTrackSize=POINT{x:850,y:556};
         }
         WM_MOVE=>with_window(|window|window.sync_visibility(false)),
+        WM_SETTINGCHANGE | WM_THEMECHANGED => with_window(|window|{
+            window.surface=None;
+            window.redraw();
+        }),
         WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window|{
             window.close_preview();
             window.surface=None;
@@ -1758,7 +1745,7 @@ pub fn run() -> Result<()> {
         )?;
         for (attr, value) in [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
-            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
         ] {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
