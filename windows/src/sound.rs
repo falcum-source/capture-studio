@@ -10,6 +10,45 @@ use std::{
 };
 
 pub const SAMPLES: usize = 960;
+
+/// Snapshot routes at capture start. Empty endpoint IDs are Windows Default.
+/// None means no monitoring. Never substitute desktop audio for a failed app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes {
+    pub pid: u32,
+    pub desktop: String,
+    pub microphone: String,
+    pub listen: Option<String>,
+}
+impl Routes {
+    pub fn from_studio(doc: &Studio, window_pid: u32) -> Self {
+        Self {
+            pid: if doc.desktop_for_window {
+                0
+            } else {
+                window_pid
+            },
+            desktop: doc.desktop_output.clone(),
+            microphone: doc.microphone.clone(),
+            listen: doc.listen_output.clone(),
+        }
+    }
+    pub fn monitor_safe(&self, loopback: Option<&str>, output: &str) -> bool {
+        self.listen.is_some() && (self.pid != 0 || loopback != Some(output))
+    }
+}
+#[derive(Default)]
+pub struct Peaks([AtomicU32; 2]);
+impl Peaks {
+    pub fn add(&self, levels: [u16; 2]) {
+        for (peak, value) in self.0.iter().zip(levels) {
+            peak.fetch_max(value as u32, Relaxed);
+        }
+    }
+    pub fn read(&self) -> [u16; 2] {
+        self.0.each_ref().map(|p| p.swap(0, Relaxed) as u16)
+    }
+}
 pub const MODEL_SIZE: usize = 1_553_664;
 pub const MODEL_DIGEST: &str = "69fbd33c10d90e294673427f71fc4a592398d847efb2db19c99484f88b9343e4";
 
@@ -138,6 +177,7 @@ pub struct Mixer {
     microphone: Option<Noise>,
     strong: Option<Noise>,
     game: [Option<Noise>; 2],
+    pub peaks: [u16; 2],
 }
 impl Mixer {
     /// Prepare filters on settings changes, outside steady-state processing.
@@ -169,9 +209,18 @@ impl Mixer {
     }
     pub fn mix(
         &mut self,
+        device: [i16; SAMPLES],
+        mic: [i16; SAMPLES],
+        s: Settings,
+    ) -> [i16; SAMPLES] {
+        self.mix_with_monitor(device, mic, s, |_| {})
+    }
+    pub fn mix_with_monitor(
+        &mut self,
         mut device: [i16; SAMPLES],
         mut mic: [i16; SAMPLES],
         s: Settings,
+        monitor: impl FnOnce(&[i16; SAMPLES]),
     ) -> [i16; SAMPLES] {
         if s.device && s.game {
             for (side, f) in self.game.iter_mut().enumerate() {
@@ -196,9 +245,17 @@ impl Mixer {
             if s.device { s.gains[0] as i32 } else { 0 },
             if s.mic { s.gains[1] as i32 } else { 0 },
         ];
-        for (out, v) in device.iter_mut().zip(mic) {
-            let sample = (*out as i32 * gains[0] + v as i32 * gains[1]) / 100;
-            *out = sample.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.peaks = [0; 2];
+        for (out, voice) in device.iter_mut().zip(&mut mic) {
+            let a = *out as i32 * gains[0];
+            let b = *voice as i32 * gains[1];
+            *voice = (b / 100) as i16;
+            self.peaks[0] = self.peaks[0].max((a / 100).unsigned_abs() as u16);
+            self.peaks[1] = self.peaks[1].max(voice.unsigned_abs());
+            *out = ((a + b) / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        }
+        if s.mic {
+            monitor(&mic);
         }
         device
     }
@@ -248,5 +305,54 @@ mod tests {
         }
         queue.pop(&mut out);
         assert_eq!(out, [0; 960]);
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    fn loopback_and_listen_are_independent_and_default_app_capture_is_private() {
+        let mut doc = Studio::default();
+        assert_eq!(Routes::from_studio(&doc, 48).pid, 48);
+        assert_eq!(Routes::from_studio(&doc, 0).pid, 0);
+        doc.desktop_output = "wave-stream".into();
+        doc.microphone = "wave-mic".into();
+        doc.listen_output = Some("headphones".into());
+        let app = Routes::from_studio(&doc, 48);
+        assert_eq!(app.pid, 48);
+        doc.desktop_for_window = true;
+        let desktop = Routes::from_studio(&doc, 48);
+        assert_eq!(desktop.pid, 0);
+        assert_eq!(desktop.desktop, "wave-stream");
+        assert_eq!(desktop.microphone, "wave-mic");
+        assert!(!desktop.monitor_safe(Some("headphones"), "headphones"));
+        assert!(desktop.monitor_safe(Some("wave-stream"), "headphones"));
+        let saved = Studio::read(&serde_json::to_string(&doc).unwrap(), || 0);
+        assert_eq!(Routes::from_studio(&saved, 48), desktop);
+    }
+    #[test]
+    fn monitor_is_post_gain_mic_only_and_meters_hold_then_reset() {
+        let mut m = Mixer::default();
+        let mut s = Settings {
+            device: true,
+            mic: true,
+            gains: [100, 50],
+            ..Default::default()
+        };
+        let levels = Peaks::default();
+        let output = m.mix_with_monitor([3000; SAMPLES], [-2000; SAMPLES], s, |v| {
+            assert_eq!(v, &[-1000; SAMPLES])
+        });
+        assert_eq!(output, [2000; SAMPLES]);
+        levels.add(m.peaks);
+        s.mic = false;
+        m.mix_with_monitor([i16::MIN; SAMPLES], [500; SAMPLES], s, |_| {
+            panic!("muted microphone played")
+        });
+        levels.add(m.peaks);
+        assert_eq!(levels.read(), [32768, 1000]);
+        assert_eq!(levels.read(), [0, 0]);
+        assert_eq!(m.peaks[1], 0);
     }
 }

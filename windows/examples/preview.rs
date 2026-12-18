@@ -19,6 +19,9 @@ fn main() {
             Page::Profile(capture_studio::outputs::RECORDING),
         ),
         ("audio", 980, 600, Page::Audio),
+        ("mic", 980, 600, Page::Audio),
+        ("devices", 980, 600, Page::Audio),
+        ("menu", 1024, 640, Page::Menu(4)),
         ("settings", 1130, 715, Page::Output),
         ("multi", 1150, 720, Page::Output),
         ("profile", 1150, 720, Page::Profile(2)),
@@ -113,6 +116,22 @@ fn main() {
             ui.action(Action::Layout(true), "");
         }
         ui.open(page);
+        if matches!(name, "mic" | "devices") {
+            ui.audio_tab = 1;
+            ui.microphones = vec![
+                (
+                    "a".into(),
+                    "Wave Link MicrophoneFX (Elgato Wave Link)".into(),
+                ),
+                ("b".into(), "USB Headset".into()),
+            ];
+            if name == "devices" {
+                ui.action(
+                    Action::AudioList(capture_studio::editor::AudioEndpoint::Microphone),
+                    "",
+                );
+            }
+        }
         ui.audience.advanced = name == "media";
         ui.audience.kind = if name == "media" { 1 } else { 0 };
         if name == "multi" {

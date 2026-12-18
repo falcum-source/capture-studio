@@ -5,6 +5,7 @@ use tiny_skia::Pixmap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Studio,
+    Menu(usize),
     Targets,
     Obs(crate::obs::Tab),
     LiveAudio,
@@ -66,6 +67,12 @@ pub enum Toggle {
     Strong,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioEndpoint {
+    Desktop,
+    Microphone,
+    Listen,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StyleSlider {
     Glass,
     Darkness,
@@ -100,7 +107,15 @@ pub enum Action {
     TogglePreview,
     PreviewRate(u32),
     PreviewSize(u32),
-    Microphone(i32),
+    Mixer(usize),
+    AudioTab(usize),
+    AudioList(AudioEndpoint),
+    AudioPick(usize),
+    AudioMore(bool),
+    AudioBack,
+    DesktopForWindow(bool),
+    Suppression(usize),
+    TestLevels,
     Events,
     HideOnPrimary,
     RetryPreview,
@@ -151,6 +166,7 @@ pub enum Effect {
     Recordings,
     Repair,
     ApplySettings,
+    TestLevels,
     Events,
     CheckPc,
 }
@@ -235,6 +251,12 @@ pub struct Editor {
     pub updates: crate::updates::State,
     pub auto_updates: bool,
     pub microphones: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
+    pub audio_tab: usize,
+    pub audio_list: Option<AudioEndpoint>,
+    pub audio_offset: usize,
+    pub peaks: [u16; 2],
+    pub testing_audio: bool,
     pub performance: crate::performance::Performance,
     pub live: Option<crate::live::Live>,
     pub pressed: Option<Action>,
@@ -301,6 +323,12 @@ impl Editor {
             updates: Default::default(),
             auto_updates: true,
             microphones: Vec::new(),
+            outputs: Vec::new(),
+            audio_tab: 0,
+            audio_list: None,
+            audio_offset: 0,
+            peaks: [0, 0],
+            testing_audio: false,
             audience: Default::default(),
             pressed: None,
             marker_started: None,
@@ -336,14 +364,34 @@ impl Editor {
         ui.load_images();
         ui
     }
-    pub fn microphone_label(&self, doc: &Studio) -> &str {
-        if doc.microphone.is_empty() {
+    pub fn endpoints(&self, kind: AudioEndpoint) -> &[(String, String)] {
+        if kind == AudioEndpoint::Microphone {
+            &self.microphones
+        } else {
+            &self.outputs
+        }
+    }
+    pub fn endpoint_id(doc: &Studio, kind: AudioEndpoint) -> Option<&str> {
+        match kind {
+            AudioEndpoint::Desktop => Some(&doc.desktop_output),
+            AudioEndpoint::Microphone => Some(&doc.microphone),
+            AudioEndpoint::Listen => doc.listen_output.as_deref(),
+        }
+    }
+    pub fn endpoint_label(&self, doc: &Studio, kind: AudioEndpoint) -> &str {
+        let Some(id) = Self::endpoint_id(doc, kind) else {
+            return "Off";
+        };
+        if id.is_empty() {
             return "Windows default";
         }
-        self.microphones
+        self.endpoints(kind)
             .iter()
-            .find(|(id, _)| id == &doc.microphone)
-            .map_or("Device unavailable", |(_, name)| name.as_str())
+            .find(|(key, _)| key == id)
+            .map_or("Device unavailable", |(_, label)| label)
+    }
+    pub fn microphone_label(&self, doc: &Studio) -> &str {
+        self.endpoint_label(doc, AudioEndpoint::Microphone)
     }
     pub fn load_images(&mut self) {
         self.images.clear();
@@ -412,6 +460,7 @@ impl Editor {
             self.target_offset = 0;
             self.current_target = None;
         }
+        self.audio_list = None;
         self.page = page;
         if let Page::Audience(tab) = page {
             self.audience.offset = 0;
@@ -538,6 +587,9 @@ impl Editor {
                 action,
                 Stop | SaveReplay
                     | Events
+                    | Mixer(_)
+                    | AudioTab(_)
+                    | Suppression(_)
                     | SelectScene(_)
                     | Open(
                         Page::LiveAudio
@@ -598,18 +650,87 @@ impl Editor {
             Accent(_) | Typeface(_) | Rounded | ResetAppearance | Style(_) => return Effect::None,
             PreviewRate(v) => doc.preview_fps = v,
             PreviewSize(v) => doc.preview_lines = v,
-            Microphone(delta) => {
-                let index = self
-                    .microphones
-                    .iter()
-                    .position(|(id, _)| id == &doc.microphone)
-                    .map_or(0, |i| i + 1);
-                let next =
-                    (index as i32 + delta).rem_euclid(self.microphones.len() as i32 + 1) as usize;
-                doc.microphone = next
-                    .checked_sub(1)
-                    .map(|i| self.microphones[i].0.clone())
-                    .unwrap_or_default();
+            Mixer(i) => {
+                self.audio_tab = i.min(1);
+                self.open(if self.live.is_some() {
+                    Page::LiveAudio
+                } else {
+                    Page::Audio
+                });
+                return Effect::Redraw;
+            }
+            AudioTab(i) => {
+                self.audio_tab = i.min(1);
+                return Effect::Redraw;
+            }
+            AudioList(kind) if self.page == Page::Audio => {
+                self.audio_list = Some(kind);
+                self.audio_offset = 0;
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioBack => {
+                self.audio_list = None;
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioMore(forward) => {
+                let Some(kind) = self.audio_list else {
+                    return Effect::None;
+                };
+                if forward && self.audio_offset + 6 < self.endpoints(kind).len() {
+                    self.audio_offset += 6;
+                } else if !forward {
+                    self.audio_offset = self.audio_offset.saturating_sub(6);
+                }
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioPick(i) if draft => {
+                let Some(kind) = self.audio_list else {
+                    return Effect::None;
+                };
+                let id = match i {
+                    0 => String::new(),
+                    1 if kind == AudioEndpoint::Listen => {
+                        doc.listen_output = None;
+                        self.audio_list = None;
+                        return Effect::Redraw;
+                    }
+                    _ => {
+                        let Some(index) = i.checked_sub(2) else {
+                            return Effect::None;
+                        };
+                        if !(self.audio_offset..self.audio_offset + 6).contains(&index) {
+                            return Effect::None;
+                        }
+                        let list = if kind == AudioEndpoint::Microphone {
+                            &self.microphones
+                        } else {
+                            &self.outputs
+                        };
+                        let Some((id, _)) = list.get(index) else {
+                            return Effect::None;
+                        };
+                        id.clone()
+                    }
+                };
+                match kind {
+                    AudioEndpoint::Desktop => doc.desktop_output = id,
+                    AudioEndpoint::Microphone => doc.microphone = id,
+                    AudioEndpoint::Listen => doc.listen_output = Some(id),
+                }
+                self.audio_list = None;
+                self.focus = None;
+            }
+            DesktopForWindow(on) if draft => doc.desktop_for_window = on,
+            Suppression(mode) if mode < 2 || (mode == 2 && doc.tier > 0) => {
+                doc.clean = mode != 0;
+                doc.strong = mode == 2;
+            }
+            TestLevels if self.page == Page::Audio => return Effect::TestLevels,
+            TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
+                return Effect::None
             }
             Targets => return Effect::Targets(self.target_kind),
             Browse(list) => return Effect::Targets(list),
@@ -916,7 +1037,7 @@ impl Editor {
                 }
             }
             Action::Gain(i) => {
-                self.doc.gains[i] =
+                self.draft.as_mut().unwrap_or(&mut self.doc).gains[i] =
                     (((x - d.from.x) / d.from.w).clamp(0., 1.) * 100.).round() as u8;
             }
             Action::SelectLayer(Some(i)) => {

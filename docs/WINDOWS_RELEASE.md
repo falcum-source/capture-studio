@@ -1,7 +1,8 @@
-Open **Controls → Settings → Updates → Get latest update**. On older versions select **Check for updates**. Install and restart while idle.
+Open **Controls → Settings → Updates → Get latest update**. On 0.1.0, use **Updates → Check for updates** on the top bar. When the update is ready, choose **Install and restart** while idle.
 
-- Preview now uses a high-resolution clock for both displays and windows, even when another app has focus.
-- The window preview releases its frame after the GPU copy so Windows can refill the capture buffers.
-- Performance shows the last preview’s focused and background polling rates, changed frames, missed deadlines, longest gap and cursor processing time.
+- Use the **File**, **Edit**, **View**, **Tools** and **Settings** menus for quick access to studio controls.
+- Click the gear beside either mixer input to choose a device, adjust gain and filters or run a ten-second level test. Active Windows endpoints include virtual devices such as Wave Link when installed.
+- Window capture defaults to the selected app. Choosing **Desktop** includes other apps on that playback device. Mic monitoring starts off. Use separate headphones to avoid feedback.
+- Includes the 0.1.4 preview timing changes. Use **Performance** to compare focused and background preview rates during motion.
 
-Play a moving video for ten seconds in each focus state before opening Performance. Still pictures naturally produce fewer new frames. Recording and streaming retain their own timing. The Windows x64 build is unsigned.
+Stop recording before changing devices. The Windows x64 build is unsigned.

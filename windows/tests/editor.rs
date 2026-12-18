@@ -261,8 +261,10 @@ fn capture_hides_preview_and_keeps_mute_and_replay_available() {
     ui.action(Action::Open(Page::LiveAudio), "");
     assert!(ui.draft.is_none());
     ui.render(&mut c);
-    assert!(ui.area(Action::Toggle(Toggle::Clean)).is_some());
-    assert!(ui.area(Action::Toggle(Toggle::Strong)).is_none());
+    ui.action(Action::AudioTab(1), "");
+    ui.render(&mut c);
+    assert!(ui.area(Action::Suppression(1)).is_some());
+    assert!(ui.area(Action::Suppression(2)).is_none());
 }
 
 #[test]
@@ -507,7 +509,11 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
         assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
         ui.action(a, "");
     }
-    ui.action(Action::Microphone(1), "");
+    ui.action(
+        Action::AudioList(capture_studio::editor::AudioEndpoint::Microphone),
+        "",
+    );
+    ui.action(Action::AudioPick(2), "");
     let draft = ui.draft.as_ref().unwrap();
     assert_eq!(draft.editor_fps(), 60);
     assert_eq!(ui.microphone_label(draft), "Studio USB");
@@ -665,4 +671,113 @@ fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
         (s.accent, s.scale, s.glass, s.font, s.darkness),
         (5, 140, 100, 2, 100)
     );
+}
+
+#[test]
+fn mixer_routes_page_by_flow_and_survive_restart() {
+    use capture_studio::editor::{AudioEndpoint::*, SourceList};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.tier = 1;
+    ui.target_kind = SourceList::Windows;
+    ui.microphones = (0..8)
+        .map(|i| (format!("in{i}"), format!("Wave Link input {i}")))
+        .collect();
+    ui.outputs = (0..8)
+        .map(|i| (format!("out{i}"), format!("Wave Link playback {i}")))
+        .collect();
+    let mut c = Canvas::new(850, 520, 1.);
+    for a in [
+        Action::Open(Page::Menu(4)),
+        Action::Open(Page::Audio),
+        Action::DesktopForWindow(true),
+        Action::AudioList(Desktop),
+        Action::AudioMore(true),
+        Action::AudioPick(8),
+        Action::AudioTab(1),
+        Action::Toggle(Toggle::Mic),
+        Action::AudioList(Microphone),
+        Action::AudioMore(true),
+        Action::AudioPick(9),
+        Action::AudioList(Listen),
+        Action::AudioPick(2),
+        Action::Suppression(0),
+        Action::Suppression(1),
+        Action::Suppression(2),
+        Action::TestLevels,
+    ] {
+        ui.render(&mut c);
+        let r = ui.area(a).unwrap_or_else(|| panic!("missing {a:?}"));
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        assert!(r.y >= 0. && r.b() <= 520.);
+        if a == Action::AudioMore(true) {
+            assert_eq!(ui.action(Action::AudioPick(8), ""), Effect::None);
+        }
+        let result = ui.action(a, "");
+        if a == Action::TestLevels {
+            assert_eq!(result, Effect::TestLevels);
+        }
+    }
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(ui.endpoint_label(draft, Desktop), "Wave Link playback 6");
+    assert_eq!(ui.endpoint_label(draft, Microphone), "Wave Link input 7");
+    assert!(draft.clean && draft.strong && draft.mic && draft.desktop_for_window);
+    let saved = Studio::read(&serde_json::to_string(draft).unwrap(), || panic!());
+    assert_eq!(saved.desktop_output, "out6");
+    assert_eq!(saved.microphone, "in7");
+    assert_eq!(saved.listen_output.as_deref(), Some("out0"));
+    assert!(saved.desktop_for_window);
+    ui.outputs.clear();
+    assert_eq!(ui.endpoint_label(&saved, Desktop), "Device unavailable");
+    ui.action(Action::AudioList(Listen), "");
+    ui.action(Action::AudioPick(0), "");
+    assert_eq!(
+        ui.draft.as_ref().unwrap().listen_output.as_deref(),
+        Some("")
+    );
+    ui.action(Action::AudioList(Listen), "");
+    ui.action(Action::AudioPick(1), "");
+    assert_eq!(ui.draft.as_ref().unwrap().listen_output, None);
+    ui.action(Action::Close, "");
+    assert!(!ui.doc.desktop_for_window && ui.doc.microphone.is_empty());
+}
+
+#[test]
+fn mixer_gears_open_correct_track_cancel_gain_and_lock_live_devices() {
+    use capture_studio::{
+        editor::AudioEndpoint,
+        live::{Live, Mode},
+    };
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(850, 520, 1.);
+    for i in [0, 1] {
+        ui.render(&mut c);
+        let gear = ui.area(Action::Mixer(i)).unwrap();
+        assert_eq!(ui.hit(gear.cx(), gear.cy()), Some(Action::Mixer(i)));
+        ui.action(Action::Mixer(i), "");
+        assert_eq!(ui.audio_tab, i);
+        if i == 1 {
+            ui.action(Action::Toggle(Toggle::Mic), "");
+        }
+        ui.render(&mut c);
+        let r = ui.area(Action::Gain(i)).unwrap();
+        assert!(ui.press(Action::Gain(i), r.cx(), r.cy()));
+        ui.motion(r.cx(), r.cy());
+        ui.drag = None;
+        assert_eq!(ui.draft.as_ref().unwrap().gains[i], 50);
+        ui.action(Action::Close, "");
+        assert_eq!(ui.doc.gains[i], 100);
+    }
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    ui.action(Action::Mixer(1), "");
+    ui.render(&mut c);
+    assert_eq!(ui.page, Page::LiveAudio);
+    for a in [
+        Action::AudioList(AudioEndpoint::Microphone),
+        Action::AudioList(AudioEndpoint::Listen),
+        Action::DesktopForWindow(true),
+        Action::TestLevels,
+    ] {
+        assert!(ui.area(a).is_none());
+        assert_eq!(ui.action(a, ""), Effect::None);
+    }
 }

@@ -397,7 +397,7 @@ fn run(
     let ctrl = state.control.clone();
     let notes = state.notes.clone();
     let audio_rate = groups[0].quality.audio;
-    let source = (target.pid, doc.microphone.clone());
+    let source = capture_studio::sound::Routes::from_studio(doc, target.pid);
     let sound = state.clone();
     workers.start("sound", move || {
         if audio::run(

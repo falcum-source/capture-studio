@@ -21,7 +21,7 @@ jobs:
         working-directory: windows
         shell: pwsh
         run: |
-          cargo test --locked
+          cargo test --locked -- --show-output
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (Test-Path "$env:SystemRoot\System32\mfmp4srcsnk.dll") {
             cargo test --locked --test player -- --ignored --nocapture

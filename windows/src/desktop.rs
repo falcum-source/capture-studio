@@ -171,6 +171,7 @@ const STATUS: usize = 22;
 const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
+const LEVEL_TIMER: usize = 27;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
 
@@ -189,6 +190,7 @@ struct Window {
     retries: usize,
     monitor: capture_studio::performance::Monitor,
     downloading: bool,
+    level_test: Option<crate::audio::MeterTest>,
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
@@ -245,6 +247,7 @@ impl Window {
             retries: 0,
             monitor: Default::default(),
             downloading: false,
+            level_test: None,
             pending: Default::default(),
             hotkeys: Default::default(),
             probe: None,
@@ -263,9 +266,7 @@ impl Window {
             field_bounds: [None; 3],
         };
         window.ui.auto_updates = crate::upgrade::automatic();
-        if !window.ui.doc.microphone.is_empty() {
-            window.ui.microphones = crate::audio::microphones();
-        }
+        window.devices();
         if let Err(e) = window.hotkeys.sync(h, &window.ui.doc) {
             window.ui.notice(&e, true);
         }
@@ -538,7 +539,85 @@ impl Window {
             }
         }
     }
-    unsafe fn timer(&self, on: bool) {
+    fn devices(&mut self) {
+        self.ui.microphones = crate::audio::endpoints(true);
+        self.ui.outputs = crate::audio::endpoints(false);
+    }
+    unsafe fn stop_test(&mut self) {
+        self.level_test = None;
+        self.ui.testing_audio = false;
+        self.ui.peaks = [0, 0];
+        let _ = KillTimer(self.h, LEVEL_TIMER);
+    }
+    unsafe fn test_levels(&mut self) {
+        if self.level_test.is_some() {
+            self.stop_test();
+            return;
+        }
+        let Some(doc) = self.ui.draft.as_ref() else {
+            return;
+        };
+        let index = self.ui.audio_tab;
+        if ![doc.device, doc.mic][index] {
+            self.ui.notice("Enable this input before testing.", true);
+            return;
+        }
+        let Ok(dest) = path() else {
+            return;
+        };
+        self.level_test = crate::audio::MeterTest::start(
+            capture_studio::sound::Routes::from_studio(doc, self.target.pid),
+            capture_studio::sound::Settings::from_studio(doc),
+            index,
+            dest.with_file_name("noise.bin"),
+        )
+        .ok();
+        if self.level_test.is_some() && SetTimer(self.h, LEVEL_TIMER, 125, None) != 0 {
+            self.ui.testing_audio = true;
+        } else {
+            self.stop_test();
+            self.ui.notice("Could not start the level test.", true);
+        }
+    }
+    unsafe fn meters(&mut self) {
+        let peaks = if let Some(test) = &mut self.level_test {
+            if let Some(ok) = test.result() {
+                self.stop_test();
+                self.ui.notice(
+                    if ok {
+                        "Level test finished."
+                    } else {
+                        "Input unavailable. Check your device and permissions."
+                    },
+                    !ok,
+                );
+                self.redraw();
+                return;
+            }
+            test.control.peaks.read()
+        } else if let Some(c) = &self.capture {
+            c.state.control.peaks.read()
+        } else {
+            return;
+        };
+        if peaks != self.ui.peaks {
+            self.ui.peaks = peaks;
+            if matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
+                self.redraw();
+            }
+        }
+    }
+    unsafe fn timer(&mut self, on: bool) {
+        if self.capture.is_some() && on && !IsIconic(self.h).as_bool() {
+            SetTimer(
+                self.h,
+                LEVEL_TIMER,
+                if self.ui.doc.tier == 0 { 500 } else { 200 },
+                None,
+            );
+        } else if !on || self.level_test.is_none() {
+            self.stop_test();
+        }
         if (self.capture.is_some()
             || self.ui.audience.testing
             || (self.repair_worker.is_some() && self.ui.page == Page::Replay)
@@ -1108,6 +1187,15 @@ impl Window {
         if a == Action::RetryPreview {
             self.close_preview();
         }
+        if self.level_test.is_some() && a != Action::TestLevels {
+            self.stop_test();
+        }
+        if matches!(a, Action::AudioList(_)) {
+            self.devices();
+        }
+        if matches!(self.ui.page, Page::Menu(_)) && !matches!(a, Action::Open(Page::Menu(_))) {
+            self.ui.open(Page::Studio);
+        }
         let old_page = self.ui.page;
         let old_scene = self.ui.doc.active;
         let strong = self.ui.doc.strong;
@@ -1143,6 +1231,7 @@ impl Window {
             String::new()
         };
         match self.ui.action(a, &input) {
+            Effect::TestLevels => self.test_levels(),
             Effect::Start(mode) => self.start(mode),
             Effect::Stop => self.stop(),
             Effect::SaveReplay => self.replay(),
@@ -1293,7 +1382,7 @@ impl Window {
             }
             self.audience_page(old_page);
             if self.ui.page == Page::Audio {
-                self.ui.microphones = crate::audio::microphones();
+                self.devices();
             }
             if self.repair_worker.is_some()
                 || old_page == Page::Performance
@@ -1369,6 +1458,7 @@ impl Window {
         let focused = GetFocus();
         let in_edit = self.fields.contains(&focused);
         match key {
+            VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),
             VK_TAB => {
                 if in_edit {
@@ -1412,10 +1502,17 @@ impl Window {
                     };
                     *value = value.saturating_add_signed(delta).clamp(min, max);
                     self.redraw();
-                } else if let Some(Action::Gain(i)) = self.ui.focus {
-                    self.ui.doc.gains[i] =
-                        self.ui.doc.gains[i].saturating_add_signed(delta).min(100);
-                    self.persist();
+                } else if let Some(Action::Gain(i)) =
+                    self.ui.focus.filter(|a| self.ui.area(*a).is_some())
+                {
+                    if self.level_test.is_some() {
+                        self.stop_test();
+                    }
+                    let doc = self.ui.draft.as_mut().unwrap_or(&mut self.ui.doc);
+                    doc.gains[i] = doc.gains[i].saturating_add_signed(delta).min(100);
+                    if self.ui.draft.is_none() {
+                        self.persist();
+                    }
                     self.redraw();
                 }
             }
@@ -1440,6 +1537,9 @@ impl Window {
                 }
                 let _ = SetFocus(self.h);
                 if let Some(a) = hit {
+                    if self.level_test.is_some() && matches!(a, Action::Gain(_)) {
+                        self.stop_test();
+                    }
                     self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
                         SetCapture(self.h);
@@ -1550,6 +1650,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             window.timer(active);
             if active{window.tick();window.redraw();}
         }),
+        WM_TIMER if w.0==LEVEL_TIMER=>with_window(|window|window.meters()),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
             if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
                 let _=KillTimer(h,NAV_TIMER);
@@ -1802,9 +1903,17 @@ fn preview_waits_with_a_moving_synthetic_pointer() {
         let mut max = Duration::ZERO;
         let mut skipped = 0;
         let mut polls = 0;
+        // Model independent 1 kHz motion events. Measure time to the next
+        // poll only, excluding GPU copy, composition and display scanout.
+        let mut next_event = Duration::from_millis(1);
+        let mut waits = Vec::new();
         while start.elapsed() < Duration::from_secs(2) {
             let now = Instant::now();
             if let Some(missed) = clock.take(now) {
+                while next_event <= now - start {
+                    waits.push((now - start) - next_event);
+                    next_event += Duration::from_millis(1);
+                }
                 max = max.max(now - last);
                 last = now;
                 skipped += missed;
@@ -1822,7 +1931,9 @@ fn preview_waits_with_a_moving_synthetic_pointer() {
                 timer.wait(Some(clock.wait(Instant::now())));
             }
         }
-        println!("Preview timer {fps} fps, high resolution {}, {:.2} Hz, {skipped} skipped, max sample gap {max:?}",timer.0.is_some(), polls as f64/start.elapsed().as_secs_f64());
+        waits.sort_unstable();
+        let p95 = waits.get(waits.len() * 95 / 100);
+        println!("Preview timer {fps} fps, high resolution {}, {:.2} Hz, {skipped} skipped, max sample gap {max:?}, synthetic event-to-poll p95 {p95:?}",timer.0.is_some(), polls as f64/start.elapsed().as_secs_f64());
         assert!(polls > 0 && polls <= fps * 2 + 1);
     }
 }

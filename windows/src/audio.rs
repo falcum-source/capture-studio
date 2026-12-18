@@ -4,7 +4,7 @@ use crate::{
     hardware::Media,
     samples::{self, Inputs, Output},
 };
-use capture_studio::sound::{Mixer, Pcm, Settings, SAMPLES};
+use capture_studio::sound::{Mixer, Pcm, Peaks, Routes, Settings, SAMPLES};
 use crossbeam_channel::{bounded, Sender};
 use std::{
     mem::{size_of, ManuallyDrop},
@@ -32,6 +32,7 @@ pub struct Control {
     pub hot: AtomicBool,
     pub settings: AtomicU32,
     pub model_updated: AtomicBool,
+    pub peaks: Peaks,
 }
 pub struct AudioPacket {
     pub us: u64,
@@ -87,16 +88,16 @@ unsafe fn app_client(pid: u32) -> Result<IAudioClient> {
     interface.ok_or(E_NOINTERFACE)?.cast()
 }
 
-pub fn microphones() -> Vec<(String, String)> {
+pub fn endpoints(mic: bool) -> Vec<(String, String)> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     unsafe {
         let list = (|| -> Result<IMMDeviceCollection> {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
-            devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+            devices.EnumAudioEndpoints(if mic { eCapture } else { eRender }, DEVICE_STATE_ACTIVE)
         })();
         let Ok(list) = list else { return Vec::new() };
-        (0..list.GetCount().unwrap_or(0).min(128))
+        (0..list.GetCount().unwrap_or(0))
             .filter_map(|i| {
                 let device = list.Item(i).ok()?;
                 let ptr = device.GetId().ok()?;
@@ -118,37 +119,101 @@ struct Source {
     client: IAudioClient,
     reader: IAudioCaptureClient,
     queue: Pcm,
+    id: Option<String>,
 }
-impl Source {
-    fn open(mic: bool, pid: u32, microphone: &str) -> Result<Self> {
+unsafe fn endpoint(mic: bool, id: &str) -> Result<(IAudioClient, String)> {
+    let devices: IMMDeviceEnumerator =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+    let flow = if mic { eCapture } else { eRender };
+    let dev = if id.is_empty() {
+        devices.GetDefaultAudioEndpoint(flow, eConsole)?
+    } else {
+        devices.GetDevice(&windows::core::HSTRING::from(id))?
+    };
+    let e: IMMEndpoint = dev.cast()?;
+    if e.GetDataFlow()? != flow || dev.GetState()? != DEVICE_STATE_ACTIVE {
+        return Err(E_INVALIDARG.into());
+    }
+    let ptr = dev.GetId()?;
+    let actual = ptr.to_string();
+    CoTaskMemFree(Some(ptr.0.cast()));
+    Ok((dev.Activate(CLSCTX_ALL, None)?, actual?))
+}
+fn format_pcm() -> WAVEFORMATEX {
+    WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: 48000,
+        nAvgBytesPerSec: 192000,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    }
+}
+struct Listen {
+    client: IAudioClient,
+    writer: IAudioRenderClient,
+    capacity: u32,
+}
+impl Listen {
+    unsafe fn open(route: &Routes, loopback: Option<&str>) -> Result<Self> {
+        let (client, id) = endpoint(false, route.listen.as_deref().ok_or(E_INVALIDARG)?)?;
+        if !route.monitor_safe(loopback, &id) {
+            return Err(E_INVALIDARG.into());
+        }
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            600_000,
+            0,
+            &format_pcm(),
+            None,
+        )?;
+        let writer = client.GetService()?;
+        let capacity = client.GetBufferSize()?;
+        client.Start()?;
+        Ok(Self {
+            client,
+            writer,
+            capacity,
+        })
+    }
+    unsafe fn play(&self, block: &[i16; SAMPLES]) -> Result<()> {
+        let n = (SAMPLES / 2) as u32;
+        // Never block the AAC thread waiting for the listening device.
+        if self.client.GetCurrentPadding()? + n <= self.capacity {
+            let data = self.writer.GetBuffer(n)?;
+            std::ptr::copy_nonoverlapping(block.as_ptr().cast::<u8>(), data, SAMPLES * 2);
+            self.writer.ReleaseBuffer(n, 0)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Listen {
+    fn drop(&mut self) {
         unsafe {
-            let client: IAudioClient = if !mic && pid != 0 {
-                app_client(pid)?
+            let _ = self.client.Stop();
+        }
+    }
+}
+
+impl Source {
+    fn open(mic: bool, route: &Routes) -> Result<Self> {
+        unsafe {
+            let (client, id) = if !mic && route.pid != 0 {
+                (app_client(route.pid)?, None)
             } else {
-                let devices: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
-                let dev = if mic && !microphone.is_empty() {
-                    let dev = devices.GetDevice(&windows::core::HSTRING::from(microphone))?;
-                    let endpoint: IMMEndpoint = dev.cast()?;
-                    if endpoint.GetDataFlow()? != eCapture {
-                        return Err(E_INVALIDARG.into());
-                    }
-                    dev
-                } else {
-                    devices
-                        .GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole)?
-                };
-                dev.Activate(CLSCTX_ALL, None)?
+                let (c, id) = endpoint(
+                    mic,
+                    if mic {
+                        &route.microphone
+                    } else {
+                        &route.desktop
+                    },
+                )?;
+                (c, Some(id))
             };
-            let format = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 2,
-                nSamplesPerSec: 48000,
-                nAvgBytesPerSec: 192000,
-                nBlockAlign: 4,
-                wBitsPerSample: 16,
-                cbSize: 0,
-            };
+            let format = format_pcm();
             let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                 | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
                 | if mic { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK };
@@ -159,6 +224,7 @@ impl Source {
                 client,
                 reader,
                 queue: Pcm::default(),
+                id,
             })
         }
     }
@@ -326,7 +392,7 @@ impl Aac {
 }
 
 pub fn run(
-    source: (u32, String),
+    route: Routes,
     clock: Instant,
     rate: u32,
     path: &Path,
@@ -334,7 +400,7 @@ pub fn run(
     notes: Sender<String>,
     tx: Sender<AudioPacket>,
 ) -> Result<()> {
-    let (pid, microphone) = source;
+    let mut listen: Option<Listen> = None;
     let _mf = Media::start()?;
     let mut aac = Aac::new(rate, tx)?;
     let mut mixer = Mixer::default();
@@ -350,18 +416,28 @@ pub fn run(
                 if !on {
                     inputs[i] = None;
                 } else if ![previous.device, previous.mic][i] {
-                    inputs[i] = Source::open(i == 1, pid, &microphone).ok();
+                    inputs[i] = Source::open(i == 1, &route).ok();
                     if inputs[i].is_none() {
                         let _ = notes.try_send(
                             if i == 1 {
                                 "Microphone unavailable. Check Audio settings and Windows permissions."
-                            } else if pid != 0 {
+                            } else if route.pid != 0 {
                                 "App sound unavailable. No other apps are being recorded."
                             } else {
                                 "Device sound unavailable. Check your audio output."
                             }
                             .into(),
                         );
+                    }
+                }
+            }
+            if last.is_none() || previous.mic != s.mic || previous.device != s.device {
+                listen = None;
+                if route.listen.is_some() && inputs[1].is_some() {
+                    let loopback = inputs[0].as_ref().and_then(|d| d.id.as_deref());
+                    listen = unsafe { Listen::open(&route, loopback) }.ok();
+                    if listen.is_none() {
+                        let _=notes.try_send("Mic monitoring off. Choose an available output separate from desktop capture.".into());
                     }
                 }
             }
@@ -392,7 +468,16 @@ pub fn run(
             }
         }
         let [device, mic] = blocks;
-        let mut block = mixer.mix(device, mic, s);
+        let mut block = mixer.mix_with_monitor(device, mic, s, |voice| {
+            if listen
+                .as_ref()
+                .is_some_and(|l| unsafe { l.play(voice).is_err() })
+            {
+                listen = None;
+                let _ = notes.try_send("Listening device disconnected. Capture continues.".into());
+            }
+        });
+        control.peaks.add(mixer.peaks);
         if let Some(next) = control.cue.try_lock().ok().and_then(|mut slot| slot.take()) {
             cue.start(next);
         }
@@ -401,4 +486,65 @@ pub fn run(
         us += 10_000;
     }
     aac.finish()
+}
+
+/// Explicit ten-second level test. No encoder, destination, disk or network.
+pub struct MeterTest {
+    pub control: Arc<Control>,
+    worker: Option<thread::JoinHandle<bool>>,
+}
+impl MeterTest {
+    pub fn start(
+        route: Routes,
+        mut settings: Settings,
+        input: usize,
+        model: std::path::PathBuf,
+    ) -> std::io::Result<Self> {
+        let control = Arc::<Control>::default();
+        let state = control.clone();
+        let worker = thread::Builder::new()
+            .name("test-levels".into())
+            .spawn(move || {
+                let Ok(_media) = Media::start() else {
+                    return false;
+                };
+                if state.stop.load(Relaxed) {
+                    return true;
+                }
+                let Ok(mut source) = Source::open(input == 1, &route) else {
+                    return false;
+                };
+                settings.mic = input == 1;
+                settings.device = input == 0;
+                let mut mixer = Mixer::default();
+                mixer.configure(settings, &model);
+                let start = Instant::now();
+                while !state.stop.load(Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                    let mut blocks = [[0; SAMPLES]; 2];
+                    if source.next(&mut blocks[input]).is_err() {
+                        return false;
+                    }
+                    let [desktop, mic] = blocks;
+                    mixer.mix(desktop, mic, settings);
+                    state.peaks.add(mixer.peaks);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                true
+            })?;
+        Ok(Self {
+            control,
+            worker: Some(worker),
+        })
+    }
+    pub fn result(&mut self) -> Option<bool> {
+        if self.worker.as_ref()?.is_finished() {
+            return Some(self.worker.take()?.join().unwrap_or(false));
+        }
+        None
+    }
+}
+impl Drop for MeterTest {
+    fn drop(&mut self) {
+        self.control.stop.store(true, Relaxed);
+    }
 }

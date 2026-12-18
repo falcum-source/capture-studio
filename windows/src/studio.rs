@@ -140,6 +140,9 @@ pub struct Studio {
     pub preview_fps: u32,
     pub preview_lines: u32,
     pub microphone: String,
+    pub desktop_output: String,
+    pub desktop_for_window: bool,
+    pub listen_output: Option<String>,
     pub hide_on_primary: bool,
     pub cursor: bool,
     #[serde(skip_serializing)]
@@ -170,6 +173,9 @@ impl Default for Studio {
             preview_fps: 0,
             preview_lines: 0,
             microphone: String::new(),
+            desktop_output: String::new(),
+            desktop_for_window: false,
+            listen_output: None,
             hide_on_primary: false,
             cursor: true,
             server: String::new(),
@@ -236,6 +242,17 @@ impl Studio {
         }
         if self.microphone.len() > 2048 || self.microphone.contains('\0') {
             self.microphone.clear();
+        }
+        if self.desktop_output.len() > 2048 || self.desktop_output.contains('\0') {
+            self.desktop_output.clear();
+            self.device = false;
+        }
+        if self
+            .listen_output
+            .as_ref()
+            .is_some_and(|id| id.len() > 2048 || id.contains('\0'))
+        {
+            self.listen_output = None;
         }
         self.audience.clean();
         self.tier = self.tier.min(TIERS.len() - 1);

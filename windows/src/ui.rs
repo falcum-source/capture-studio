@@ -8,6 +8,8 @@ use crate::{draw::*, editor::*, live::Mode, studio::*};
 const GUTTER: f32 = 12.;
 const PAD: f32 = 14.;
 mod appearance;
+mod audio;
+mod menu;
 
 struct View<'a> {
     c: &'a mut Canvas,
@@ -531,7 +533,7 @@ impl View<'_> {
         );
         let h = (r.h - 52.) / 2.;
         for (i, on) in [doc.device, doc.mic].into_iter().enumerate() {
-            let y = r.y + 48. + i as f32 * h + h * 0.32;
+            let y = r.y + 48. + i as f32 * h + h * 0.25;
             let a = Action::Toggle(if i == 0 { Toggle::Device } else { Toggle::Mic });
             let icon = match (i, on) {
                 (0, true) => Icon::Speaker,
@@ -541,9 +543,15 @@ impl View<'_> {
             };
             self.small(r.x + 25., y, icon, a, if on { ACCENT } else { RED });
             self.c.fit_text(
-                rect(r.x + 46., y - 12., r.w - 112., 24.),
+                rect(r.x + 44., y - 12., r.w - 130., 24.),
                 if i == 0 {
-                    "Device sound"
+                    if ui.target_kind == SourceList::Windows && !doc.desktop_for_window {
+                        "App audio"
+                    } else if doc.desktop_output.is_empty() {
+                        "Desktop audio"
+                    } else {
+                        ui.endpoint_label(doc, AudioEndpoint::Desktop)
+                    }
                 } else if doc.microphone.is_empty() {
                     "Microphone"
                 } else {
@@ -553,15 +561,28 @@ impl View<'_> {
                 true,
                 WHITE,
             );
+            let properties = Action::Mixer(i);
+            self.hit(rect(r.x + 42., y - 13., r.w - 129., 26.), properties);
+            self.small(
+                r.r() - 24.,
+                y,
+                Icon::Settings,
+                properties,
+                if self.over(properties) { ACCENT } else { MUTED },
+            );
             self.c.right(
-                r.r() - 17.,
+                r.r() - 44.,
                 y,
                 &format!("{}%", doc.gains[i]),
                 13.,
                 false,
                 MUTED,
             );
-            let track = rect(r.x + 20., y + h * 0.35, r.w - 40., 4.);
+            self.level(
+                rect(r.x + 20., y + h * 0.23, r.w - 40., 5.),
+                if on { ui.peaks[i] } else { 0 },
+            );
+            let track = rect(r.x + 20., y + h * 0.48, r.w - 40., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
             if i == 0 {
                 self.c
@@ -769,11 +790,12 @@ impl Editor {
             pressed: self.pressed,
         };
 
+        let bar = if self.live.is_none() { 34. } else { 0. };
         if self.doc.preview || self.live.is_some() {
             let h = (b.h * 0.26).clamp(205., 226.);
             let dock_y = b.b() - h - 36.;
             self.rows = ((h - 60.) / 39.).floor() as usize;
-            v.stage(self, rect(GUTTER, 0., b.w - 2. * GUTTER, dock_y));
+            v.stage(self, rect(GUTTER, bar, b.w - 2. * GUTTER, dock_y - bar));
             let width = b.w - GUTTER * 5.;
             let w1 = (width * 0.19).max(168.);
             let w2 = width * 0.28;
@@ -786,7 +808,7 @@ impl Editor {
         } else {
             self.stages = [Rect::default(); 2];
             self.layer_rects.iter_mut().for_each(Vec::clear);
-            let top = GUTTER;
+            let top = GUTTER + bar;
             let h = b.h - top - 36.;
             self.rows = ((h - 60.) / 39.).floor() as usize;
             let width = b.w - 4. * GUTTER;
@@ -803,7 +825,9 @@ impl Editor {
         v.status(b, self);
         if self.page != Page::Studio {
             v.hits.clear();
-            if let Page::Audience(t) = self.page {
+            if let Page::Menu(i) = self.page {
+                v.menu(self, b, Some(i));
+            } else if let Page::Audience(t) = self.page {
                 v.audience_dialog(self, b, t);
             } else if let Page::Obs(t) = self.page {
                 v.obs_dialog(self, b, t);
@@ -814,6 +838,9 @@ impl Editor {
             } else {
                 v.dialog(self, b);
             }
+        }
+        if self.page == Page::Studio && self.live.is_none() {
+            v.menu(self, b, None);
         }
         self.hits = v.hits;
     }
@@ -858,7 +885,7 @@ impl View<'_> {
                 },
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
-            LiveAudio => ("Live audio", 369.),
+            LiveAudio => ("Live audio", 498.),
             AddSource => ("Add source", 377.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),
@@ -868,10 +895,10 @@ impl View<'_> {
             LayerOptions(_) => ("Source options", 362.),
             EditText(_) => ("Edit text", 220.),
             AddText => ("Add text", 220.),
-            Studio | Obs(_) | Performance | Updates | Audience(_) => return,
+            Studio | Menu(_) | Obs(_) | Performance | Updates | Audience(_) => return,
         };
         let rail = if ui.draft.is_some() { 190. } else { 0. };
-        let w = if ui.draft.is_some() {
+        let w = if ui.draft.is_some() || ui.page == LiveAudio {
             566. + rail
         } else {
             454.
@@ -1585,87 +1612,7 @@ impl View<'_> {
                             );
                         }
                     }
-                    Audio => {
-                        self.switch(
-                            small(0.),
-                            "Device sound",
-                            doc.device,
-                            Action::Toggle(Toggle::Device),
-                            true,
-                        );
-                        self.switch(
-                            small(45.),
-                            "Clean game sound",
-                            doc.game,
-                            Action::Toggle(Toggle::Game),
-                            doc.device,
-                        );
-                        self.c.text(
-                            x + 8.,
-                            y + 106.,
-                            "Leave this off to preserve music and game effects.",
-                            13.,
-                            false,
-                            MUTED,
-                        );
-                        self.c.fill(mid(132., 1.), BORDER);
-                        self.switch(
-                            small(145.),
-                            "Microphone",
-                            doc.mic,
-                            Action::Toggle(Toggle::Mic),
-                            true,
-                        );
-                        self.button(
-                            rect(x, y + 196., 45., 38.),
-                            None,
-                            "‹",
-                            Action::Microphone(-1),
-                            false,
-                        );
-                        self.button(
-                            rect(right - 45., y + 196., 45., 38.),
-                            None,
-                            "›",
-                            Action::Microphone(1),
-                            false,
-                        );
-                        self.c.fit_text(
-                            rect(x + 60., y + 196., width - 120., 38.),
-                            ui.microphone_label(doc),
-                            14.,
-                            true,
-                            ACCENT,
-                        );
-                        self.switch(
-                            small(246.),
-                            "Noise cancelling",
-                            doc.clean,
-                            Action::Toggle(Toggle::Clean),
-                            doc.mic,
-                        );
-                        if doc.tier != 0 {
-                            self.switch(
-                                small(295.),
-                                "Strong noise cancelling",
-                                doc.strong,
-                                Action::Toggle(Toggle::Strong),
-                                doc.mic && doc.clean,
-                            );
-                        }
-                        self.c.text(
-                            x + 8.,
-                            y + 360.,
-                            if doc.strong {
-                                "Strong noise cancelling downloads a model on first use."
-                            } else {
-                                "Reopen Audio to refresh connected microphones."
-                            },
-                            13.,
-                            false,
-                            MUTED,
-                        );
-                    }
+                    Audio => self.audio_properties(ui, doc, x, y, width),
                     Replay => {
                         let fix = rect(x, bottom, 213., 42.);
                         if let Some(percent) = ui.repairing {
@@ -1739,6 +1686,9 @@ impl View<'_> {
                     }
                     _ => {}
                 }
+            }
+            if ui.audio_list.is_some() {
+                return;
             }
             self.button(
                 rect(right - 146., bottom, 146., 42.),
@@ -1889,35 +1839,7 @@ impl View<'_> {
                         );
                     }
                 }
-                LiveAudio => {
-                    let s = &ui.doc;
-                    for (i, (label, toggle, value, on)) in [
-                        ("Device sound", Toggle::Device, s.device, true),
-                        ("Clean game sound", Toggle::Game, s.game, s.device),
-                        ("Microphone", Toggle::Mic, s.mic, true),
-                        ("Noise cancelling", Toggle::Clean, s.clean, s.mic),
-                        (
-                            "Strong noise cancelling",
-                            Toggle::Strong,
-                            s.strong,
-                            s.mic && s.clean,
-                        ),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if i == 4 && s.tier == 0 {
-                            break;
-                        }
-                        self.switch(
-                            mid(i as f32 * 46., 44.),
-                            label,
-                            value,
-                            Action::Toggle(toggle),
-                            on,
-                        );
-                    }
-                }
+                LiveAudio => self.audio_properties(ui, &ui.doc, x, y, width),
                 AddSource => {
                     let room = ui.doc.scene().layers.len() < MAX_OVERLAYS;
                     for (i, (icon, label, desc, a)) in [
