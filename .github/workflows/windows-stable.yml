@@ -49,7 +49,9 @@ jobs:
         with:
           name: windows-x64
           path: artifact
-      - name: Verify the draft before publishing
+      - name: Test release and updater safeguards
+        run: python3 tools/test-windows-release.py
+      - name: Publish after checks and verify the public in-app update
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ship-windows.py --from-runner

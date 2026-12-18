@@ -79,6 +79,7 @@ pub(super) struct Desktop {
     pub image: ID3D11Texture2D,
     pub size: SizeInt32,
     first: bool,
+    bounds: RECT,
     pub pointer: Option<Pointer>,
     pub presented: bool,
 }
@@ -133,6 +134,7 @@ impl Desktop {
                     Height: mode.Height as i32,
                 },
                 first: true,
+                bounds: rect,
                 pointer: Pointer::new(device, cursor).unwrap_or(None),
                 presented: false,
             })
@@ -145,17 +147,21 @@ impl Desktop {
         unsafe {
             if let Err(e) = self.frames.AcquireNextFrame(0, &mut info, &mut resource) {
                 if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                    return Ok(false);
+                    // A quiet desktop can still have a moving hardware cursor.
+                    // Keep the retained surface and only commit pointer changes.
+                    return Ok(!self.first
+                        && self.pointer.as_mut().is_some_and(|p| {
+                            p.idle_display(self.bounds, self.size, &self.context)
+                        }));
                 }
                 return Err(e);
             }
             // Duplication invalidates its surface on ReleaseFrame. Retain one
             // GPU texture across idle ticks for keyframes and scene switches.
             let update = (|| -> Result<bool> {
-                let moved = self
-                    .pointer
-                    .as_mut()
-                    .is_some_and(|p| p.update(&self.frames, &info, &self.context));
+                let moved = self.pointer.as_mut().is_some_and(|p| {
+                    p.update(&self.frames, &info, &self.context, self.bounds, self.size)
+                });
                 if info.LastPresentTime == 0 && !self.first {
                     return Ok(moved);
                 }

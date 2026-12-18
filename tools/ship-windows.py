@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess as sp
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -17,7 +18,7 @@ EXE = "Capture-Studio-Windows-x64.exe"
 CHANNEL = f"repos/{REPO}/releases"
 PUBLIC = ["windows", "native", "fixtures", "reference", "docs/STUDIO.md",
           "docs/POTATO_MODE.md", ".gitignore", ".github/workflows/windows-stable.yml",
-          "tools/ship-windows.py", "docs/WINDOWS_RELEASE.md"]
+          "tools/ship-windows.py", "tools/test-windows-release.py", "docs/WINDOWS_RELEASE.md"]
 VERSION = r"(?:0|[1-9][0-9]{0,5})"
 
 
@@ -67,14 +68,28 @@ def package(binary, work):
     exe = work / EXE
     exe.write_bytes(data)
     archive = work / "Capture-Studio-Windows-x64.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(exe, "capture-studio.exe")
-        z.write("windows/assets/OFL.txt", "OFL.txt")
-        z.write("native/rnnoise2/COPYING", "RNNoise2.txt")
-        z.write("reference/destinova/audio/rnnoise/COPYING", "RNNoise.txt")
-        z.write("docs/STUDIO.md", "STUDIO.md")
+    with zipfile.ZipFile(archive, "w") as z:
+        # Fixed metadata keeps a retried upload of the same artifact identical.
+        for path, name in [(exe, "capture-studio.exe"), (Path("windows/assets/OFL.txt"), "OFL.txt"),
+                           (Path("native/rnnoise2/COPYING"), "RNNoise2.txt"),
+                           (Path("reference/destinova/audio/rnnoise/COPYING"), "RNNoise.txt"),
+                           (Path("docs/STUDIO.md"), "STUDIO.md")]:
+            z.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     return {p.name: (p.stat().st_size, "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest())
             for p in (exe, archive)}
+
+
+def missing_assets(release, tag, assets):
+    # A retry may resume our own draft after a transient upload failure.
+    # Refuse to overwrite any existing asset or reuse a different build.
+    check(release["tag_name"] == tag and release["draft"] and not release["prerelease"],
+          "Unexpected draft")
+    remaining = dict(assets)
+    for asset in release["assets"]:
+        check(asset["state"] == "uploaded"
+              and remaining.pop(asset["name"], None) == (asset["size"], asset.get("digest")),
+              "Existing draft has a different or incomplete asset")
+    return remaining
 
 
 def verify(release, tag, assets, draft):
@@ -91,6 +106,30 @@ def verify(release, tag, assets, draft):
                   "Unexpected download address")
 
 
+def verify_public(tag, assets, work):
+    # Use the same unauthenticated endpoint and download URL as installed
+    # clients. Allow time for the public latest response to propagate.
+    for delay in (0, 3, 8, 15, 30, 45):
+        time.sleep(delay)
+        try:
+            latest = json.loads(output("curl", "-fsS", "--max-time", "20",
+                                      "-H", "Accept: application/vnd.github+json",
+                                      f"https://api.github.com/{CHANNEL}/latest"))
+            if latest["tag_name"] != tag:
+                continue
+            verify(latest, tag, assets, False)
+            url = next(a["browser_download_url"] for a in latest["assets"] if a["name"] == EXE)
+            downloaded = work / "public.exe"
+            sp.run(["curl", "-fsSL", "--proto", "=https", "--max-time", "35",
+                    "--max-filesize", str(assets[EXE][0]), "-o", str(downloaded), url], check=True)
+            check(downloaded.read_bytes() == (work / EXE).read_bytes(), "Public EXE does not match")
+            print("Public latest endpoint and standalone updater download verified", tag, assets[EXE])
+            return
+        except (sp.CalledProcessError, json.JSONDecodeError):
+            continue
+    raise SystemExit("Unable to verify the latest public updater download")
+
+
 def publish(tag, number):
     commit = os.environ["GITHUB_SHA"]
     check(os.environ["GITHUB_REF"] == f"refs/heads/{BRANCH}"
@@ -104,27 +143,26 @@ def publish(tag, number):
               "The current stable version is newer or equal")
     draft = next((r for r in releases if r["tag_name"] == tag), None)
     if draft:
-        check(draft["draft"] and not draft["prerelease"] and not draft["assets"]
-              and draft["target_commitish"] in {commit, "29ff0194227e554d6534eb8ea2cda11515c0eee9"},
+        check(draft["draft"] and not draft["prerelease"] and draft["target_commitish"] == commit,
               "Existing release needs review")
     check(not output("git", "ls-remote", "origin", "refs/tags/" + tag), "Tag already exists")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         assets = package(Path("artifact/capture-studio.exe"), work)
-        command = ["gh", "release", "edit" if draft else "create", tag, "--repo", REPO,
-                   "--draft", "--target", commit, "--title", f"Capture Studio Windows {tag}",
-                   "--notes-file", "docs/WINDOWS_RELEASE.md"]
-        sp.run(command, check=True)
-        sp.run(["gh", "release", "upload", tag, "--repo", REPO,
-                *(str(work / f) for f in assets)], check=True)
+        if not draft:
+            sp.run(["gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", commit,
+                    "--title", f"Capture Studio Windows {tag}", "--notes-file", "docs/WINDOWS_RELEASE.md"],
+                   check=True)
+        pending = missing_assets(draft, tag, assets) if draft else assets
+        if pending:
+            sp.run(["gh", "release", "upload", tag, "--repo", REPO,
+                    *(str(work / f) for f in pending)], check=True)
         draft = next(r for r in api(CHANNEL) if r["tag_name"] == tag)
         check(draft["target_commitish"] == commit, "Wrong release target")
         verify(draft, tag, assets, True)
         sp.run(["gh", "api", "-X", "PATCH", f"{CHANNEL}/{draft['id']}", "-F", "draft=false",
                 "-f", "make_latest=true", "--silent"], check=True)
-        latest = api(CHANNEL + "/latest")
-        verify(latest, tag, assets, False)
-        print(latest["html_url"], commit, assets[EXE])
+        verify_public(tag, assets, work)
 
 
 def main():
@@ -144,13 +182,13 @@ def main():
         return publish(tag, number)
     check(not output("git", "status", "--porcelain"), "Commit changes first")
     releases = api(CHANNEL + "?per_page=100")
-    check(all(r["tag_name"] != tag or (tag == "v0.1.1" and r["id"] == 487914800
-              and r["draft"] and not r["assets"]) for r in releases)
+    check(all(r["tag_name"] != tag for r in releases)
           and not output("git", "ls-remote", "origin", "refs/tags/" + tag),
           "Version already exists. Inspect the release or bump the Windows version.")
     if any(not (r["draft"] or r["prerelease"]) for r in releases):
         check(number > version(api(CHANNEL + "/latest")["tag_name"].removeprefix("v")),
               "The current stable version is newer or equal")
+    sp.run(["python3", "tools/test-windows-release.py"], check=True)
     for command in [["fmt", "--all", "--", "--check"], ["test", "--locked"],
                     ["clippy", "--locked", "--target", args.target, "--all-targets", "--", "-D", "warnings"],
                     ["build", "--locked", "--release", "--target", args.target]]:

@@ -26,6 +26,7 @@ pub struct Pointer {
     pub y: i32,
     visible: bool,
     handle: isize,
+    embedded: bool,
     hot: [i32; 2],
     pub texture: Option<ID3D11Texture2D>,
 }
@@ -58,16 +59,21 @@ impl Pointer {
                 return Err(E_FAIL.into());
             }
         }
-        Ok(Some(Self {
+        Ok(Some(Self::with_texture(texture)))
+    }
+
+    fn with_texture(texture: Option<ID3D11Texture2D>) -> Self {
+        Self {
             raw: vec![0; CAPACITY].into_boxed_slice(),
             sprite: Sprite::default(),
             x: 0,
             y: 0,
             visible: false,
             handle: 0,
+            embedded: false,
             hot: [0; 2],
             texture,
-        }))
+        }
     }
 
     pub fn shown(&self) -> bool {
@@ -84,33 +90,41 @@ impl Pointer {
         frames: &IDXGIOutputDuplication,
         info: &DXGI_OUTDUPL_FRAME_INFO,
         context: &ID3D11DeviceContext,
+        bounds: RECT,
+        size: SizeInt32,
     ) -> bool {
         let before = self.state();
         if info.LastMouseUpdateTime != 0 {
             self.visible = info.PointerPosition.Visible.as_bool();
+            self.embedded = !self.visible;
             self.x = info.PointerPosition.Position.x;
             self.y = info.PointerPosition.Position.y;
         }
         if info.PointerShapeBufferSize > 0 {
+            self.handle = 0;
             self.sprite.clear();
             if info.PointerShapeBufferSize as usize <= self.raw.len() {
                 self.read(frames, context);
             }
         }
-        // Some DXGI drivers report position before sending any shape.
-        // Leave embedded cursors alone when the separate plane is hidden.
-        if self.visible && self.sprite.width == 0 {
-            let mut cursor = CURSORINFO {
-                cbSize: size_of::<CURSORINFO>() as u32,
-                ..Default::default()
-            };
-            unsafe {
-                if GetCursorInfo(&mut cursor).is_ok() && cursor.flags == CURSOR_SHOWING {
-                    self.load_icon(cursor.hCursor, context);
-                }
-            }
+        if info.LastMouseUpdateTime == 0 || self.sprite.width == 0 {
+            self.idle_display(bounds, size, context);
         }
         self.state() != before
+    }
+
+    pub fn idle_display(
+        &mut self,
+        bounds: RECT,
+        size: SizeInt32,
+        context: &ID3D11DeviceContext,
+    ) -> bool {
+        // An explicit hidden DXGI plane can mean the cursor is already in
+        // the pixels. Never superimpose a second cursor in that case.
+        if self.embedded {
+            return false;
+        }
+        self.track(None, bounds, size, Some(context))
     }
 
     fn read(&mut self, frames: &IDXGIOutputDuplication, context: &ID3D11DeviceContext) {
@@ -188,54 +202,115 @@ use windows::{
 
 impl Pointer {
     pub fn track_window(&mut self, window: HWND, size: SizeInt32, device: &ID3D11Device) -> bool {
-        let before = self.state();
-        self.visible = false;
+        let context = self
+            .texture
+            .as_ref()
+            .and_then(|_| unsafe { device.GetImmediateContext().ok() });
+        self.track(Some(window), RECT::default(), size, context.as_ref())
+    }
+
+    fn track(
+        &mut self,
+        window: Option<HWND>,
+        mut bounds: RECT,
+        size: SizeInt32,
+        context: Option<&ID3D11DeviceContext>,
+    ) -> bool {
+        let mut cursor = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
         unsafe {
-            let mut cursor = CURSORINFO {
-                cbSize: size_of::<CURSORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetCursorInfo(&mut cursor).is_ok()
-                && cursor.flags == CURSOR_SHOWING
-                && GetAncestor(WindowFromPoint(cursor.ptScreenPos), GA_ROOT) == window
-            {
-                let mut bounds = RECT::default();
-                if DwmGetWindowAttribute(
+            if GetCursorInfo(&mut cursor).is_err() {
+                return false;
+            }
+            if cursor.flags != CURSOR_SHOWING || cursor.hCursor.is_invalid() {
+                return self.hide();
+            }
+            if let Some(window) = window {
+                // Both the DWM bounds and the cursor sample are in physical
+                // desktop coordinates. Include the app's client and child
+                // controls as well as the non-client area used for dragging.
+                let hit = WindowFromPhysicalPoint(cursor.ptScreenPos);
+                if hit != window && !IsChild(window, hit).as_bool() {
+                    return self.hide();
+                }
+                let extended = DwmGetWindowAttribute(
                     window,
                     DWMWA_EXTENDED_FRAME_BOUNDS,
                     (&mut bounds as *mut RECT).cast(),
                     size_of::<RECT>() as u32,
                 )
-                .is_err()
-                    && GetWindowRect(window, &mut bounds).is_err()
-                {
-                    return before.is_some();
-                }
-                if self.handle != cursor.hCursor.0 as isize || self.sprite.width == 0 {
-                    self.sprite.clear();
-                    self.handle = cursor.hCursor.0 as isize;
-                    if let Ok(context) = device.GetImmediateContext() {
-                        self.load_icon(cursor.hCursor, &context);
-                    }
-                }
-                if let Some([x, y]) = capture_studio::cursor::window_position(
-                    [cursor.ptScreenPos.x, cursor.ptScreenPos.y],
-                    self.hot,
-                    [bounds.left, bounds.top, bounds.right, bounds.bottom],
-                    [size.Width, size.Height],
-                ) {
-                    self.x = x;
-                    self.y = y;
-                    self.visible = true;
+                .is_ok()
+                    && bounds.right > bounds.left
+                    && bounds.bottom > bounds.top;
+                if !extended && GetWindowRect(window, &mut bounds).is_err() {
+                    return self.hide();
                 }
             }
+        }
+        self.place(cursor, bounds, size, context)
+    }
+
+    fn hide(&mut self) -> bool {
+        let was = self.shown();
+        self.visible = false;
+        was
+    }
+
+    fn place(
+        &mut self,
+        cursor: CURSORINFO,
+        bounds: RECT,
+        size: SizeInt32,
+        context: Option<&ID3D11DeviceContext>,
+    ) -> bool {
+        let before = self.state();
+        let pos = cursor.ptScreenPos;
+        if !(bounds.left..bounds.right).contains(&pos.x)
+            || !(bounds.top..bounds.bottom).contains(&pos.y)
+        {
+            return self.hide();
+        }
+        if self.handle != cursor.hCursor.0 as isize || self.sprite.width == 0 {
+            self.sprite.clear();
+            self.handle = cursor.hCursor.0 as isize;
+            unsafe {
+                self.load_icon(cursor.hCursor);
+                // A custom cursor handle may belong to another process and
+                // fail to rasterize. A genuinely hidden OS cursor exits above.
+                if self.sprite.width == 0 {
+                    if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                        self.load_icon(arrow);
+                    }
+                }
+            }
+            if self.sprite.width != 0 {
+                if let Some(ctx) = context {
+                    self.upload(ctx);
+                } else {
+                    self.sprite.premultiply();
+                }
+            }
+        }
+        if let Some([x, y]) = capture_studio::cursor::window_position(
+            [pos.x, pos.y],
+            self.hot,
+            [bounds.left, bounds.top, bounds.right, bounds.bottom],
+            [size.Width, size.Height],
+        ) {
+            self.x = x;
+            self.y = y;
+            self.visible = true;
+        } else {
+            self.visible = false;
         }
         before != self.state()
     }
 
     // Ask Windows to rasterize only the small icon on black and white. Their
     // difference recovers transparency even for legacy AND/XOR cursors.
-    unsafe fn load_icon(&mut self, cursor: HCURSOR, context: &ID3D11DeviceContext) {
+    unsafe fn load_icon(&mut self, cursor: HCURSOR) {
         let icon = HICON(cursor.0);
         let mut info = ICONINFO::default();
         if GetIconInfo(icon, &mut info).is_err() {
@@ -303,7 +378,6 @@ impl Pointer {
                         &self.raw[..len],
                     ) {
                         self.hot = [info.xHotspot as i32, info.yHotspot as i32];
-                        self.upload(context);
                     }
                 }
                 SelectObject(dc, old);
@@ -311,5 +385,173 @@ impl Pointer {
             let _ = DeleteObject(dib);
         }
         let _ = DeleteDC(dc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::POINT;
+
+    #[test]
+    fn stationary_preview_title_drag_and_release_keep_visible_pixels() {
+        let mut p = Pointer::with_texture(None);
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW).unwrap() };
+        let sample = |x, y| CURSORINFO {
+            flags: CURSOR_SHOWING,
+            hCursor: arrow,
+            ptScreenPos: POINT { x, y },
+            ..Default::default()
+        };
+        let bounds = |left, top| RECT {
+            left,
+            top,
+            right: left + 640,
+            bottom: top + 360,
+        };
+        let size = SizeInt32 {
+            Width: 640,
+            Height: 360,
+        };
+        let stationary = bounds(-980, 100);
+        assert!(p.place(sample(-780, 260), stationary, size, None));
+        assert!(p.shown());
+        assert!(p.sprite.pixels.chunks_exact(4).any(|px| px[3] != 0));
+        let state = p.state();
+        for _ in 0..120 {
+            assert!(!p.place(sample(-780, 260), stationary, size, None));
+            assert_eq!(p.state(), state);
+        }
+        // Move inside a static client area, then drag from its title bar.
+        assert!(p.place(sample(-770, 260), stationary, size, None));
+        assert!(p.place(sample(-780, 112), stationary, size, None));
+        let anchored = p.state();
+        for d in 1..=90 {
+            p.place(
+                sample(-780 + d, 112 + d),
+                bounds(-980 + d, 100 + d),
+                size,
+                None,
+            );
+            assert_eq!(p.state(), anchored);
+        }
+        let stopped = bounds(-890, 190);
+        assert!(p.place(sample(-690, 350), stopped, size, None));
+        assert_eq!(p.state(), state);
+        assert!(p.place(sample(20, 350), stopped, size, None));
+        assert!(!p.shown());
+        assert!(p.place(sample(-690, 350), stopped, size, None));
+        assert_eq!(p.state(), state);
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an isolated interactive desktop and a title-bar drag"]
+fn interactive_cursor_with_stationary_and_dragged_window() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows::{
+        core::w,
+        Win32::Foundation::{LPARAM, LRESULT, WPARAM},
+    };
+    unsafe extern "system" fn fixture(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, msg, w, l)
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gui = thread::spawn(move || unsafe {
+        use windows::Win32::{Foundation::HINSTANCE, System::LibraryLoader::GetModuleHandleW};
+        let instance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+        let class = w!("StudioCursorFixture");
+        assert_ne!(
+            RegisterClassW(&WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
+                lpfnWndProc: Some(fixture),
+                ..Default::default()
+            }),
+            0
+        );
+        let h = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("Capture cursor fixture"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            80,
+            80,
+            640,
+            360,
+            None,
+            None,
+            instance,
+            None,
+        )
+        .unwrap();
+        let _child = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("EDIT"),
+            w!("Test area"),
+            WS_CHILD | WS_VISIBLE,
+            20,
+            20,
+            500,
+            220,
+            h,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        tx.send(h.0 as usize).unwrap();
+        let mut msg = MSG::default();
+        while IsWindow(h).as_bool() && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+    let target = HWND(rx.recv_timeout(Duration::from_secs(3)).unwrap() as _);
+    let mut p = Pointer::with_texture(None);
+    let mut counts = [0; 3];
+    let mut visible = [0; 3];
+    let mut last = RECT::default();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(target, &mut r).unwrap() };
+        p.track(
+            Some(target),
+            RECT::default(),
+            SizeInt32 {
+                Width: 640,
+                Height: 360,
+            },
+            None,
+        );
+        let stage = if r.left != last.left {
+            1
+        } else if r.left >= 175 {
+            2
+        } else {
+            0
+        };
+        last = r;
+        if start.elapsed() > Duration::from_millis(450) {
+            counts[stage] += 1;
+            if p.shown() && p.sprite.pixels.chunks_exact(4).any(|px| px[3] != 0) {
+                visible[stage] += 1;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { PostMessageW(target, WM_CLOSE, None, None).unwrap() };
+    gui.join().unwrap();
+    eprintln!(
+        "Stationary / moving / stopped: {visible:?} visible of {counts:?}, final bounds {last:?}"
+    );
+    for (n, v) in counts.into_iter().zip(visible) {
+        assert!(n >= 5 && v * 10 >= n * 9);
     }
 }

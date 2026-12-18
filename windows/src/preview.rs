@@ -304,7 +304,7 @@ impl Preview {
                 clipped.AddVisual(&image, true, None)?;
                 if ui.doc.cursor {
                     let visual = self.device.CreateVisual()?;
-                    clipped.AddVisual(&visual, true, None)?;
+                    clipped.AddVisual(&visual, true, &image)?;
                     self.cursors.push(PointerVisual { visual, dest });
                 }
                 self.root.AddVisual(&clipped, true, None)?;

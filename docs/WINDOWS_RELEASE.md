@@ -1,8 +1,7 @@
-Open Updates in Capture Studio and choose **Check for updates**. When the update is ready, close the app normally and reopen it.
+Open **Controls → Settings → Updates** and choose **Check for updates**. On the original 0.1.0 build, open **Updates** from the top bar. When the update is ready, close and reopen the app or choose **Install and restart**.
 
-- Settings and Events now live in Controls.
-- The editor preview stays active when you switch apps. Choose its resolution and frame rate independently of the recording.
-- Window capture tracks the pointer. Choose a specific microphone in Audio.
-- Customize alerts and view combined Twitch and YouTube events.
+- Cursor tracking continues when the desktop picture stops changing.
+- Window capture checks the pointer over the client area, child controls and title bar using physical screen coordinates.
+- The editor keeps its own mouse pointer when cursor capture is disabled.
 
-The portable Windows x64 build is unsigned. Preview performance, device compatibility and connected account features still need real-world testing.
+The portable Windows x64 build is unsigned. Please check your preview with a paused video, during a title-bar drag and after releasing it. Confirm the pointer in a short local recording.

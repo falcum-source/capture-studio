@@ -1316,9 +1316,6 @@ impl Window {
                 self.redraw();
             }
             WM_MOUSEMOVE => {
-                if hit.is_some() {
-                    SetCursor(LoadCursorW(None, IDC_HAND).unwrap_or_default());
-                }
                 if self.ui.drag.is_some() {
                     self.ui.motion(x, y);
                     self.redraw();
@@ -1379,6 +1376,20 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             SetTextColor(dc,COLORREF(0x00f3eeee));SetBkColor(dc,COLORREF(0x001b1614));
             SetDCBrushColor(dc,COLORREF(0x001b1614));
             return LRESULT(GetStockObject(DC_BRUSH).0 as _)
+        }
+        WM_SETCURSOR if w.0 == h.0 as usize && l.0 as u16 == HTCLIENT as u16 => {
+            // The editor always has a real Windows cursor, independent of
+            // the setting that hides the captured copy in the video.
+            let mut pt = POINT::default();
+            let mut hand = false;
+            if GetCursorPos(&mut pt).is_ok() && ScreenToClient(h, &mut pt).as_bool() {
+                with_window(|window| hand = window.ui.hit(pt.x as f32 / window.scale, pt.y as f32 / window.scale).is_some());
+            }
+            if let Ok(icon) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
+                SetCursor(icon);
+                return LRESULT(1);
+            }
+            return DefWindowProcW(h,msg,w,l);
         }
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(msg,l)),
         WM_CAPTURECHANGED=>with_window(|window|{if window.ui.drag.take().is_some(){window.persist();}}),
