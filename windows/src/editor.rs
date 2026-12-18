@@ -227,6 +227,7 @@ impl WindowVisibility {
     }
 }
 pub struct Editor {
+    pub preview_stats: crate::pacing::Stats,
     pub preview: Preview,
     pub visibility: WindowVisibility,
     pub obs: crate::obs::Workspace,
@@ -292,6 +293,7 @@ impl Editor {
     pub fn new(doc: Studio) -> Self {
         let mut ui = Self {
             obs: Default::default(),
+            preview_stats: Default::default(),
             preview: Preview::Paused,
             visibility: WindowVisibility::Visible,
             live: None,

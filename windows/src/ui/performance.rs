@@ -62,7 +62,8 @@ impl View<'_> {
             );
         }
         self.c.fill(rect(x, y + 260., w, 1.), BORDER);
-        if p.targets.iter().any(|d| d.active) {
+        let preview = ui.live.is_none() && ui.preview_stats.target != 0;
+        if !preview && p.targets.iter().any(|d| d.active) {
             for (row, (index, d)) in p
                 .targets
                 .iter()
@@ -98,6 +99,31 @@ impl View<'_> {
                     MUTED,
                 );
             }
+        } else if preview {
+            let stats = &ui.preview_stats;
+            self.c.text(
+                x,
+                y + 280.,
+                &format!(
+                    "Last preview · {} · {}p · {} fps target",
+                    stats.source, stats.lines, stats.target
+                ),
+                14.,
+                true,
+                WHITE,
+            );
+            for (i, row) in stats.rows().iter().enumerate() {
+                let at = y + 308. + 25. * i as f32;
+                self.c
+                    .text(x, at, ["Focused", "Background"][i], 13., false, MUTED);
+                self.c.fit_text(
+                    rect(x + 100., at - 12., w - 100., 24.),
+                    row,
+                    13.,
+                    true,
+                    WHITE,
+                );
+            }
         } else {
             let note = if p.encoder.is_empty() {
                 "Start a capture to measure video, frame drops and heat."
@@ -118,7 +144,9 @@ impl View<'_> {
         }
         self.c.fit_text(
             rect(x, y + 364., w, 25.),
-            if p.hot {
+            if preview {
+                "Poll rate · new frames · missed ticks · longest gap · cursor work"
+            } else if p.hot {
                 "Heat protection · 30 fps cap, lower bitrate and filters paused"
             } else {
                 "Video rates count each encode once. Upload rates include audio."

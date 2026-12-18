@@ -11,6 +11,7 @@ pub mod media;
 pub mod mp4;
 pub mod obs;
 pub mod outputs;
+pub mod pacing;
 pub mod performance;
 pub mod record;
 pub mod rtmp;

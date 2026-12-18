@@ -395,6 +395,21 @@ pub struct Screen {
     pub texture: Option<ID3D11Texture2D>,
 }
 impl Screen {
+    pub fn backend(&self) -> &'static str {
+        match &self.source {
+            Source::Display(_) => "DXGI",
+            Source::Item(_) if self.target.window != 0 => "Window",
+            Source::Item(_) => "Display WGC",
+        }
+    }
+    /// The compositor already owns a copy. Give both pool slots back to
+    /// Windows between polls. Recording retains its frame for repeat samples.
+    pub fn release_preview(&mut self) {
+        if let Source::Item(w) = &mut self.source {
+            self.texture = None;
+            w.release();
+        }
+    }
     pub fn preview_device(target: &Target) -> Result<ID3D11Device> {
         display::preview_device(target)
     }
@@ -440,6 +455,9 @@ impl Screen {
         matches!(&self.source,Source::Item(w) if w.closed())
     }
     pub fn acquire(&mut self) -> Result<bool> {
+        self.acquire_with_cache(false)
+    }
+    pub fn acquire_with_cache(&mut self, cached: bool) -> Result<bool> {
         match &mut self.source {
             Source::Item(w) => {
                 let got = w.acquire()?;
@@ -449,7 +467,7 @@ impl Screen {
                 let moved = w.pointer.as_mut().is_some_and(|p| {
                     p.track_window(HWND(self.target.window as _), self.size, &self.device)
                 });
-                Ok(got || (moved && self.texture.is_some()))
+                Ok(got || (moved && (cached || self.texture.is_some())))
             }
             Source::Display(d) => {
                 match d.acquire() {

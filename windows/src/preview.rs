@@ -59,6 +59,8 @@ pub struct Preview {
     pointer_image: Option<(IDCompositionSurface, i32, i32)>,
     pointer: Option<PointerState>,
     opened: Instant,
+    pub clock: capture_studio::pacing::Clock,
+    last: Option<Instant>,
 }
 
 // BeginDraw can return a different subresource and drawing offset every time.
@@ -116,19 +118,57 @@ impl Preview {
                 pointer_image: None,
                 pointer: None,
                 opened: Instant::now(),
+                clock: capture_studio::pacing::Clock::new(Instant::now(), fps),
+                last: None,
             })
         }
     }
 
     /// True only when the editor needs to recalculate the canvas geometry.
-    pub fn tick(&mut self) -> Result<bool> {
+    pub fn tick(
+        &mut self,
+        stats: &mut capture_studio::pacing::Stats,
+        focused: bool,
+        missed: u64,
+    ) -> Result<bool> {
+        let now = Instant::now();
+        let pointer = self.pointer;
+        let result = self.present();
+        if let Some(previous) = self.last.replace(now) {
+            stats.add(
+                focused,
+                now - previous,
+                missed,
+                self.screen.presented(),
+                (pointer != self.pointer).then(|| now.elapsed()),
+            );
+        }
+        stats.source = self.screen.backend();
+        stats.lines = self
+            .scaler
+            .as_ref()
+            .map_or(self.screen.size.Height, |s| s.size.Height);
+        self.screen.release_preview();
+        result
+    }
+
+    fn present(&mut self) -> Result<bool> {
         let screen = &mut self.screen;
         if screen.closed() {
             return Err(E_ABORT.into());
         }
-        if !screen.acquire()? {
+        if !screen.acquire_with_cache(self.layout.is_some())? {
             if self.frame.is_none() && self.opened.elapsed() > Duration::from_secs(5) {
                 return Err(E_FAIL.into());
+            }
+            return Ok(false);
+        }
+        if !screen.presented() {
+            if self.frame.is_some() && self.layout.is_some() {
+                unsafe {
+                    self.move_pointer()?;
+                    self.device.Commit()?;
+                }
             }
             return Ok(false);
         }
@@ -143,9 +183,7 @@ impl Preview {
                     None
                 };
             }
-            if (resize || screen.presented())
-                && self.scaler.as_ref().is_some_and(|s| s.scale(src).is_err())
-            {
+            if self.scaler.as_ref().is_some_and(|s| s.scale(src).is_err()) {
                 // Older GPUs can reject RGB-to-RGB scaling. Retry at native resolution.
                 self.lines = 0;
                 self.scaler = None;
@@ -162,7 +200,7 @@ impl Preview {
                 self.frame = Some((frame, size));
                 self.layout = None;
             }
-            if resize || screen.presented() {
+            {
                 let src = self.scaler.as_ref().map_or(src, |s| &s.image);
                 let surface = &self.frame.as_ref().unwrap().0;
                 update(surface, |to, sub, x, y| {

@@ -167,7 +167,7 @@ const FINISHED: u32 = WM_APP + 3;
 const TRAY: u32 = WM_APP + 4;
 const MODEL: u32 = WM_APP + 5;
 const STATUS: usize = 22;
-const PREVIEW: usize = 23;
+
 const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
@@ -773,7 +773,6 @@ impl Window {
             && !IsIconic(self.h).as_bool()
     }
     unsafe fn close_preview(&mut self) {
-        let _ = KillTimer(self.h, PREVIEW);
         let _ = KillTimer(self.h, REOPEN);
         self.preview = None;
         self.ui.preview = Preview::Paused;
@@ -795,7 +794,7 @@ impl Window {
             self.redraw();
         }
     }
-    unsafe fn preview_tick(&mut self) {
+    unsafe fn preview_tick(&mut self, missed: u64) {
         if !self.preview_allowed() {
             self.close_preview();
             return;
@@ -803,7 +802,11 @@ impl Window {
         let Some(preview) = &mut self.preview else {
             return;
         };
-        match preview.tick() {
+        match preview.tick(
+            &mut self.ui.preview_stats,
+            GetForegroundWindow() == self.h,
+            missed,
+        ) {
             Ok(false) => return,
             Ok(true) => self.ui.preview = Preview::Visible,
             Err(_) => self.failed_preview(),
@@ -826,11 +829,11 @@ impl Window {
             self.ui.doc.cursor,
             self.ui.doc.preview_lines,
         ) {
-            if SetTimer(self.h, PREVIEW, 1000 / fps, None) != 0 {
-                self.preview = Some(preview);
-                self.ui.preview = Preview::Starting;
-                return;
-            }
+            self.ui.preview_stats = Default::default();
+            self.ui.preview_stats.target = fps;
+            self.preview = Some(preview);
+            self.ui.preview = Preview::Starting;
+            return;
         }
         self.failed_preview();
     }
@@ -1154,8 +1157,12 @@ impl Window {
                         .unwrap_or_default()
                         .as_millis()
                 );
-                let saved = recordings()
-                    .and_then(|dest| fs::write(dest.join(&name), self.ui.performance.report()));
+                let saved = recordings().and_then(|dest| {
+                    fs::write(
+                        dest.join(&name),
+                        self.ui.performance.report() + &self.ui.preview_stats.report(),
+                    )
+                });
                 if saved.is_ok() {
                     self.ui
                         .notice("Report saved in Videos → Capture Studio", false);
@@ -1552,7 +1559,6 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }),
         WM_TIMER if w.0==UPDATE_TIMER=>with_window(|window|window.auto_update(true)),
         WM_TIMER if w.0==REOPEN=>with_window(|window|window.retry_preview()),
-        WM_TIMER if w.0==PREVIEW=>with_window(|window|window.preview_tick()),
         WM_TIMER if w.0==STATUS=>with_window(|window|window.tick()),
         FINISHED=>with_window(|window|window.finished()),
         TRAY=>match l.0 as u32{
@@ -1666,7 +1672,30 @@ pub fn run() -> Result<()> {
             }
         });
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        let timer = FrameTimer::new();
+        loop {
+            // Check the deadline even under continuous mouse input. Never
+            // hold WINDOW across PeekMessage or the wait (both can re-enter).
+            with_window(|window| {
+                let now = std::time::Instant::now();
+                if let Some(missed) = window.preview.as_mut().and_then(|p| p.clock.take(now)) {
+                    window.preview_tick(missed);
+                }
+            });
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let mut wait = None;
+                with_window(|window| {
+                    wait = window
+                        .preview
+                        .as_ref()
+                        .map(|p| p.clock.wait(std::time::Instant::now()))
+                });
+                timer.wait(wait);
+                continue;
+            }
+            if msg.message == WM_QUIT {
+                break;
+            }
             if (msg.hwnd == h || IsChild(h, msg.hwnd).as_bool())
                 && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
             {
@@ -1703,5 +1732,97 @@ pub fn run() -> Result<()> {
         let _ = DestroyIcon(icon);
         RoUninitialize();
         Ok(())
+    }
+}
+
+// Synchronization timer scoped to the UI thread, no system timer resolution
+// change, worker thread, or frame messages queued behind input.
+struct FrameTimer(Option<HANDLE>);
+impl FrameTimer {
+    unsafe fn new() -> Self {
+        Self(
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+            .ok(),
+        )
+    }
+    unsafe fn wait(&self, delay: Option<std::time::Duration>) {
+        let Some(delay) = delay else {
+            MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            return;
+        };
+        if delay.is_zero() {
+            return;
+        }
+        if let Some(h) = self.0 {
+            let due = -(delay.as_nanos().div_ceil(100) as i64);
+            if SetWaitableTimer(h, &due, 0, None, None, false).is_ok()
+                && MsgWaitForMultipleObjectsEx(
+                    Some(&[h]),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                ) != WAIT_FAILED
+            {
+                return;
+            }
+        }
+        MsgWaitForMultipleObjectsEx(
+            None,
+            delay.as_micros().div_ceil(1000).max(1) as u32,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        );
+    }
+}
+impl Drop for FrameTimer {
+    fn drop(&mut self) {
+        if let Some(timer) = self.0 {
+            unsafe {
+                let _ = CloseHandle(timer);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn preview_waits_with_a_moving_synthetic_pointer() {
+    use capture_studio::pacing::Clock;
+    use std::time::{Duration, Instant};
+    let timer = unsafe { FrameTimer::new() };
+    for fps in [15, 30, 60] {
+        let start = Instant::now();
+        let mut clock = Clock::new(start, fps);
+        let mut last = start;
+        let mut max = Duration::ZERO;
+        let mut skipped = 0;
+        let mut polls = 0;
+        while start.elapsed() < Duration::from_secs(2) {
+            let now = Instant::now();
+            if let Some(missed) = clock.take(now) {
+                max = max.max(now - last);
+                last = now;
+                skipped += missed;
+                let x = (now - start).as_millis() as i32 % 900;
+                assert!(capture_studio::cursor::window_position(
+                    [x, 100],
+                    [0, 0],
+                    [0, 0, 1000, 800],
+                    [1000, 800]
+                )
+                .is_some());
+                polls += 1;
+            }
+            unsafe {
+                timer.wait(Some(clock.wait(Instant::now())));
+            }
+        }
+        println!("Preview timer {fps} fps, high resolution {}, {:.2} Hz, {skipped} skipped, max sample gap {max:?}",timer.0.is_some(), polls as f64/start.elapsed().as_secs_f64());
+        assert!(polls > 0 && polls <= fps * 2 + 1);
     }
 }
