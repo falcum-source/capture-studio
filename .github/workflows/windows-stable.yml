@@ -1,0 +1,55 @@
+name: Windows stable update
+on:
+  push:
+    branches: [windows-stable]
+permissions:
+  contents: read
+concurrency:
+  group: windows-stable
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'falcum-source/capture-studio'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build Windows x64
+        working-directory: windows
+        shell: pwsh
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path "$env:SystemRoot\System32\mfmp4srcsnk.dll") {
+            cargo test --locked --test player -- --ignored --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          retention-days: 1
+          if-no-files-found: error
+          path: windows/target/x86_64-pc-windows-msvc/release/capture-studio.exe
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: artifact
+      - name: Verify the draft before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ship-windows.py --from-runner
