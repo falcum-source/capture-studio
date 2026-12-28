@@ -153,6 +153,8 @@ impl View<'_> {
                         }
                     } else if ui.live.is_none() && !desk.testing {
                         "Test your accounts here or start a stream to connect."
+                    } else if bot && desk.testing && !alerts {
+                        "Send a new message in your channel now. Earlier chat won’t appear here."
                     } else if alerts {
                         "New follows, subscriptions, raids, bits and Super Chats appear here."
                     } else {
@@ -201,6 +203,12 @@ impl View<'_> {
                     && (if alerts { opts.alerts } else { opts.chat });
                 let hint = if ui.live.is_some() && !desk.protected {
                     "Screen capture may include this window. Keep it off the captured display."
+                } else if bot && desk.testing && !alerts {
+                    if stats.lines.is_empty() {
+                        "Try sending directly from Twitch. For YouTube, check that Streamer.bot is monitoring the broadcast."
+                    } else {
+                        "Message received. Choose End test when you’re done. Your connection settings will stay saved."
+                    }
                 } else if bot && !visible {
                     "Private feed  ·  Streamer.bot  ·  Counts appear when the channels report them."
                 } else if visible {
@@ -575,62 +583,89 @@ impl View<'_> {
                 }
             }
             Tab::Accounts => {
-                self.c.text(x, y + 132., "Streamer.bot", 18., true, WHITE);
                 self.c
-                    .right(right, y + 132., "This PC  ·  127.0.0.1", 13., true, MINT);
-                info(self, 153., "Sign in to Twitch or YouTube in Streamer.bot. No developer keys are needed here.");
-                info(self, 178., "In Streamer.bot, open Servers/Clients → WebSocket Server and click Start Server.");
-                self.c.fill(row(218., 1.), BORDER);
-                self.c.text(x, y + 260., "Port", 14., false, WHITE);
-                self.field(rect(x + 154., y + 241., 127., 38.), Field::Name);
-                self.c
-                    .text(x + 320., y + 260., "Endpoint", 14., false, WHITE);
-                self.field(rect(x + 409., y + 241., w - 409., 38.), Field::Server);
-                self.c.text(x, y + 312., "Password", 14., false, WHITE);
-                self.field(rect(x + 154., y + 293., w - 154., 38.), Field::Key);
-                info(
-                    self,
-                    344.,
-                    if desk.bot_password {
-                        "Leave blank to keep your saved WebSocket password. Disconnect to remove it."
-                    } else {
-                        "Only enter a password if WebSocket authentication is enabled in Streamer.bot."
-                    },
-                );
-                info(
-                    self,
-                    376.,
-                    match (bot, ui.doc.audience.direct_accounts()) {
-                        (true, true) => {
-                            "Direct accounts are paused. Disconnect Streamer.bot to use them again."
-                        }
-                        (false, true) => {
-                            "Your direct accounts are active. Saving Streamer.bot will pause them."
-                        }
-                        _ => "Keep Streamer.bot running for live chat, viewer counts and alerts.",
-                    },
-                );
+                    .text(x, y + 125., "Link Streamer.bot", 18., true, WHITE);
                 if bot {
                     self.button(
-                        rect(x, y + 423., 148., 39.),
+                        rect(right - 132., y + 108., 132., 34.),
                         None,
                         "Disconnect",
                         cmd(Cmd::ForgetStreamerBot),
                         false,
                     );
+                } else {
+                    self.c
+                        .right(right, y + 125., "No developer keys needed", 13., true, MINT);
                 }
+
+                let step = |view: &mut Self,
+                            number: &str,
+                            top: f32,
+                            title: &str,
+                            detail: &str,
+                            width: f32| {
+                    let marker = rect(x, y + top, 24., 24.);
+                    view.c.round_alpha(marker, ACCENT, 12., 32, false);
+                    view.c.centre(marker, number, 13., true, ACCENT);
+                    view.c.text(x + 36., marker.cy(), title, 14., true, WHITE);
+                    view.c.fit_text(
+                        rect(x + 36., marker.b(), width - 36., 20.),
+                        detail,
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                };
+                step(self, "1", 149., "Open Streamer.bot on this PC and sign in",
+                    "Go to Platforms → Twitch or YouTube → Accounts. Sign in under Broadcaster Account.", w);
+                step(self, "2", 202., "Start the WebSocket server in Streamer.bot",
+                    "Open Servers/Clients → WebSocket Server. Set the address to 127.0.0.1 and click Start Server.", w);
+                step(self, "3", 255., "Match the server settings here",
+                    "Keep port 8080 and endpoint “/” unless you changed them in Streamer.bot.", w);
+
+                let left = x + 36.;
+                self.c.text(left, y + 325., "Port", 14., false, WHITE);
+                self.field(rect(x + 155., y + 307., 128., 36.), Field::Name);
+                self.c
+                    .text(x + 321., y + 325., "Endpoint", 14., false, WHITE);
+                self.field(rect(x + 410., y + 307., w - 410., 36.), Field::Server);
+                self.c.text(left, y + 370., "Password", 14., false, WHITE);
+                self.field(rect(x + 155., y + 352., w - 155., 36.), Field::Key);
+                self.c.fit_text(
+                    rect(left, y + 393., w - 36., 20.),
+                    if desk.bot_password {
+                        "Leave blank to keep your saved WebSocket password. Disconnect to remove it."
+                    } else {
+                        "Enter the WebSocket password only if authentication is on. Never enter your stream key."
+                    },
+                    13., false, MUTED,
+                );
+
+                step(
+                    self,
+                    "4",
+                    426.,
+                    "Choose Save and test",
+                    "Send a new message in your channel and look for it in Chat.",
+                    w - 196.,
+                );
                 self.button(
-                    rect(right - 184., y + 423., 184., 39.),
+                    rect(right - 184., y + 429., 184., 39.),
                     None,
                     "Save and test",
                     cmd(Cmd::SaveStreamerBot),
                     true,
                 );
+                self.c.fill(row(481., 1.), BORDER);
                 if ui.message.is_empty() {
-                    info(self, 487., "Testing opens Chat without starting a stream. Passwords stay in Windows Credential Manager.");
+                    info(self, 495., match (bot, ui.doc.audience.direct_accounts()) {
+                        (true, true) => "Direct accounts are paused. Disconnect Streamer.bot to use them again.",
+                        (false, true) => "Your direct accounts are active. Saving Streamer.bot will pause them.",
+                        _ => "Keep Streamer.bot open while streaming. Testing won’t start a stream.",
+                    });
                 } else {
                     self.c.fit_text(
-                        row(487., 24.),
+                        row(495., 21.),
                         &ui.message,
                         13.,
                         true,

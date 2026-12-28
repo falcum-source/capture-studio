@@ -204,9 +204,11 @@ Open **Controls → Chat** for a separate chat window. Choose **Accounts** while
 
 ### Streamer.bot on this PC
 
-1. Open [Streamer.bot](https://streamer.bot/) and sign in to Twitch, YouTube or both. For YouTube, make sure Streamer.bot is monitoring the broadcast you want.
+Open **Chat → Accounts** to follow the four steps in Capture Studio.
+
+1. In [Streamer.bot](https://streamer.bot/) open **Platforms → Twitch → Accounts** or **Platforms → YouTube → Accounts**. Sign in under **Broadcaster Account** for each channel you use. For YouTube, make sure Streamer.bot is monitoring the broadcast you want.
 2. In Streamer.bot open **Servers/Clients → WebSocket Server** and start the server. Keep the local address `127.0.0.1`. The default port is `8080` and the endpoint is `/`.
-3. In Capture Studio open **Chat → Accounts**. Match the port and endpoint. If you enabled authentication, enter the WebSocket password. Capture Studio saves it in Windows Credential Manager. Leave the field blank to reuse the saved password.
+3. In Capture Studio, match the port and endpoint shown in Streamer.bot. If you enabled authentication, enter the WebSocket password. Capture Studio saves it in Windows Credential Manager. Leave the field blank to reuse the saved password.
 4. Choose **Save and test**, then send a message in your channel. Look for it in **Chat** and check **Events** for alerts. Choose **End test** or close Audience when done. Testing does not start a stream.
 
 Keep Streamer.bot running while you stream. Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. Capture Studio only listens for audience activity and never sends chat messages or runs bot actions.
