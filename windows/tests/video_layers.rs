@@ -1,8 +1,8 @@
 use capture_studio::{
-    draw::Canvas,
+    draw::{Canvas, Rect, ACCENT},
     editor::{Action, Artwork, Editor, Effect, Page, Preview, SourceList, VideoStatus},
     live::{Live, Mode},
-    studio::{Placement, Source, Studio, VideoSource, MAX_VIDEOS},
+    studio::{Feed, Placement, Source, Studio, VideoSource, MAX_VIDEOS},
     transform::SourceId,
 };
 
@@ -17,6 +17,178 @@ fn camera() -> VideoSource {
 
 fn reload(doc: &Studio) -> Studio {
     Studio::read(&serde_json::to_string(doc).unwrap(), || panic!())
+}
+
+// Canvas and row share a Select action. The list is painted last.
+fn row(ui: &Editor, index: usize) -> Rect {
+    let action = Action::Select(ui.doc.scene().layers[index].id(index));
+    ui.hits
+        .iter()
+        .rev()
+        .find(|h| h.action == action)
+        .unwrap()
+        .area
+}
+
+fn press_row(ui: &mut Editor, index: usize) {
+    let r = row(ui, index);
+    let a = ui.hit(r.cx(), r.cy()).unwrap();
+    assert!(ui.press(a, r.cx(), r.cy()));
+}
+
+#[test]
+fn dragging_chat_below_cam_link_changes_preview_and_both_stream_layouts() {
+    let mut ui = Editor::new(Studio::default());
+    ui.action(Action::Layout(true), "");
+    ui.select_target(camera());
+    ui.doc.scene_mut().layers[0].positions = [Placement::FIT; 2];
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.scene_mut().layers[0].positions[1].y = 0.36;
+    ui.doc.scene_mut().layers[0].positions[0].crop.right = 0.1;
+    ui.side = 1;
+    ui.preview = Preview::Visible;
+    ui.video_status[1] = VideoStatus::Ready(16. / 9.);
+    ui.video_status[2] = VideoStatus::Ready(16. / 9.);
+    ui.action(Action::Simulate, "");
+    let before = ui.doc.scene().layers.clone();
+    let mut canvas = Canvas::new(1280, 800, 1.);
+    ui.render(&mut canvas);
+    let chat = ui
+        .layer_frames
+        .each_ref()
+        .map(|frames| frames[0].visible.inset(9.));
+    let has_chat_pixels = |c: &Canvas, area: Rect| {
+        let [l, t, r, b] = c.bounds_px(area);
+        (t..b).any(|y| (l..r).any(|x| c.pixels.pixel(x, y).unwrap().alpha() != 0))
+    };
+    for r in chat {
+        assert!(has_chat_pixels(&canvas, r));
+        assert_eq!(
+            ui.hit(r.cx(), r.cy()),
+            Some(Action::Select(SourceId::Layer(0)))
+        );
+    }
+
+    press_row(&mut ui, 0);
+    let cam = row(&ui, 1);
+    ui.motion(cam.cx(), cam.b() - 3.);
+    ui.render(&mut canvas);
+    assert_eq!(ui.doc.scene().layers, before);
+    let marker = canvas
+        .pixels
+        .pixel(cam.cx() as u32, cam.b() as u32)
+        .unwrap();
+    assert_eq!(
+        [marker.red(), marker.green(), marker.blue()],
+        canvas.ink(ACCENT).to_be_bytes()[1..]
+    );
+    let action = ui.finish_source_drag(cam.cx(), cam.b()).unwrap();
+    assert_eq!(ui.action(action, ""), Effect::Persist);
+    assert_eq!(ui.selected, Some(SourceId::Layer(1)));
+    assert_eq!(ui.side, 1);
+    assert!(ui.simulation.is_some());
+    assert_eq!(ui.doc.scene().layers[0], before[1]);
+    assert_eq!(ui.doc.scene().layers[1], before[0]);
+    assert_eq!(ui.doc.scene().layers[2], before[2]);
+    assert_eq!(reload(&ui.doc).scene().layers, ui.doc.scene().layers);
+    ui.render(&mut canvas);
+    for (side, (w, h)) in [(1280, 720), (720, 1280)].into_iter().enumerate() {
+        let r = chat[side];
+        assert!(!has_chat_pixels(&canvas, r));
+        assert_eq!(
+            ui.hit(r.cx(), r.cy()),
+            Some(Action::Select(SourceId::Video(0)))
+        );
+        assert!(matches!(ui.artwork(w, h, true).unwrap().as_slice(),
+            [Artwork::Video(2, _), Artwork::Live(Feed::Chat, p), Artwork::Video(0, _)]
+            if *p == before[0].positions[side]));
+    }
+
+    press_row(&mut ui, 1);
+    let action = ui.finish_source_drag(cam.cx(), row(&ui, 0).y + 3.).unwrap();
+    assert_eq!(ui.action(action, ""), Effect::Persist);
+    assert_eq!(ui.doc.scene().layers, before);
+    ui.render(&mut canvas);
+    assert!(chat.iter().all(|r| has_chat_pixels(&canvas, *r)));
+}
+
+#[test]
+fn source_drag_scrolls_and_inserts_without_swapping_or_changing_visibility() {
+    let mut ui = Editor::new(Studio::default());
+    for i in 0..7 {
+        ui.doc.add_layer(Source::Text(format!("Layer {i}")));
+    }
+    ui.action(Action::Visible(0), "");
+    let before = ui.doc.scene().layers.clone();
+    let mut c = Canvas::new(1380, 840, 1.5);
+    ui.render(&mut c);
+    let bottom = row(&ui, ui.rows - 1);
+    let top = row(&ui, 0);
+    press_row(&mut ui, 0);
+    ui.motion(bottom.cx(), bottom.b() - 2.);
+    for _ in 0..before.len() - ui.rows {
+        assert!(ui.scroll_source_drag());
+        ui.render(&mut c);
+    }
+    assert!(!ui.scroll_source_drag());
+    let action = ui.finish_source_drag(bottom.cx(), bottom.b()).unwrap();
+    assert_eq!(ui.action(action, ""), Effect::Persist);
+    let last = before.len() - 1;
+    assert_eq!(ui.doc.scene().layers[..last], before[1..]);
+    assert_eq!(ui.doc.scene().layers[last], before[0]);
+    assert_eq!(ui.selected, Some(SourceId::Layer(last)));
+    ui.render(&mut c);
+    press_row(&mut ui, last);
+    ui.motion(top.cx(), top.y + 2.);
+    while ui.scroll_source_drag() {
+        ui.render(&mut c);
+    }
+    let action = ui.finish_source_drag(top.cx(), top.y).unwrap();
+    ui.action(action, "");
+    assert_eq!(ui.source_offset, 0);
+    assert_eq!(ui.doc.scene().layers, before);
+}
+
+#[test]
+fn source_clicks_outside_drops_locks_and_live_controls_preserve_order() {
+    let mut ui = Editor::new(Studio::default());
+    ui.select_target(camera());
+    ui.action(Action::TogglePreview, "");
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.render(&mut c);
+    let before = ui.doc.scene().layers.clone();
+    let cam = row(&ui, 0);
+    let display = row(&ui, 1);
+    for a in [
+        Action::Visible(0),
+        Action::Lock(0),
+        Action::Open(Page::LayerOptions(0)),
+    ] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        assert!(!ui.press(a, r.cx(), r.cy()));
+    }
+    press_row(&mut ui, 0);
+    assert_eq!(ui.finish_source_drag(cam.cx(), cam.cy() + 2.), None);
+    press_row(&mut ui, 0);
+    ui.motion(display.cx(), display.b());
+    assert_eq!(ui.finish_source_drag(cam.x - 20., display.b()), None);
+    assert_eq!(ui.doc.scene().layers, before);
+    ui.action(Action::Lock(0), "");
+    let select = Action::Select(SourceId::Video(0));
+    assert!(!ui.press(select, cam.cx(), cam.cy()));
+    assert_eq!(ui.action(Action::Reorder(0, 1), ""), Effect::None);
+    ui.action(Action::Lock(0), "");
+    press_row(&mut ui, 0);
+    let action = ui.finish_source_drag(display.cx(), display.cy()).unwrap();
+    assert_eq!(ui.action(action, ""), Effect::Persist);
+    assert_eq!(ui.selected, Some(SourceId::Video(1)));
+    assert_eq!(ui.doc.scene().layers[1], before[0]);
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    ui.render(&mut c);
+    assert!(!ui.press(select, cam.cx(), cam.cy()));
+    assert_eq!(ui.action(Action::Reorder(1, 0), ""), Effect::None);
+    assert_eq!(ui.doc.scene().layers[1], before[0]);
 }
 
 #[test]

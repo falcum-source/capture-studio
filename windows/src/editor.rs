@@ -183,6 +183,7 @@ pub enum Action {
     Visible(usize),
     Lock(usize),
     Move(usize, bool),
+    Reorder(usize, usize),
     Picture,
     AddFeed(Feed),
     Simulate,
@@ -224,8 +225,15 @@ pub struct Hit {
     pub area: Rect,
     pub action: Action,
 }
+pub(crate) const LIST_ROW: f32 = 28.;
+
 #[derive(Clone, Copy)]
 pub enum Drag {
+    SourceRow {
+        from: usize,
+        start_y: f32,
+        pointer: Option<(f32, f32)>,
+    },
     Control {
         action: Action,
         from: Rect,
@@ -347,6 +355,7 @@ pub struct Editor {
     pub selected: Option<SourceId>,
     pub scene_offset: usize,
     pub source_offset: usize,
+    pub(crate) source_rows: Rect,
     pub rows: usize,
     pub hits: Vec<Hit>,
     pub hover: Option<Action>,
@@ -430,6 +439,7 @@ impl Editor {
             page: Page::Studio,
             selected: None,
             source_offset: 0,
+            source_rows: Rect::default(),
             rows: 4,
             hits: Vec::with_capacity(64),
             hover: None,
@@ -1303,20 +1313,10 @@ impl Editor {
                 item.locked = !item.locked;
             }
             Move(i, up) => {
-                let other = if up {
-                    i.saturating_sub(1)
-                } else {
-                    (i + 1).min(doc.scene().layers.len() - 1)
-                };
-                doc.scene_mut().layers.swap(i, other);
-                self.selected = Some(doc.scene().layers[other].id(other));
-                self.source_offset = self
-                    .source_offset
-                    .min(other)
-                    .max((other + 1).saturating_sub(self.rows));
-                self.open(Page::Studio);
-                return Effect::Persist;
+                let to = i.saturating_add_signed(if up { -1 } else { 1 });
+                return self.move_source(i, to);
             }
+            Reorder(from, to) => return self.move_source(from, to),
             AddFeed(feed) => {
                 let anchor = if feed == Feed::Chat { 6 } else { 1 };
                 if self.page != Page::AddSource || !doc.scene_mut().add_feed(feed, anchor) {
@@ -1358,6 +1358,37 @@ impl Editor {
             Effect::Persist
         }
     }
+    fn move_source(&mut self, from: usize, to: usize) -> Effect {
+        let layers = &mut self.doc.scene_mut().layers;
+        if self.draft.is_some()
+            || from == to
+            || to >= layers.len()
+            || layers.get(from).is_none_or(|layer| layer.locked)
+        {
+            return Effect::None;
+        }
+        // Move the entire layer, including both layouts. Keep cached preview
+        // information with its input until the next paint reconciles readers.
+        fn move_item<T>(items: &mut [T], from: usize, to: usize) {
+            if from < to {
+                items[from..=to].rotate_left(1);
+            } else {
+                items[to..=from].rotate_right(1);
+            }
+        }
+        move_item(layers, from, to);
+        move_item(&mut self.video_status, from, to);
+        for frames in &mut self.layer_frames {
+            if frames.len() == layers.len() {
+                move_item(frames, from, to);
+            }
+        }
+        let id = layers[to].id(to);
+        self.select_source(id);
+        self.open(Page::Studio);
+        Effect::Persist
+    }
+
     pub fn select_source(&mut self, id: SourceId) {
         let row = match id {
             SourceId::Video(i) | SourceId::Layer(i) => i,
@@ -1394,13 +1425,32 @@ impl Editor {
             self.motion(x, y);
             return true;
         }
-        if self.page != Page::Studio || self.live.is_some() || !self.doc.preview {
+        if self.page != Page::Studio || self.live.is_some() {
+            return false;
+        }
+        if let Action::Select(id) = a {
+            if self.source_rows.contains(x, y) && self.hit(x, y) == Some(a) {
+                let (SourceId::Video(from) | SourceId::Layer(from)) = id;
+                let layers = &self.doc.scene().layers;
+                if layers.len() < 2 || layers.get(from).is_none_or(|l| l.locked) {
+                    return false;
+                }
+                self.notice("", false);
+                self.select_source(id);
+                self.drag = Some(Drag::SourceRow {
+                    from,
+                    start_y: y,
+                    pointer: None,
+                });
+                return true;
+            }
+        }
+        if !self.doc.preview {
             return false;
         }
         let (id, handle) = match a {
             Action::Select(id) => {
-                // A Sources row selects without starting a drag. A canvas hit
-                // also chooses the layout before we read its source bounds.
+                // Choose the canvas before reading its source bounds.
                 let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) else {
                     return false;
                 };
@@ -1451,6 +1501,15 @@ impl Editor {
 
     pub fn motion(&mut self, x: f32, y: f32) {
         match self.drag {
+            Some(Drag::SourceRow {
+                start_y,
+                ref mut pointer,
+                ..
+            }) => {
+                if pointer.is_some() || (y - start_y).abs() >= 4. {
+                    *pointer = Some((x, y));
+                }
+            }
             Some(Drag::Control {
                 action: Action::Style(slider),
                 from,
@@ -1499,6 +1558,61 @@ impl Editor {
             _ => {}
         }
     }
+    fn row_drag(&self) -> Option<(usize, f32)> {
+        let Drag::SourceRow {
+            from,
+            pointer: Some((x, y)),
+            ..
+        } = self.drag?
+        else {
+            return None;
+        };
+        self.source_rows.contains(x, y).then_some((from, y))
+    }
+
+    /// The line and the committed move use the same gap between rows.
+    pub(crate) fn source_drop(&self) -> Option<(Action, f32)> {
+        let (from, y) = self.row_drag()?;
+        let top = self.source_rows.y;
+        let row = ((y - top) / LIST_ROW).floor() as usize;
+        let index = self.source_offset + row;
+        let centre = top + (row as f32 + 0.5) * LIST_ROW;
+        let below = y > centre || (y == centre && index > from);
+        // The small space below the last complete row is part of its drop zone.
+        let end = (self.source_offset + self.rows).min(self.doc.scene().layers.len());
+        let gap = (index + usize::from(below)).min(end);
+        // Taking the dragged row out shifts every gap below it up by one.
+        let to = gap - usize::from(gap > from);
+        let line = top + gap.checked_sub(self.source_offset)? as f32 * LIST_ROW;
+        (to != from).then_some((Action::Reorder(from, to), line))
+    }
+
+    pub fn finish_source_drag(&mut self, x: f32, y: f32) -> Option<Action> {
+        if !matches!(self.drag, Some(Drag::SourceRow { .. })) {
+            return None;
+        }
+        self.motion(x, y);
+        let target = self.source_drop();
+        self.drag = None;
+        target.map(|(action, _)| action)
+    }
+
+    pub fn scroll_source_drag(&mut self) -> bool {
+        let Some((_, y)) = self.row_drag() else {
+            return false;
+        };
+        let max = self.doc.scene().layers.len().saturating_sub(self.rows);
+        let bottom = self.source_rows.y + self.rows as f32 * LIST_ROW;
+        if y < self.source_rows.y + 10. && self.source_offset > 0 {
+            self.source_offset -= 1;
+        } else if y > bottom - 10. && self.source_offset < max {
+            self.source_offset += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
