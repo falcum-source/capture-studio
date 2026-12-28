@@ -117,6 +117,26 @@ fn recording_survives_replay_failure_and_remains_seekable() {
 }
 
 #[test]
+fn each_replay_confirmation_allows_an_immediate_new_save() {
+    let dir = scratch("rapid-saves");
+    let (notes, rx) = bounded(1);
+    let stats = Arc::<Counters>::default();
+    let mut r = Recorder::open(dir.clone(), false, 15, quality(), stats.clone(), notes).unwrap();
+    r.accept(Kind::Config, 0, 0, &[1, 2, 3]).unwrap();
+    r.accept(Kind::Key, 0, 1_000_000, &[1]).unwrap();
+    for i in 1..=8 {
+        stats.save.store(true, Relaxed);
+        r.accept(Kind::Key, i * 1_000_000, 1_000_000, &[2]).unwrap();
+        let msg = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(!stats.exporting.load(Relaxed));
+        assert!(dir.join(msg.strip_prefix("Saved ").unwrap()).is_file());
+    }
+    r.finish().unwrap();
+    assert_eq!(dir.read_dir().unwrap().count(), 8);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn flush_pending_clip_on_stop() {
     let dir = scratch("stop");
     let (notes, rx) = bounded(8);

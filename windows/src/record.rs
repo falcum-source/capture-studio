@@ -216,11 +216,13 @@ impl Ring {
         stats.exporting.store(true, Relaxed);
         match thread::Builder::new().name("replay".into()).spawn(move || {
             let result = export(movie, files, &initial, base);
+            // Once the completion message is visible, the next request must
+            // be able to start, even if this thread is immediately preempted.
+            state.exporting.store(false, Relaxed);
             let _ = notes.try_send(match result {
                 Ok(name) => format!("Saved {name}"),
                 Err(_) => "Couldn’t save replay. Check disk space.".into(),
             });
-            state.exporting.store(false, Relaxed);
         }) {
             Ok(h) => self.export = Some(h),
             Err(e) => {
