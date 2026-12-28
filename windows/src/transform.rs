@@ -10,6 +10,14 @@ pub enum SourceId {
     Layer(usize),
 }
 
+impl SourceId {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Video(i) | Self::Layer(i) => i,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     TopLeft,
@@ -272,5 +280,89 @@ impl SourceDrag {
             width: width / stage.w,
             crop,
         }
+    }
+}
+
+/// Transform from the same mouse-down geometry on every pointer event. A
+/// member hitting a limit stops the whole selection on that axis.
+pub(crate) fn transform_selection(
+    items: &[(SourceDrag, Placement)],
+    bounds: Rect,
+    layers: &mut [crate::studio::Layer],
+    mut dx: f32,
+    mut dy: f32,
+    alt: bool,
+) {
+    let drag = items[0].0;
+    let stage = drag.stage;
+    let mut scale = 1.;
+    if items.len() > 1 {
+        if let Some(handle) = drag.handle {
+            let (sx, sy) = handle.axes();
+            let (vx, vy) = (sx * bounds.w, sy * bounds.h);
+            let requested = 1. + (dx * vx + dy * vy) / (vx * vx + vy * vy);
+            let (ax, ay) = (bounds.cx() - vx / 2., bounds.cy() - vy / 2.);
+            // Intersect the permitted scales about the fixed opposite handle.
+            let (mut min, mut max) = (0_f32, f32::INFINITY);
+            for (item, _) in items {
+                let r = item.frame.visible;
+                let video = matches!(item.id, SourceId::Video(_));
+                let limit = if video { MAX_ZOOM } else { 1. };
+                min = min.max(0.04 * stage.w / r.w).max(10. / r.h);
+                max = max
+                    .min(limit * stage.w / item.frame.full.w)
+                    .min(limit * stage.h / item.frame.full.h);
+                for (start, end, anchor, lo, hi) in [
+                    (r.x, r.r(), ax, stage.x, stage.r()),
+                    (r.y, r.b(), ay, stage.y, stage.b()),
+                ] {
+                    // Overlays stay inside. For video keep a reachable strip,
+                    // just as when dragging an individual input.
+                    let strip = 0.05 * (hi - lo);
+                    let limits = if video && end - start >= strip {
+                        [
+                            (end - lo - strip, anchor - end),
+                            (hi - strip - start, start - anchor),
+                        ]
+                    } else {
+                        [(start - lo, anchor - start), (hi - end, end - anchor)]
+                    };
+                    for (space, rate) in limits {
+                        if rate > 0. {
+                            max = max.min(1. + space / rate);
+                        } else if rate < 0. {
+                            min = min.max(1. + space / rate);
+                        }
+                    }
+                }
+            }
+            scale = requested.clamp(min.min(1.), max.max(1.));
+            dx = ax * (1. - scale);
+            dy = ay * (1. - scale);
+        } else {
+            for (item, _) in items {
+                let r = item.frame.visible;
+                let mut moved = rect(r.x + dx, r.y + dy, r.w, r.h);
+                constrain(&mut moved, stage, matches!(item.id, SourceId::Video(_)));
+                dx = (moved.x - r.x).clamp(dx.min(0.), dx.max(0.));
+                dy = (moved.y - r.y).clamp(dy.min(0.), dy.max(0.));
+            }
+        }
+    }
+    for &(item, original) in items {
+        let r = item.frame.visible;
+        let pos = if dx == 0. && dy == 0. && scale == 1. {
+            original // A click must leave auto-fit intact.
+        } else if items.len() == 1 {
+            item.placement(dx, dy, alt)
+        } else {
+            Placement {
+                x: (r.x * scale + dx - stage.x) / stage.w,
+                y: (r.y * scale + dy - stage.y) / stage.h,
+                width: item.frame.full.w * scale / stage.w,
+                crop: item.crop,
+            }
+        };
+        layers[item.id.index()].positions[drag.side] = pos;
     }
 }

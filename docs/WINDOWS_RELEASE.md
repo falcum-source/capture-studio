@@ -1,8 +1,9 @@
-# Capture Studio 0.1.29 for Windows
+# Capture Studio 0.1.30 for Windows
 
-- Drag rows in **Sources** before capture to choose what appears in front. Drop **Chat overlay** below **Cam Link 4K** and above **Primary display** to keep the camera in front of chat.
-- The line shows where the source will land. Hold near either end of a long list to scroll. Press **Esc** or drop outside the list to cancel.
-- The scene saves the order for both canvases. Each source keeps its position, size, crop and visibility.
+- Press **Ctrl+Z** to undo a canvas change. **Shift+Z** and **Ctrl+Shift+Z** redo it. A drag counts as one change, including when you reorder a row in **Sources**.
+- **Shift-click** on the canvas or in **Sources** to select multiple sources. Drag or resize them together. Hidden and locked sources stay in place.
+- Choose **Group** or press **Ctrl+G** to save a group in the scene. The **G1**, **G2** and other labels show which sources belong together. Choose **Ungroup** or press **Ctrl+Shift+G** to separate them.
+- You can also find these commands in **Edit** before starting capture.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
