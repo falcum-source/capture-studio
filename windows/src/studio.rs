@@ -364,6 +364,7 @@ pub struct Studio {
     layered_video: bool,
     #[serde(default)]
     wrapped_chat: bool,
+    #[serde(default, deserialize_with = "crate::panels::Layout::read")]
     pub panels: crate::panels::Layout,
     pub transition: Transition,
     pub scenes: Vec<Scene>,

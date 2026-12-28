@@ -213,7 +213,9 @@ fn legacy_settings_and_duplicate_slot_order_do_not_lose_panels() {
     doc["active"] = 0.into();
     doc["scenes"][0]["name"] = "Facecam".into();
     doc["panels"]["order"][0] = "Controls".into();
-    for data in [doc.clone(), {
+    let mut unknown = doc.clone();
+    unknown["panels"]["order"][0] = "FuturePanel".into();
+    for data in [doc.clone(), unknown, {
         doc.as_object_mut().unwrap().remove("panels");
         doc
     }] {

@@ -89,6 +89,12 @@ impl Default for Layout {
 }
 
 impl Layout {
+    // A newer build may add panels. Unsupported layouts must not reset scenes,
+    // output settings or shortcuts when reading the rest of the studio file.
+    pub(crate) fn read<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(input)?;
+        Ok(serde_json::from_value(value).unwrap_or_default())
+    }
     pub fn normalise(&mut self) {
         if !Panel::ALL.iter().all(|p| self.order.contains(p)) {
             self.order = Panel::ALL;

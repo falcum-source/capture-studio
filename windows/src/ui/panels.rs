@@ -94,6 +94,12 @@ impl View<'_> {
         if matches!(panel, Scenes | Sources) {
             let scenes = panel == Scenes;
             let rows = (((r.h - LIST_TOP - 2.) / LIST_ROW).floor() as usize).max(1);
+            // Keep a visible selection in view when docking a tall list.
+            let (old_rows, first, selected) = if scenes {
+                (ui.scene_rows, ui.scene_offset, Some(ui.doc.active))
+            } else {
+                (ui.rows, ui.source_offset, ui.selected.map(|id| id.index()))
+            };
             let (total, offset) = if scenes {
                 ui.scene_rows = rows;
                 (ui.doc.scenes.len(), &mut ui.scene_offset)
@@ -101,6 +107,11 @@ impl View<'_> {
                 ui.rows = rows;
                 (ui.doc.scene().layers.len(), &mut ui.source_offset)
             };
+            if let Some(selected) =
+                selected.filter(|i| (first + rows..first + old_rows).contains(i))
+            {
+                *offset = selected + 1 - rows;
+            }
             let max = total.saturating_sub(rows);
             *offset = (*offset).min(max);
             if *offset < max {

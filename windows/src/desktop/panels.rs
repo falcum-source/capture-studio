@@ -34,7 +34,13 @@ unsafe fn on_screen(mut b: Bounds) -> Bounds {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let monitor = MonitorFromPoint(POINT { x: b.x, y: b.y }, MONITOR_DEFAULTTONEAREST);
+    let saved = RECT {
+        left: b.x,
+        top: b.y,
+        right: b.x.saturating_add(b.w.max(1)),
+        bottom: b.y.saturating_add(b.h.max(1)),
+    };
+    let monitor = MonitorFromRect(&saved, MONITOR_DEFAULTTONEAREST);
     if GetMonitorInfoW(monitor, &mut info).as_bool() {
         let r = info.rcWork;
         b.w = b.w.max(236).min(r.right - r.left);
@@ -179,17 +185,20 @@ impl Window {
                 } else {
                     saved
                 };
-                if self.show_panel(panel, on_screen(b)).is_err() {
+                let b = if self.panels[panel as usize].is_none() {
+                    on_screen(b)
+                } else {
+                    b
+                };
+                if self.show_panel(panel, b).is_err() {
                     self.ui.doc.panels.apply(Command::Dock(panel));
                     self.ui.notice(
                         "Couldn’t open a separate window. The panel is docked.",
                         true,
                     );
-                } else if saved.w == 0 {
-                    self.ui
-                        .doc
-                        .panels
-                        .apply(Command::Float(panel, on_screen(b)));
+                    let _ = InvalidateRect(self.h, None, false);
+                } else if saved != b {
+                    self.ui.doc.panels.apply(Command::Float(panel, b));
                 }
             } else if let Some(f) = slot.take() {
                 let _ = DestroyWindow(f.h);
@@ -309,8 +318,8 @@ impl Window {
                 if self.ui.doc.panels.position(panel) == Position::Docked {
                     let _ = ShowWindow(f.h, SW_HIDE);
                 } else {
-                    // Keep the drop marker visible below the floating window.
-                    b.y -= b.h;
+                    // Leave the pointer and the top of the insertion mark visible.
+                    b.y += (40. * self.scale) as i32;
                     place(f.h, b);
                     self.sync_panel_visibility(false);
                 }
