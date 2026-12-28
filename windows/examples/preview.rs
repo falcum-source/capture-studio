@@ -58,6 +58,12 @@ fn main() {
             Page::Audience(capture_studio::audience::Tab::Accounts),
         ),
         (
+            "direct",
+            920,
+            560,
+            Page::Audience(capture_studio::audience::Tab::Direct),
+        ),
+        (
             "on-stream",
             1180,
             720,

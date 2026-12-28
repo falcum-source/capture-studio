@@ -1,4 +1,4 @@
-# Capture Studio 0.1.33 for Windows
+# Capture Studio 0.1.34 for Windows
 
 - The preview and audio meters keep moving while you drag or resize studio windows, even if you hold the mouse still.
 - Switch to another app and the preview, elapsed time and bitrate keep updating. Minimizing the studio still pauses the preview to save power.

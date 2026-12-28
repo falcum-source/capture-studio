@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const TWITCH: &str = "app.capturestudio/audience/twitch";
 const YOUTUBE: &str = "app.capturestudio/audience/youtube";
+const STREAMERBOT: &str = "app.capturestudio/audience/streamerbot";
 static VAULT: Mutex<()> = Mutex::new(());
 
 pub fn twitch() -> Option<Login> {
@@ -46,6 +47,15 @@ fn renew(old: &Login, login: &Login) -> bool {
 pub fn google() -> Option<String> {
     String::from_utf8(secrets::read(YOUTUBE)?).ok()
 }
+pub fn bot_password() -> Option<String> {
+    String::from_utf8(secrets::read(STREAMERBOT)?).ok()
+}
+pub fn set_bot_password(password: Option<String>) -> bool {
+    match password {
+        Some(value) => secrets::write(STREAMERBOT, &mut value.into_bytes()).is_ok(),
+        None => secrets::remove(STREAMERBOT),
+    }
+}
 pub fn save_google(key: &str) -> bool {
     (16..=256).contains(&key.len())
         && key
@@ -73,6 +83,9 @@ pub fn set_owner(slot: usize, owner: Option<&Owner>) -> bool {
     }
 }
 pub fn listen(board: Shared, settings: &Settings) -> Connection {
+    if let Some(bot) = &settings.streamerbot {
+        return Connection::streamerbot(board, bot.clone(), bot_password());
+    }
     let login = if settings.twitch { twitch() } else { None };
     if settings.twitch && login.is_none() {
         if let Ok(mut b) = board.lock() {
@@ -115,7 +128,7 @@ pub fn produce(
     let mut art = None;
     let mut renderer = capture_studio::audience::chat::ChatRenderer::default();
     let mut emotes = settings
-        .twitch
+        .includes_twitch()
         .then(capture_studio::audience::network::Emotes::start)
         .flatten();
     while !state.control.stop.load(Relaxed) {
