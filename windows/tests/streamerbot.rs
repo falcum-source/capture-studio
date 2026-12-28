@@ -81,7 +81,7 @@ fn receive(ws: &mut Socket) -> Value {
     serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
 }
 
-fn setup(password: Option<&str>, auth: bool) -> (Connection, Socket) {
+fn setup(password: Option<&str>, auth: bool) -> (Connection, TcpListener, Socket) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = StreamerBot {
         port: server.local_addr().unwrap().port(),
@@ -89,7 +89,27 @@ fn setup(password: Option<&str>, auth: bool) -> (Connection, Socket) {
     };
     let connection =
         Connection::streamerbot(Default::default(), config, password.map(str::to_owned));
-    let tcp = server.accept().unwrap().0;
+    let socket = accept(&server, auth);
+    (connection, server, socket)
+}
+
+fn accept(server: &TcpListener, auth: bool) -> Socket {
+    server.set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    let tcp = loop {
+        match server.accept() {
+            Ok((tcp, _)) => break tcp,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "no WebSocket client"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    tcp.set_nonblocking(false).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut socket = tungstenite::accept(tcp).unwrap();
     let mut hello = json!({"request":"Hello","info":{"name":"Streamer.bot"}});
@@ -97,7 +117,7 @@ fn setup(password: Option<&str>, auth: bool) -> (Connection, Socket) {
         hello["authentication"] = json!({"salt":"c2FsdA==","challenge":"Y2hhbGxlbmdl"});
     }
     send(&mut socket, hello);
-    (connection, socket)
+    socket
 }
 
 fn subscribed(ws: &mut Socket) {
@@ -142,7 +162,7 @@ fn emit(ws: &mut Socket, source: &str, tag: &str, data: Value) {
 
 #[test]
 fn authenticated_events_reach_overlays_once_and_respect_moderation() {
-    let (connection, mut ws) = setup(Some("example password"), true);
+    let (connection, _, mut ws) = setup(Some("example password"), true);
     let proof = receive(&mut ws);
     assert_eq!(proof["request"], "Authenticate");
     assert_eq!(
@@ -209,7 +229,7 @@ fn authenticated_events_reach_overlays_once_and_respect_moderation() {
 
 #[test]
 fn unauthenticated_counts_are_concurrent_and_clear_on_disconnect() {
-    let (connection, mut ws) = setup(None, false);
+    let (connection, server, mut ws) = setup(None, false);
     subscribed(&mut ws);
     emit(
         &mut ws,
@@ -237,11 +257,21 @@ fn unauthenticated_counts_are_concurrent_and_clear_on_disconnect() {
     wait(&connection, |b| {
         b.page(false, 0).viewers().is_none() && b.channels[0].status.contains("retrying")
     });
+    // Restart with authentication advertised but optional for read-only subscriptions.
+    let mut restarted = accept(&server, true);
+    subscribed(&mut restarted);
+    emit(
+        &mut restarted,
+        "Twitch",
+        "ViewerCountUpdate",
+        json!({"viewers":0}),
+    );
+    wait(&connection, |b| b.page(false, 0).viewers() == Some(0));
 }
 
 #[test]
 fn password_errors_are_local_and_do_not_subscribe_after_rejection() {
-    let (connection, mut ws) = setup(Some("wrong"), true);
+    let (connection, _, mut ws) = setup(Some("wrong"), true);
     let auth = receive(&mut ws);
     send(
         &mut ws,
@@ -251,4 +281,57 @@ fn password_errors_are_local_and_do_not_subscribe_after_rejection() {
         b.channels[0].status == "Check WebSocket password"
     });
     assert!(ws.read().is_err());
+}
+
+#[test]
+fn subscriptions_gifts_and_raids_use_the_existing_designer_rules() {
+    let (connection, _, mut ws) = setup(None, false);
+    subscribed(&mut ws);
+    for (platform, tag, data) in [
+        (
+            "Twitch",
+            "ReSub",
+            json!({"displayName":"A","cumulativeMonths":6}),
+        ),
+        ("Twitch", "GiftBomb", json!({"displayName":"B","gifts":3})),
+        (
+            "Twitch",
+            "GiftSub",
+            json!({"displayName":"B","fromSubBomb":true}),
+        ),
+        (
+            "Twitch",
+            "Cheer",
+            json!({"displayName":"C","isAnonymous":true,"bits":10}),
+        ),
+        (
+            "Twitch",
+            "Raid",
+            json!({"from_broadcaster_user_name":"D","viewers":23}),
+        ),
+        ("YouTube", "NewSubscriber", json!({"user":{"name":"E"}})),
+        ("YouTube", "NewSponsor", json!({"user":{"name":"F"}})),
+        (
+            "YouTube",
+            "MembershipGift",
+            json!({"user":{"name":"G"},"count":4}),
+        ),
+        (
+            "YouTube",
+            "SuperSticker",
+            json!({"user":{"name":"H"},"amount":"$2"}),
+        ),
+    ] {
+        emit(&mut ws, platform, tag, data);
+    }
+    wait(&connection, |b| {
+        b.alerts.back().is_some_and(|l| l.kind == 9)
+    });
+    let b = connection.board.lock().unwrap();
+    assert_eq!(
+        b.alerts.iter().map(|l| l.kind).collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 7, 8, 9]
+    );
+    assert_eq!(b.alerts[2].name, "Anonymous");
+    assert_eq!(b.alerts[3].name, "D");
 }
