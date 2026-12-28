@@ -560,7 +560,10 @@ impl Window {
             return;
         };
         self.stop_meter();
-        self.close_preview();
+        // Release exclusive readers, keeping the last composition during startup.
+        if let Some(preview) = &mut self.preview {
+            preview.release_inputs();
+        }
         self.sync_visibility(true);
         match Capture::start(
             self.h.0 as usize,
@@ -591,6 +594,7 @@ impl Window {
                 }
             }
             Err(e) => {
+                self.close_preview();
                 self.ui.notice(&e, true);
             }
         }
@@ -708,7 +712,10 @@ impl Window {
         if !self.ui.update_meters(peaks, missed) {
             return;
         }
-        if !matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
+        if !matches!(
+            self.ui.page,
+            Page::Studio | Page::PreviewMenu(..) | Page::LiveAudio | Page::Audio
+        ) {
             return;
         }
         let hwnd = self.input_window();
@@ -800,6 +807,7 @@ impl Window {
         let Some(mut c) = self.capture.take() else {
             return;
         };
+        self.close_preview();
         self.stop_meter();
         self.timer(false);
         self.tray(false);
@@ -969,7 +977,7 @@ impl Window {
         }
     }
     unsafe fn preview_config(&self) -> Option<PreviewConfig> {
-        if self.capture.is_some() || IsIconic(self.h).as_bool() {
+        if IsIconic(self.h).as_bool() {
             return None;
         }
         self.ui.preview_config()
@@ -977,6 +985,7 @@ impl Window {
     unsafe fn close_preview(&mut self) {
         let _ = KillTimer(self.h, REOPEN);
         self.preview = None;
+        self.ui.live_tiles = None;
         self.preview_request = None;
         self.ui.preview = Preview::Paused;
         self.preview_sources.clear();
@@ -988,6 +997,7 @@ impl Window {
         let attempts = self.retries;
         let _ = KillTimer(self.h, REOPEN);
         self.preview = None;
+        self.ui.live_tiles = None;
         self.ui.preview = Preview::Failed;
         self.retries = attempts + 1;
         if let Some(&delay) = [400, 1200, 3000].get(attempts) {
@@ -1005,6 +1015,14 @@ impl Window {
         if self.preview_config().is_none() {
             self.close_preview();
             return;
+        }
+        if let Some(capture) = &self.capture {
+            if self.preview.as_ref().is_none_or(|p| !p.is_live()) {
+                if capture.state.preview.device.get().is_some() {
+                    self.redraw();
+                }
+                return;
+            }
         }
         let focused = GetForegroundWindow() == self.input_window();
         let Some(preview) = &mut self.preview else {
@@ -1034,6 +1052,22 @@ impl Window {
             .scene()
             .visible_videos()
             .eq(self.preview_sources.iter().map(|(i, v)| (*i, v)));
+        let feed = self.capture.as_ref().map(|c| &c.state.preview);
+        if feed.is_some_and(|f| f.device.get().is_none()) {
+            if changed || self.preview.is_none() {
+                self.preview = None;
+                self.ui.preview = Preview::Starting;
+            }
+            return;
+        }
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.is_live() != feed.is_some())
+        {
+            self.preview = None;
+            self.ui.preview = Preview::Paused;
+        }
         if changed {
             self.preview_sources = self
                 .ui
@@ -1053,7 +1087,9 @@ impl Window {
             return;
         }
         let plan = self.plan();
-        if let Ok(mut preview) = crate::preview::Preview::open(self.h, &plan, fps, cursor, lines) {
+        if let Ok(mut preview) =
+            crate::preview::Preview::open(self.h, &plan, fps, cursor, lines, feed.cloned())
+        {
             preview.sync(plan, &mut self.ui);
             self.ui.preview_stats = Default::default();
             self.ui.preview_stats.target = fps;
@@ -1607,7 +1643,7 @@ impl Window {
             self.ui.audience.chat_preview.take();
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
         }
-        if old_page != self.ui.page {
+        if old_page != self.ui.page && !matches!(old_page, Page::PreviewMenu(..)) {
             if self.meter.is_some() {
                 self.stop_meter();
             }
@@ -1831,6 +1867,13 @@ impl Window {
         let y = ((l.0 >> 16) as i16) as f32 / self.scale;
         let hit = self.ui.hit(x, y);
         match msg {
+            WM_RBUTTONUP => {
+                if self.ui.preview_menu(x, y) {
+                    self.redraw();
+                } else if matches!(self.ui.page, Page::PreviewMenu(..)) {
+                    self.act(Action::Close);
+                }
+            }
             WM_LBUTTONDOWN => {
                 self.ui.focus = None;
                 let _ = SetFocus(self.input_window());
@@ -1978,12 +2021,15 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             return DefWindowProcW(h,msg,w,l);
         }
-        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
+        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
         WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
             with_window(|window| {
+                if !active && matches!(window.ui.page, Page::PreviewMenu(..)) {
+                    window.ui.action(Action::Close, "");
+                }
                 window.timer(active);
                 if active {
                     window.tick();
@@ -2142,13 +2188,14 @@ pub fn run() -> Result<()> {
                 let simulation = window.ui.simulation.is_some()
                     && window.capture.is_none()
                     && !IsIconic(window.h).as_bool();
-                let visual = window.preview.is_some() || designer || simulation || chat.is_some();
+                let preview = window.preview.is_some() || window.ui.preview == Preview::Starting;
+                let visual = preview || designer || simulation || chat.is_some();
                 if let Some(missed) = frames.take(now, visual, window.meters_active) {
                     // Submit the bars before polling potentially slow video sources.
                     if window.meters_active {
                         window.meters(missed);
                     }
-                    if window.preview.is_some() {
+                    if preview {
                         window.preview_tick(missed);
                     }
                     if simulation && window.ui.simulation_tick(now) {

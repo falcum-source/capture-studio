@@ -12,6 +12,7 @@ use tiny_skia::Pixmap;
 pub enum Page {
     Studio,
     Menu(usize),
+    PreviewMenu(i32, i32),
     Targets,
     Browser,
     Obs(crate::obs::Tab),
@@ -337,6 +338,7 @@ pub struct Editor {
     pub obs: crate::obs::Workspace,
     pub audience: crate::audience::Desk,
     pub simulation: Option<crate::audience::Simulation>,
+    pub live_tiles: Option<std::sync::Arc<crate::audience::Tiles>>,
     pub updates: crate::updates::State,
     pub auto_updates: bool,
     pub microphones: Vec<(String, String)>,
@@ -368,6 +370,7 @@ pub struct Editor {
     pub hits: Vec<Hit>,
     pub hover: Option<Action>,
     pub focus: Option<Action>,
+    pub preview_area: Rect,
     pub stages: [Rect; 2],
     pub(crate) popup: Option<Rect>,
     pub side: usize,
@@ -407,7 +410,7 @@ pub fn picture(path: &Path) -> Option<Pixmap> {
 }
 impl Editor {
     pub fn preview_config(&self) -> Option<PreviewConfig> {
-        (self.doc.preview && self.live.is_none()).then_some(PreviewConfig {
+        self.doc.preview.then_some(PreviewConfig {
             fps: crate::pacing::EDITOR_FPS,
             lines: self.doc.preview_lines,
             cursor: self.doc.cursor,
@@ -434,6 +437,7 @@ impl Editor {
             testing_audio: false,
             audience: Default::default(),
             simulation: None,
+            live_tiles: None,
             pressed: None,
             marker_started: None,
             editing_video: None,
@@ -454,6 +458,7 @@ impl Editor {
             hits: Vec::with_capacity(64),
             hover: None,
             focus: None,
+            preview_area: Rect::default(),
             stages: [Rect::default(); 2],
             popup: None,
             side: 0,
@@ -498,7 +503,7 @@ impl Editor {
             return None;
         }
         let settings = match self.page {
-            Page::Studio => Settings::from_studio(&self.doc),
+            Page::Studio | Page::PreviewMenu(..) => Settings::from_studio(&self.doc),
             Page::Audio if self.testing_audio => {
                 let mut s = Settings::from_studio(self.draft.as_ref()?);
                 s.device &= self.audio_tab == 0;
@@ -563,6 +568,21 @@ impl Editor {
             .find(|(p, _)| p == path)
             .and_then(|(_, v)| v.as_ref())
     }
+    pub fn preview_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.draft.is_some()
+            || self.drag.is_some()
+            || !matches!(self.page, Page::Studio | Page::PreviewMenu(..))
+            || !self.preview_area.contains(x, y)
+        {
+            return false;
+        }
+        self.page = Page::PreviewMenu(x.round() as i32, y.round() as i32);
+        self.hover = None;
+        self.focus = Some(Action::TogglePreview);
+        self.hits.clear();
+        true
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
         self.hits
             .iter()
@@ -790,12 +810,23 @@ impl Editor {
     }
     fn apply_action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
+        if matches!(self.page, Page::PreviewMenu(..)) {
+            self.page = Page::Studio;
+            self.focus = None;
+            self.hover = None;
+            self.hits.clear();
+            if action == Close {
+                return Effect::Redraw;
+            }
+        }
         let visibility = matches!(action, Visible(i) if i < self.doc.scene().layers.len());
         if self.live.is_some()
             && !visibility
             && !matches!(
                 action,
                 Stop | SaveReplay
+                    | TogglePreview
+                    | RetryPreview
                     | Events
                     | Chat
                     | Mixer(_)
@@ -1111,14 +1142,16 @@ impl Editor {
             HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
             ToggleCursor => doc.cursor = !doc.cursor,
             TogglePreview => {
+                if draft || self.page != Page::Studio {
+                    return Effect::None;
+                }
                 self.simulation = None;
-                if !draft {
-                    self.preview = Preview::Paused;
-                }
+                self.preview = Preview::Paused;
                 doc.preview = !doc.preview;
-                if !draft && !doc.preview {
-                    self.message = "Editor preview off. Capture still uses visible layers.".into();
-                }
+                self.hits.clear();
+                self.hover = None;
+                self.focus = None;
+                return Effect::Persist;
             }
             Layout(vertical) => {
                 if !vertical {
@@ -1659,6 +1692,7 @@ impl Editor {
                         let label = rect(area.x, area.cy() - h / 2., area.w, h);
                         c.tint(label, 0x101212, 218);
                         let message = match other {
+                            VideoStatus::Failed(_) if self.live.is_some() => "Source unavailable",
                             VideoStatus::Failed(code)
                                 if input.kind.video_device() && code == 0x80070005u32 as i32 =>
                             {
@@ -1681,8 +1715,13 @@ impl Editor {
             let frame = layer.positions[side].frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
-                if let Some(sim) = &self.simulation {
-                    if let Some(tile) = sim.tiles.get(feed) {
+                if self.live.is_some() || self.simulation.is_some() {
+                    let tiles = self
+                        .simulation
+                        .as_ref()
+                        .map(|s| &s.tiles)
+                        .or(self.live_tiles.as_deref());
+                    if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
                         let content = tile.content_frame(frame);
                         c.image_region(&tile.bitmap, content.full, content.visible);
                     }

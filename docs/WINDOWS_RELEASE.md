@@ -1,4 +1,4 @@
-# Capture Studio 0.1.31 for Windows
+# Capture Studio 0.1.32 for Windows
 
 - Animated chat names and glow now follow the stream frame rate. The chat designer, simulation and visible popout target 60 fps. Your existing effect choices and animation speeds stay in place.
 - Incoming messages slide and fade smoothly over 200 milliseconds. The overlay reuses existing lines and textures to reduce stutter when new messages arrive.

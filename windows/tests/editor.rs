@@ -379,7 +379,82 @@ fn shortcuts_reject_duplicates_and_follow_the_scene() {
 }
 
 #[test]
-fn capture_hides_preview_and_keeps_mute_and_replay_available() {
+fn preview_context_menu_and_button_work_idle_and_through_each_capture_mode() {
+    use capture_studio::{
+        editor::{Preview, VideoStatus},
+        live::{Live, Mode},
+    };
+    for mode in [
+        None,
+        Some(Mode::Record),
+        Some(Mode::Stream),
+        Some(Mode::Buffer),
+    ] {
+        let mut ui = Editor::new(Studio::default());
+        ui.doc.vertical = true;
+        ui.doc.replay = 2;
+        ui.selected = Some(SourceId::Video(0));
+        ui.live = mode.map(|m| Live::new(m, &ui.doc));
+        let mut c = Canvas::new(1380, 840, 1.5);
+        let original = serde_json::to_string(&ui.doc).unwrap();
+        let toggle = Action::TogglePreview;
+        for side in 0..2 {
+            ui.preview = Preview::Visible;
+            ui.video_status.fill(VideoStatus::Ready(16. / 9.));
+            ui.render(&mut c);
+            assert!(ui.area(toggle).is_none());
+            let stage = ui.stages[side];
+            let region = ui.preview_area;
+            let controls = ui.area(Action::Gain(1)).unwrap();
+            assert!(!ui.preview_menu(controls.cx(), controls.cy()));
+            if mode.is_some() {
+                assert!(ui.hit(stage.cx(), stage.cy()).is_none());
+                assert!(ui.area(Action::Resize(Handle::TopRight)).is_none());
+                assert!(ui.area(Action::Stop).is_some());
+            }
+            assert!(ui.preview_menu(stage.cx(), stage.cy()));
+            ui.render(&mut c);
+            assert!(ui.preview_overlays(&c)[side].unwrap().popup.is_some());
+            assert_eq!(ui.hit(controls.cx(), controls.cy()), Some(Action::Close));
+            assert_eq!(ui.action(Action::Close, ""), Effect::Redraw);
+            assert!(ui.doc.preview);
+
+            assert!(ui.preview_menu(region.r() - 1., region.b() - 1.));
+            ui.render(&mut c);
+            let item = ui.area(toggle).unwrap();
+            assert!(item.r() <= region.r() && item.b() <= region.b());
+            assert_eq!(ui.hit(item.cx(), item.cy()), Some(toggle));
+            assert_eq!(ui.action(toggle, ""), Effect::Persist);
+            assert_eq!(ui.page, Page::Studio);
+            ui.render(&mut c);
+            assert_eq!(ui.preview_overlays(&c), [None, None]);
+            assert!(ui.preview_config().is_none());
+            assert_eq!(ui.preview_area, region);
+            assert_eq!(ui.area(Action::Gain(1)), Some(controls));
+            assert_eq!(ui.live.as_ref().map(|l| l.mode), mode);
+            assert!(!Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || 0).preview);
+
+            let button = ui.area(toggle).unwrap();
+            assert!(region.contains(button.cx(), button.cy()));
+            if side == 1 {
+                assert!(ui.preview_menu(region.x + 2., region.y + 2.));
+                ui.render(&mut c);
+                assert_ne!(ui.area(toggle), Some(button));
+            }
+            let enable = ui.area(toggle).unwrap();
+            assert_eq!(ui.hit(enable.cx(), enable.cy()), Some(toggle));
+            assert_eq!(ui.action(toggle, ""), Effect::Persist);
+            assert_eq!(ui.page, Page::Studio);
+            ui.render(&mut c);
+            assert_eq!(ui.stages[side], stage);
+            assert_eq!(ui.live.as_ref().map(|l| l.mode), mode);
+            assert_eq!(serde_json::to_string(&ui.doc).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn capture_keeps_preview_mute_and_replay_available() {
     use capture_studio::{
         editor::Toggle,
         live::{Live, Mode},
@@ -395,7 +470,7 @@ fn capture_hides_preview_and_keeps_mute_and_replay_available() {
     ui.render(&mut c);
     assert!(ui.area(Action::Stop).is_some() && ui.area(Action::SaveReplay).is_some());
     assert!(ui.area(Action::Start(Mode::Record)).is_none());
-    assert!(ui.stages.iter().all(|r| r.w == 0.));
+    assert!(ui.stages[0].w > 0.);
     assert!(ui.area(Action::Layout(true)).is_none());
     assert_eq!(ui.action(Action::Open(Page::Output), ""), Effect::None);
     assert_eq!(ui.action(Action::Toggle(Toggle::Mic), ""), Effect::Persist);
@@ -655,7 +730,7 @@ fn preview_overlays_restore_both_canvases_after_popup_changes() {
 }
 
 #[test]
-fn preview_uses_saved_options_and_yields_to_capture() {
+fn preview_uses_saved_options_through_capture() {
     use capture_studio::{
         editor::Preview,
         live::{Live, Mode},
@@ -666,11 +741,7 @@ fn preview_uses_saved_options_and_yields_to_capture() {
     ui.video_status
         .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
     ui.open(Page::View);
-    for action in [
-        Action::PreviewSize(720),
-        Action::ToggleCursor,
-        Action::TogglePreview,
-    ] {
+    for action in [Action::PreviewSize(720), Action::ToggleCursor] {
         ui.action(action, "");
         assert!(ui.preview == Preview::Visible);
         assert_eq!(ui.preview_config(), Some(initial));
@@ -692,17 +763,17 @@ fn preview_uses_saved_options_and_yields_to_capture() {
     assert_eq!(ui.preview_config().unwrap().lines, 720);
     save(&mut ui, Action::ToggleCursor);
     assert_ne!(ui.preview_config().unwrap().cursor, initial.cursor);
-    save(&mut ui, Action::TogglePreview);
+    assert_eq!(ui.action(Action::TogglePreview, ""), Effect::Persist);
     assert!(ui.preview_config().is_none());
     ui.open(Page::Menu(4));
     assert!(ui.preview_config().is_none());
     ui.open(Page::Studio);
     ui.action(Action::TogglePreview, "");
-    assert!(ui.preview_config().is_some());
+    let saved = ui.preview_config().unwrap();
     for mode in [Mode::Record, Mode::Stream, Mode::Buffer] {
         ui.live = Some(Live::new(mode, &ui.doc));
         ui.open(Page::Performance);
-        assert!(ui.preview_config().is_none());
+        assert_eq!(ui.preview_config(), Some(saved));
     }
 }
 
@@ -723,7 +794,7 @@ fn cursor_setting_belongs_to_preview_and_applies_to_capture_after_save() {
 }
 
 #[test]
-fn hiding_preview_reclaims_space_and_keeps_scene_contents_and_controls() {
+fn disabling_preview_keeps_its_space_scene_contents_and_controls() {
     use capture_studio::live::Mode;
     for (w, h, scale) in [(920, 560, 1.), (1200, 736, 1.), (2560, 1440, 1.25)] {
         let mut ui = Editor::new(Studio::default());
@@ -732,11 +803,22 @@ fn hiding_preview_reclaims_space_and_keeps_scene_contents_and_controls() {
         ui.action(Action::Apply, "On screen");
         ui.render(&mut c);
         let old_rows = ui.rows;
+        let area = ui.preview_area;
+        let controls = ui.area(Action::Start(Mode::Record));
         let old_overlay = ui.overlay(false).unwrap().unwrap();
         assert_eq!(ui.action(Action::TogglePreview, ""), Effect::Persist);
         ui.render(&mut c);
         assert!(ui.stages.iter().all(|r| r.w == 0.));
-        assert!(ui.rows > old_rows);
+        assert_eq!(ui.rows, old_rows);
+        assert_eq!(ui.preview_area, area);
+        assert_eq!(ui.area(Action::Start(Mode::Record)), controls);
+        assert!(ui.layer_frames.iter().all(Vec::is_empty));
+        let button = ui.area(Action::TogglePreview).unwrap();
+        assert_eq!(button.cx(), area.cx());
+        assert_eq!(
+            ui.hit(button.cx(), button.cy()),
+            Some(Action::TogglePreview)
+        );
         assert_eq!(
             ui.overlay(false).unwrap().unwrap().data(),
             old_overlay.data()
@@ -805,16 +887,16 @@ fn studio_is_visible_by_default_and_view_preferences_are_independent() {
     assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::Open(Page::View)));
     ui.open(Page::View);
     ui.render(&mut c);
-    for a in [Action::HideOnPrimary, Action::TogglePreview] {
-        let r = ui.area(a).unwrap();
-        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-        assert_eq!(ui.action(a, ""), Effect::Redraw);
-    }
+    assert!(ui.area(Action::TogglePreview).is_none());
+    let a = Action::HideOnPrimary;
+    let r = ui.area(a).unwrap();
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    assert_eq!(ui.action(a, ""), Effect::Redraw);
     let doc = Studio::read(
         &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
         || 0,
     );
-    assert!(doc.hide_on_primary && !doc.preview && !doc.cursor);
+    assert!(doc.hide_on_primary && doc.preview && !doc.cursor);
     ui.action(Action::Close, "");
     assert!(ui.doc.preview && !ui.doc.hide_on_primary);
 }
@@ -1774,7 +1856,7 @@ fn settings_and_editor_render_independently_and_cancel_restores_the_preview() {
     ui.render(&mut settings);
     assert_eq!(ui.stages, stages);
     ui.open(Page::View);
-    ui.action(Action::TogglePreview, "");
+    assert!(!ui.preview_menu(stages[0].cx(), stages[0].cy()));
     assert_eq!(ui.preview_config(), original);
     ui.action(Action::Close, "");
     assert_eq!(ui.preview_config(), original);

@@ -105,14 +105,6 @@ impl View<'_> {
                 ("Keybinds", Open(Keys)),
             ],
             2 => &[
-                (
-                    if ui.doc.preview {
-                        "Hide preview"
-                    } else {
-                        "Show preview"
-                    },
-                    Action::TogglePreview,
-                ),
                 ("Preview settings", Open(Page::View)),
                 ("Appearance", Open(Page::Appearance)),
                 ("Stream events", Action::Events),

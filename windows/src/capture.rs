@@ -57,6 +57,7 @@ fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     Ok(layers)
 }
 pub struct State {
+    pub preview: Arc<crate::preview::Feed>,
     pub board: capture_studio::audience::network::Shared,
     pub display: std::sync::Mutex<capture_studio::audience::Settings>,
     pub control: Arc<Control>,
@@ -105,6 +106,7 @@ impl Capture {
         let (layers, commands) = bounded(1);
         let pending = commands.clone();
         let state = Arc::new(State {
+            preview: Arc::default(),
             board: Default::default(),
             display: std::sync::Mutex::new(doc.audience_settings()),
             control: Arc::default(),
@@ -455,6 +457,7 @@ fn run(
         }
         thread::sleep(Duration::from_millis(10));
     }
+    let _ = state.preview.device.set(card.device.clone());
     let writers = Recorder::prepare(&dir, doc, &groups, &state.files, &state.notes)
         .map_err(|e| format!("Can’t record. {e}"))?;
     for ((g, video), writer) in groups.iter().zip(&mut videos).zip(writers) {
@@ -609,6 +612,7 @@ fn run(
                 break 'capture;
             }
         }
+        state.preview.publish(&tracks);
         changed = false;
         if videos.iter().all(Video::started) {
             state.stats.live.store(true, Relaxed);
