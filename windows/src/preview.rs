@@ -1,12 +1,12 @@
-//! Visible idle editor, including when another app has focus. One captured GPU surface feeds both canvases.
+//! Visible idle editor, including when another app has focus. Each captured GPU surface feeds both canvases.
 //! A changing screen commits a DirectComposition surface, never a WM_PAINT.
 //! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
-use crate::screen::{CursorMode, Screen, Target};
+use crate::screen::{CursorMode, Plan, Screen, Target, Track};
 use capture_studio::{
     draw::{Canvas, Rect},
-    editor::Editor,
-    studio::{Layer, Placement},
-    transform::{Frame, SourceId},
+    editor::{Editor, VideoStatus},
+    studio::Layer,
+    transform::SourceId,
     ui::PreviewOverlay,
 };
 use std::time::{Duration, Instant};
@@ -31,7 +31,6 @@ struct Layout {
     accent: usize,
     layers: Vec<Layer>,
     selected: Option<SourceId>,
-    capture: [Option<Placement>; 2],
     side: usize,
     scale: f32,
 }
@@ -54,19 +53,30 @@ pub struct Preview {
     target: IDCompositionTarget,
     root: IDCompositionVisual,
     context: ID3D11DeviceContext,
-    screen: Screen,
+    dev: ID3D11Device,
+    tracks: Vec<Track<Picture>>,
+    fps: u32,
     lines: u32,
-    scaler: Option<Scaler>,
-
-    frame: Option<(IDCompositionSurface, SizeInt32)>,
+    cursor: CursorMode,
     layout: Option<Layout>,
     overlays: [Option<IDCompositionSurface>; 2],
+    pub clock: capture_studio::pacing::Clock,
+    last: Option<Instant>,
+}
+
+struct Picture {
+    device: IDCompositionDevice,
+    context: ID3D11DeviceContext,
+    screen: Option<Screen>,
+    lines: u32,
+    scaler: Option<Scaler>,
+    frame: Option<(IDCompositionSurface, SizeInt32)>,
+    status: VideoStatus,
+    retries: usize,
     cursors: Vec<PointerVisual>,
     pointer_image: Option<(IDCompositionSurface, i32, i32)>,
     pointer: Option<PointerState>,
     opened: Instant,
-    pub clock: capture_studio::pacing::Clock,
-    last: Option<Instant>,
 }
 
 // BeginDraw can return a different subresource and drawing offset every time.
@@ -97,9 +107,13 @@ unsafe fn update(
 }
 
 impl Preview {
-    pub fn open(h: HWND, target: &Target, fps: u32, show_cursor: bool, lines: u32) -> Result<Self> {
+    pub fn open(h: HWND, plan: &Plan, fps: u32, show_cursor: bool, lines: u32) -> Result<Self> {
         unsafe {
-            let dev = Screen::preview_device(target)?;
+            let monitor = plan
+                .targets
+                .iter()
+                .find(|(_, t)| t.kind() == capture_studio::editor::SourceList::Displays);
+            let dev = Screen::preview_device(monitor.map_or(&Target::default(), |(_, t)| t))?;
             let device: IDCompositionDevice =
                 DCompositionCreateDevice(&dev.cast::<IDXGIDevice>()?)?;
             let context = dev.GetImmediateContext()?;
@@ -111,91 +125,194 @@ impl Preview {
             } else {
                 CursorMode::Hidden
             };
-            let screen = Screen::open(&dev, target, fps, cursor)?;
             Ok(Self {
                 device,
                 context,
                 root,
                 target: visual,
-                screen,
+                dev,
+                tracks: vec![],
+                fps,
+                cursor,
                 lines,
-                scaler: None,
-                frame: None,
                 layout: None,
                 overlays: [None, None],
-                cursors: Vec::with_capacity(2),
-                pointer_image: None,
-                pointer: None,
-                opened: Instant::now(),
                 clock: capture_studio::pacing::Clock::new(Instant::now(), fps),
                 last: None,
             })
         }
     }
 
-    pub fn aspect(&self) -> f32 {
-        self.screen.size.Width as f32 / self.screen.size.Height as f32
+    pub fn retry_failed(&mut self) {
+        self.tracks.retain(|t| t.value.screen.is_some());
     }
 
-    /// True only when the editor needs to recalculate the canvas geometry.
-    pub fn tick(
-        &mut self,
-        stats: &mut capture_studio::pacing::Stats,
-        focused: bool,
-        missed: u64,
-    ) -> Result<bool> {
+    pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
+        ui.video_status.fill(VideoStatus::Opening);
+        for &i in &plan.missing {
+            ui.video_status[i] = VideoStatus::Failed(E_INVALIDARG.0);
+        }
+        let (dev, fps, cursor, lines) = (&self.dev, self.fps, self.cursor, self.lines);
+        plan.reconcile(&mut self.tracks, |target| {
+            let mut picture = Picture {
+                device: self.device.clone(),
+                context: self.context.clone(),
+                screen: None,
+                lines,
+                scaler: None,
+                frame: None,
+                status: VideoStatus::Opening,
+                retries: 0,
+                cursors: Vec::with_capacity(2),
+                pointer_image: None,
+                pointer: None,
+                opened: Instant::now(),
+            };
+            picture.open(dev, target, fps, cursor);
+            picture
+        });
+        for track in &self.tracks {
+            for &i in &track.layers {
+                ui.video_status[i] = track.value.status;
+            }
+        }
+        self.layout = None;
+    }
+
+    /// Keep updating healthy inputs while an unavailable input backs off.
+    pub fn tick(&mut self, ui: &mut Editor, focused: bool, missed: u64) -> Result<bool> {
         let now = Instant::now();
-        let pointer = self.pointer;
-        let result = self.present();
+        let mut redraw = false;
+        let mut updated = false;
+        let mut moved = false;
+        let mut lines = 0;
+        let mut source = "Scene";
+        for track in &mut self.tracks {
+            let picture = &mut track.value;
+            let previous = picture.status;
+            if picture.screen.is_none() {
+                let Some(&delay) = [400, 1200, 3000].get(picture.retries) else {
+                    continue;
+                };
+                if picture.opened.elapsed() < Duration::from_millis(delay) {
+                    continue;
+                }
+                picture.retries += 1;
+                picture.open(&self.dev, &track.target, self.fps, self.cursor);
+            }
+            if picture.screen.is_some() {
+                let pointer = picture.pointer;
+                match picture.present() {
+                    Ok(resize) => {
+                        let screen = picture.screen.as_mut().unwrap();
+                        updated |= screen.presented();
+                        moved |= pointer != picture.pointer;
+                        source = screen.backend();
+                        lines = lines.max(
+                            picture
+                                .scaler
+                                .as_ref()
+                                .map_or(screen.size.Height, |s| s.size.Height),
+                        );
+                        screen.release_preview();
+                        if resize {
+                            picture.status = VideoStatus::Ready(
+                                screen.size.Width as f32 / screen.size.Height as f32,
+                            );
+                            picture.retries = 0;
+                            redraw = true;
+                        }
+                    }
+                    Err(e) => picture.failed(e.code().0),
+                }
+            }
+            if picture.status != previous {
+                for &i in &track.layers {
+                    ui.video_status[i] = picture.status;
+                }
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.layout = None;
+        } else if updated || moved {
+            unsafe {
+                self.device.Commit()?;
+            }
+        }
+        let stats = &mut ui.preview_stats;
         if let Some(previous) = self.last.replace(now) {
             stats.add(
                 focused,
                 now - previous,
                 missed,
-                self.screen.presented(),
-                (pointer != self.pointer).then(|| now.elapsed()),
+                updated,
+                moved.then(|| now.elapsed()),
             );
         }
-        stats.source = self.screen.backend();
-        stats.lines = self
-            .scaler
-            .as_ref()
-            .map_or(self.screen.size.Height, |s| s.size.Height);
-        self.screen.release_preview();
-        result
+        stats.source = if self.tracks.len() > 1 {
+            "Scene"
+        } else {
+            source
+        };
+        stats.lines = lines;
+        Ok(redraw)
+    }
+}
+
+impl Picture {
+    fn open(&mut self, dev: &ID3D11Device, target: &Target, fps: u32, cursor: CursorMode) {
+        self.opened = Instant::now();
+        match Screen::open(dev, target, fps, cursor) {
+            Ok(screen) => {
+                self.screen = Some(screen);
+                self.status = VideoStatus::Opening;
+            }
+            Err(e) => self.failed(e.code().0),
+        }
+    }
+
+    fn failed(&mut self, code: i32) {
+        self.screen = None;
+        self.frame = None;
+        self.scaler = None;
+        self.status = VideoStatus::Failed(code);
+        self.opened = Instant::now();
+        if code == E_ACCESSDENIED.0 {
+            self.retries = 3;
+        }
     }
 
     fn present(&mut self) -> Result<bool> {
-        let screen = &mut self.screen;
+        let screen = self.screen.as_mut().ok_or(E_FAIL)?;
         if screen.closed() {
             return Err(E_ABORT.into());
         }
-        if !screen.acquire_with_cache(self.layout.is_some())? {
+        if !screen.acquire_with_cache(self.frame.is_some())? {
             if self.frame.is_none()
                 && !screen.recovering()
-                && self.opened.elapsed() > Duration::from_secs(5)
+                && self.opened.elapsed() > Duration::from_secs(10)
             {
                 return Err(E_FAIL.into());
             }
             return Ok(false);
         }
         if !screen.presented() {
-            if self.frame.is_some() && self.layout.is_some() {
+            if self.frame.is_some() {
                 unsafe {
                     self.move_pointer()?;
-                    self.device.Commit()?;
                 }
             }
             return Ok(false);
         }
         let src = screen.texture.as_ref().ok_or(E_FAIL)?;
         let size = screen.size;
-        let nv12 = screen.video_device();
+        let yuv = screen.video_device();
         let mut resize = self.frame.as_ref().is_none_or(|(_, s)| *s != size);
         unsafe {
             if resize {
-                self.scaler = if nv12 {
-                    // A camera's NV12 texture must be converted to BGRA even at native size.
+                self.scaler = if yuv {
+                    // A camera's YUV texture must be converted to BGRA even at native size.
                     let height = size.Height as u32;
                     let lines = if self.lines == 0 {
                         height
@@ -210,7 +327,7 @@ impl Preview {
                 };
             }
             if self.scaler.as_ref().is_some_and(|s| s.scale(src).is_err()) {
-                if nv12 {
+                if yuv {
                     return Err(E_FAIL.into());
                 }
                 // Older GPUs can reject RGB-to-RGB scaling. Retry at native resolution.
@@ -227,7 +344,6 @@ impl Preview {
                     DXGI_ALPHA_MODE_IGNORE,
                 )?;
                 self.frame = Some((frame, size));
-                self.layout = None;
             }
             {
                 let src = self.scaler.as_ref().map_or(src, |s| &s.image);
@@ -239,14 +355,15 @@ impl Preview {
             }
             if !resize {
                 self.move_pointer()?;
-                self.device.Commit()?;
             }
         }
         Ok(resize)
     }
 
     unsafe fn move_pointer(&mut self) -> Result<()> {
-        let screen = &self.screen;
+        let Some(screen) = &self.screen else {
+            return Ok(());
+        };
         let Some(pointer) = screen.pointer() else {
             if self.pointer.take().is_some() {
                 for cursor in &self.cursors {
@@ -324,7 +441,9 @@ impl Preview {
         self.pointer = Some(next);
         Ok(())
     }
+}
 
+impl Preview {
     // The composition tree is above the HWND bitmap. Upload just the UI
     // covering video, with window-relative source and surface-relative damage.
     unsafe fn paint_overlay(
@@ -383,7 +502,6 @@ impl Preview {
                 && s.overlays == overlays
                 && s.accent == accent
                 && s.selected == ui.selected
-                && s.capture == ui.doc.scene().capture
                 && s.side == ui.side
                 && s.layers == *layers
                 && s.scale == c.scale
@@ -412,52 +530,68 @@ impl Preview {
             }
             return Ok(());
         }
-        let (screen, size) = self.frame.as_ref().ok_or(E_FAIL)?;
         unsafe {
             self.root.RemoveAllVisuals()?;
             self.overlays = [None, None];
-            self.cursors.clear();
-            self.pointer = None;
+            for t in &mut self.tracks {
+                t.value.cursors.clear();
+                t.value.pointer = None;
+            }
             for (i, [left, top, right, bottom]) in areas.into_iter().enumerate() {
                 if right <= left || bottom <= top {
                     continue;
                 }
-                let (w, h) = (right - left, bottom - top);
-                let image = self.device.CreateVisual()?;
-                image.SetContent(screen)?;
-                let stage = capture_studio::draw::rect(left as f32, top as f32, w as f32, h as f32);
-                let frame = Frame::capture(
-                    stage,
-                    size.Width as f32 / size.Height as f32,
-                    ui.doc.scene().capture[i],
-                );
-                let dest = frame.full;
-                let visible = frame.clip(stage);
-                image.SetTransform2(&Matrix3x2 {
-                    M11: dest.w / self.scaler.as_ref().map_or(*size, |s| s.size).Width as f32,
-                    M22: dest.h / self.scaler.as_ref().map_or(*size, |s| s.size).Height as f32,
-                    M31: dest.x,
-                    M32: dest.y,
-                    M12: 0.,
-                    M21: 0.,
-                })?;
-                let clipped = self.device.CreateVisual()?;
-                let clip = self.device.CreateRectangleClip()?;
-                clip.SetLeft2(visible.x)?;
-                clip.SetTop2(visible.y)?;
-                clip.SetRight2(visible.r())?;
-                clip.SetBottom2(visible.b())?;
-                clipped.SetClip(&clip)?;
-                let cursor = ui
-                    .doc
-                    .cursor
-                    .then(|| self.device.CreateVisual())
-                    .transpose()?;
-                crate::visual_stack::attach(&image, cursor.as_ref(), |child, above, reference| {
-                    clipped.AddVisual(child, above, reference)
-                })?;
-                if let Some(visual) = cursor {
-                    self.cursors.push(PointerVisual { visual, dest });
+                let stack = self.device.CreateVisual()?;
+                for (index, _) in ui.doc.scene().visible_videos().rev() {
+                    let Some(track) = self.tracks.iter_mut().find(|t| t.layers.contains(&index))
+                    else {
+                        continue;
+                    };
+                    let picture = &mut track.value;
+                    let Some((screen, size)) = &picture.frame else {
+                        continue;
+                    };
+                    let image = self.device.CreateVisual()?;
+                    image.SetContent(screen)?;
+                    let frame = ui.layer_frames[i][index];
+                    let px = |area: Rect| Rect {
+                        x: area.x * c.scale,
+                        y: area.y * c.scale,
+                        w: area.w * c.scale,
+                        h: area.h * c.scale,
+                    };
+                    let dest = px(frame.full);
+                    let visible = px(frame.clip(ui.stages[i]));
+                    let output = picture.scaler.as_ref().map_or(*size, |s| s.size);
+                    image.SetTransform2(&Matrix3x2 {
+                        M11: dest.w / output.Width as f32,
+                        M22: dest.h / output.Height as f32,
+                        M31: dest.x,
+                        M32: dest.y,
+                        M12: 0.,
+                        M21: 0.,
+                    })?;
+                    let clipped = self.device.CreateVisual()?;
+                    let clip = self.device.CreateRectangleClip()?;
+                    clip.SetLeft2(visible.x)?;
+                    clip.SetTop2(visible.y)?;
+                    clip.SetRight2(visible.r())?;
+                    clip.SetBottom2(visible.b())?;
+                    clipped.SetClip(&clip)?;
+                    let cursor = ui
+                        .doc
+                        .cursor
+                        .then(|| self.device.CreateVisual())
+                        .transpose()?;
+                    crate::visual_stack::attach(
+                        &image,
+                        cursor.as_ref(),
+                        |child, above, reference| clipped.AddVisual(child, above, reference),
+                    )?;
+                    if let Some(visual) = cursor {
+                        picture.cursors.push(PointerVisual { visual, dest });
+                    }
+                    stack.AddVisual(&clipped, false, None)?;
                 }
                 let foreground = if let Some(area) = overlays[i] {
                     let [left, top, right, bottom] = area.bounds;
@@ -478,12 +612,14 @@ impl Preview {
                     None
                 };
                 crate::visual_stack::attach(
-                    &clipped,
+                    &stack,
                     foreground.as_ref(),
                     |child, above, reference| self.root.AddVisual(child, above, reference),
                 )?;
             }
-            self.move_pointer()?;
+            for track in &mut self.tracks {
+                track.value.move_pointer()?;
+            }
             self.device.Commit()?;
         }
         self.layout = Some(Layout {
@@ -492,7 +628,6 @@ impl Preview {
             accent,
             layers: layers.clone(),
             selected: ui.selected,
-            capture: ui.doc.scene().capture,
             side: ui.side,
             scale: c.scale,
         });

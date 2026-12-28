@@ -36,7 +36,7 @@ pub enum Page {
     RemoveLayer(usize),
     LayerOptions(usize),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SourceList {
     Displays,
     Windows,
@@ -127,7 +127,7 @@ pub enum Action {
     SaveReport,
     Update(crate::updates::Command),
     Audience(crate::audience::Command),
-    Targets,
+    ChangeSource(usize),
     Browse(SourceList),
     Target(usize),
     MoreTargets(bool),
@@ -240,6 +240,14 @@ pub enum Preview {
     Failed,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum VideoStatus {
+    #[default]
+    Opening,
+    Ready(f32),
+    Failed(i32),
+}
+
 /// Only changes to the saved capture options require reopening the source.
 /// Canvas geometry, menus and settings drafts are presentation state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -319,17 +327,16 @@ pub struct Editor {
     pub live: Option<crate::live::Live>,
     pub pressed: Option<Action>,
     pub marker_started: Option<std::time::Instant>,
-    pub target: String,
+    pub editing_video: Option<usize>,
+    pub video_status: [VideoStatus; MAX_LAYERS],
     pub targets: Vec<String>,
     pub finding_sources: bool,
-    pub target_kind: SourceList,
     pub source_list: SourceList,
     pub current_target: Option<usize>,
     pub target_offset: usize,
     pub doc: Studio,
     pub page: Page,
     pub selected: Option<SourceId>,
-    pub capture_aspect: f32,
     pub scene_offset: usize,
     pub source_offset: usize,
     pub rows: usize,
@@ -376,8 +383,7 @@ impl Editor {
         (self.doc.preview && self.live.is_none()).then(|| PreviewConfig {
             fps: self.doc.editor_fps(),
             lines: self.doc.preview_lines,
-            cursor: self.doc.cursor
-                && matches!(self.target_kind, SourceList::Displays | SourceList::Windows),
+            cursor: self.doc.cursor,
         })
     }
 
@@ -401,10 +407,10 @@ impl Editor {
             audience: Default::default(),
             pressed: None,
             marker_started: None,
-            target: "Primary display".into(),
+            editing_video: None,
+            video_status: [VideoStatus::Opening; MAX_LAYERS],
             targets: vec![],
             finding_sources: false,
-            target_kind: SourceList::Displays,
             source_list: SourceList::Displays,
             current_target: None,
             target_offset: 0,
@@ -412,7 +418,6 @@ impl Editor {
             doc,
             page: Page::Studio,
             selected: None,
-            capture_aspect: 16. / 9.,
             source_offset: 0,
             rows: 4,
             hits: Vec::with_capacity(64),
@@ -555,13 +560,32 @@ impl Editor {
     pub fn target_page(&self) -> std::ops::Range<usize> {
         self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
     }
-    pub fn select_target(&mut self, kind: SourceList, name: &str) {
-        self.target_kind = kind;
-        self.target = name.to_owned();
-        self.select_source(SourceId::Capture);
+    pub fn select_target(&mut self, input: VideoSource) -> bool {
+        let scene = self.doc.scene_mut();
+        let index = if let Some(i) = self.editing_video {
+            let Some(layer) = scene.layers.get_mut(i) else {
+                return false;
+            };
+            if layer.locked || layer.video().is_none_or(|v| v.kind != input.kind) {
+                return false;
+            }
+            layer.source = Source::Video(input);
+            i
+        } else {
+            if scene.videos().count() >= MAX_VIDEOS {
+                return false;
+            }
+            self.doc.add_layer(Source::Video(input));
+            0
+        };
+        self.select_source(SourceId::Video(index));
         self.open(Page::Studio);
+        true
     }
     pub fn open(&mut self, page: Page) {
+        if !matches!(page, Page::Targets | Page::Browser) {
+            self.editing_video = None;
+        }
         if page != Page::Targets {
             self.finding_sources = false;
             self.targets.clear();
@@ -672,6 +696,9 @@ impl Editor {
         self.load_images();
     }
     pub fn add_picture(&mut self, path: PathBuf) -> Effect {
+        if !self.doc.scene().overlay_room() {
+            return Effect::None;
+        }
         if picture(&path).is_none() {
             self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
             return Effect::Redraw;
@@ -691,10 +718,9 @@ impl Editor {
     }
     pub fn action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
-        let feed_toggle = matches!(action, Visible(i) if self.doc.scene().layers.get(i)
-            .is_some_and(|layer| matches!(layer.source, Source::Audience(_))));
+        let visibility = matches!(action, Visible(i) if i < self.doc.scene().layers.len());
         if self.live.is_some()
-            && !feed_toggle
+            && !visibility
             && !matches!(
                 action,
                 Stop | SaveReplay
@@ -852,11 +878,26 @@ impl Editor {
             TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
                 return Effect::None
             }
-            Targets | Browse(_) => {
+            ChangeSource(_) | Browse(_) => {
                 let list = if let Browse(list) = action {
+                    if self.page != Page::Targets {
+                        if doc.scene().videos().count() >= MAX_VIDEOS {
+                            return Effect::None;
+                        }
+                        self.editing_video = None;
+                    }
                     list
+                } else if let ChangeSource(i) = action {
+                    let Some(layer) = doc.scene().layers.get(i).filter(|l| !l.locked) else {
+                        return Effect::None;
+                    };
+                    let Some(input) = layer.video() else {
+                        return Effect::None;
+                    };
+                    self.editing_video = Some(i);
+                    input.kind
                 } else {
-                    self.target_kind
+                    unreachable!()
                 };
                 if list == SourceList::Browser {
                     self.open(Page::Browser);
@@ -930,6 +971,9 @@ impl Editor {
                         }
                     }
                     Page::AddText => {
+                        if !doc.scene().overlay_room() {
+                            return Effect::None;
+                        }
                         doc.add_layer(Source::Text(name.to_string()));
                         self.selected = Some(SourceId::Layer(0));
                         self.source_offset = 0;
@@ -950,9 +994,26 @@ impl Editor {
                 self.select_source(id);
                 return Effect::Redraw;
             }
-            ResetCapture => doc.scene_mut().capture[self.side] = None,
+            ResetCapture => {
+                let Some(SourceId::Video(i)) = self.selected else {
+                    return Effect::None;
+                };
+                let Some(layer) = doc
+                    .scene_mut()
+                    .layers
+                    .get_mut(i)
+                    .filter(|l| !l.locked && l.video().is_some())
+                else {
+                    return Effect::None;
+                };
+                layer.positions[self.side] = Placement::FIT;
+            }
             RetryPreview => {
-                self.preview = Preview::Paused;
+                if matches!(self.page, Page::LayerOptions(_)) {
+                    self.open(Page::Studio);
+                } else {
+                    self.preview = Preview::Paused;
+                }
                 return Effect::Redraw;
             }
             HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
@@ -963,7 +1024,7 @@ impl Editor {
                 }
                 doc.preview = !doc.preview;
                 if !draft && !doc.preview {
-                    self.message = "Editor preview off. Capture still uses this source.".into();
+                    self.message = "Editor preview off. Capture still uses visible layers.".into();
                 }
             }
             Layout(vertical) => {
@@ -1108,7 +1169,11 @@ impl Editor {
                     (i + 1).min(doc.scene().layers.len() - 1)
                 };
                 doc.scene_mut().layers.swap(i, other);
-                self.selected = Some(SourceId::Layer(other));
+                self.selected = Some(doc.scene().layers[other].id(other));
+                self.source_offset = self
+                    .source_offset
+                    .min(other)
+                    .max((other + 1).saturating_sub(self.rows));
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
@@ -1135,7 +1200,7 @@ impl Editor {
                 let n = if scenes {
                     doc.scenes.len()
                 } else {
-                    doc.scene().layers.len() + 1
+                    doc.scene().layers.len()
                 };
                 *offset = offset
                     .saturating_add_signed(delta as isize)
@@ -1155,8 +1220,7 @@ impl Editor {
     }
     pub fn select_source(&mut self, id: SourceId) {
         let row = match id {
-            SourceId::Capture => self.doc.scene().layers.len(),
-            SourceId::Layer(i) => i,
+            SourceId::Video(i) | SourceId::Layer(i) => i,
         };
         self.selected = Some(id);
         self.source_offset = self
@@ -1165,19 +1229,10 @@ impl Editor {
             .max((row + 1).saturating_sub(self.rows));
     }
 
-    pub fn capture_frame(&self, side: usize) -> Frame {
-        Frame::capture(
-            self.stages[side],
-            self.capture_aspect,
-            self.doc.scene().capture[side],
-        )
-    }
-
     pub fn editable(&self, id: SourceId, side: usize) -> Option<(Frame, Option<Placement>)> {
         let scene = self.doc.scene();
         match id {
-            SourceId::Capture => Some((self.capture_frame(side), scene.capture[side])),
-            SourceId::Layer(i) => {
+            SourceId::Video(i) | SourceId::Layer(i) => {
                 let layer = scene.layers.get(i)?;
                 if !layer.visible || layer.locked {
                     return None;
@@ -1292,8 +1347,7 @@ impl Editor {
                 };
                 let scene = self.doc.scene_mut();
                 match drag.id {
-                    SourceId::Capture => scene.capture[drag.side] = placement,
-                    SourceId::Layer(i) => {
+                    SourceId::Video(i) | SourceId::Layer(i) => {
                         if let (Some(layer), Some(pos)) = (scene.layers.get_mut(i), placement) {
                             if !layer.locked && layer.visible {
                                 layer.positions[drag.side] = pos;
@@ -1310,6 +1364,43 @@ impl Editor {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
+        if let Source::Video(input) = &layer.source {
+            let status = self.video_status[i];
+            let aspect = match status {
+                VideoStatus::Ready(aspect) => aspect,
+                _ => 16. / 9.,
+            };
+            let frame = layer.positions[side].video_frame(stage, aspect);
+            let area = frame.clip(stage);
+            if layer.visible && self.preview == Preview::Visible {
+                match status {
+                    // Opaque video covers any artwork below it. The live
+                    // surface itself is supplied by DirectComposition.
+                    VideoStatus::Ready(_) => c.erase(area),
+                    other => {
+                        // Keep other inputs visible while this one starts or retries.
+                        let h = area.h.min(32.);
+                        let label = rect(area.x, area.cy() - h / 2., area.w, h);
+                        c.tint(label, 0x101212, 218);
+                        let message = match other {
+                            VideoStatus::Failed(code)
+                                if input.kind.video_device() && code == 0x80070005u32 as i32 =>
+                            {
+                                "Camera access denied"
+                            }
+                            VideoStatus::Failed(_) if input.kind.video_device() => {
+                                "Camera unavailable · See ⋯"
+                            }
+                            VideoStatus::Failed(_) => "Choose source again",
+                            _ => "Opening…",
+                        };
+                        c.centre(label, message, 13., true, MUTED);
+                    }
+                }
+            }
+            c.style = style;
+            return frame;
+        }
         if let Source::Audience(feed) = layer.source {
             let frame = layer.positions[side].frame(stage, feed.aspect(), false);
             let area = frame.visible;
@@ -1400,7 +1491,12 @@ impl Editor {
             if !layer.visible {
                 continue;
             }
-            if let Source::Audience(feed) = layer.source {
+            if layer.video().is_some() {
+                if let Some(c) = canvas.take() {
+                    result.push(Artwork::Static(c.pixels));
+                }
+                result.push(Artwork::Video(i, layer.positions[side]));
+            } else if let Source::Audience(feed) = layer.source {
                 if streaming {
                     if let Some(c) = canvas.take() {
                         result.push(Artwork::Static(c.pixels));
@@ -1420,6 +1516,7 @@ impl Editor {
 }
 
 pub enum Artwork {
+    Video(usize, Placement),
     Static(Pixmap),
     Live(Feed, Placement),
 }

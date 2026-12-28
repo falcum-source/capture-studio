@@ -3,9 +3,9 @@
 use crate::{
     audio::{self, Control},
     hardware::{Card, Media},
-    screen::{Screen, Target},
+    screen::{Plan, Screen, Track},
     thermal::Thermal,
-    video::{Composition, Video},
+    video::Video,
 };
 use capture_studio::{
     editor::{Artwork, Editor},
@@ -28,9 +28,10 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
 
-type Layers = Vec<Composition>;
+type Layers = Vec<Arc<[Artwork]>>;
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     let mut layers: Layers = Vec::with_capacity(groups.len());
     for (i, g) in groups.iter().enumerate() {
@@ -51,11 +52,7 @@ fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
                 capture_studio::audience::to_bgra(bitmap);
             }
         }
-        layers.push(Composition {
-            capture: editor.doc.scene().capture[(q.width < q.height) as usize],
-            artwork: artwork.into(),
-            nv12: editor.target_kind.video_device(),
-        });
+        layers.push(artwork.into());
     }
     Ok(layers)
 }
@@ -77,8 +74,8 @@ pub struct Capture {
     pub state: Arc<State>,
     pub mode: Mode,
     pub notes: Receiver<String>,
-    layers: Sender<Layers>,
-    pending: Receiver<Layers>,
+    layers: Sender<(Plan, Layers)>,
+    pending: Receiver<(Plan, Layers)>,
     worker: Option<JoinHandle<Result<(), String>>>,
     last_bytes: u64,
     last_sent: [u64; SLOTS],
@@ -90,11 +87,16 @@ impl Capture {
         msg: u32,
         editor: &Editor,
         mode: Mode,
-        target: Target,
+        plan: Plan,
         dir: PathBuf,
         model: PathBuf,
     ) -> Result<(Self, Live), String> {
         let doc = mode.plan(&editor.doc)?;
+        if !plan.missing.is_empty() {
+            return Err(
+                "Reconnect or hide the unavailable sources before starting capture.".into(),
+            );
+        }
         let live = Live::new(mode, &doc);
         let initial = overlays(editor, &live.groups)?;
         let (notes, rx) = bounded(16);
@@ -122,7 +124,7 @@ impl Capture {
                 unsafe {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                 }
-                let result = run(&doc, target, dir, model, initial, commands, shared);
+                let result = run(&doc, plan, dir, model, initial, commands, shared);
                 unsafe {
                     let _ = PostMessageW(HWND(hwnd as _), msg, WPARAM(0), LPARAM(0));
                 }
@@ -144,11 +146,11 @@ impl Capture {
             live,
         ))
     }
-    pub fn scene(&self, ui: &Editor) -> Result<(), String> {
+    pub fn scene(&self, ui: &Editor, plan: Plan) -> Result<(), String> {
         if let Some(live) = &ui.live {
             let next = overlays(ui, &live.groups)?;
             let _ = self.pending.try_recv();
-            let _ = self.layers.try_send(next);
+            let _ = self.layers.try_send((plan, next));
         }
         Ok(())
     }
@@ -330,13 +332,35 @@ fn temperature(state: Arc<State>) {
     }
 }
 
+fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
+    let mut changed = false;
+    for track in tracks {
+        let Some(screen) = &mut track.value else {
+            continue;
+        };
+        if !screen.closed() {
+            if let Ok(new) = screen.acquire() {
+                changed |= new;
+                continue;
+            }
+        }
+        track.value = None;
+        let _ = state.notes.try_send(format!(
+            "{} disconnected. Its layer is blank.",
+            track.target.name
+        ));
+        changed = true;
+    }
+    changed
+}
+
 fn run(
     doc: &Studio,
-    target: Target,
+    plan: Plan,
     dir: PathBuf,
     model: PathBuf,
     initial: Layers,
-    commands: Receiver<Layers>,
+    commands: Receiver<(Plan, Layers)>,
     state: Arc<State>,
 ) -> Result<(), String> {
     let mut targets = routes(doc, crate::secrets::read)?;
@@ -359,17 +383,57 @@ fn run(
     } else {
         crate::screen::CursorMode::Hidden
     };
-    let mut screen = Screen::open(&card.device, &target, fps, cursor)
-        .map_err(|_| "Can’t open this source. Check the selection and try again.")?;
-    // Negotiate the actual input size before starting any file or stream.
-    if screen.video_device() {
-        let unavailable = "Can’t open the video device. Check camera access in Windows and close other camera apps.";
-        while !screen.acquire().map_err(|_| unavailable)? {
-            if state.control.stop.load(Relaxed) {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(10));
+    let audio_pid = plan.pid();
+    let mut tracks: Vec<Track<Option<Screen>>> = vec![];
+    let sync = |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace| {
+        if !plan.missing.is_empty() {
+            let _ = state
+                .notes
+                .try_send("A source needs reconnecting. Its layer is blank.".into());
         }
+        plan.reconcile(tracks, |target| {
+            let input = Screen::open(&card.device, target, pace, cursor);
+            if input.is_err() {
+                let _ = state
+                    .notes
+                    .try_send(format!("Cannot open {}. Its layer is blank.", target.name));
+            }
+            input.ok()
+        });
+    };
+    sync(plan, &mut tracks, fps);
+    // Let devices warm up together before the first encoded frame. A slow
+    // input may still join an otherwise ready scene after the grace period.
+    let recovering = |tracks: &[Track<Option<Screen>>]| {
+        tracks
+            .iter()
+            .filter_map(|t| t.value.as_ref())
+            .any(Screen::recovering)
+    };
+    let mut start = Instant::now();
+    while !tracks.is_empty() {
+        if state.control.stop.load(Relaxed) {
+            return Ok(());
+        }
+        poll(&mut tracks, &state);
+        if tracks
+            .iter()
+            .any(|t| t.value.as_ref().is_some_and(|s| s.texture.is_some()))
+            && (tracks
+                .iter()
+                .filter_map(|t| t.value.as_ref())
+                .all(|s| s.texture.is_some())
+                || start.elapsed() >= Duration::from_secs(2))
+        {
+            break;
+        }
+        if recovering(&tracks) {
+            start = Instant::now();
+        }
+        if tracks.iter().all(|t| t.value.is_none()) || start.elapsed() > Duration::from_secs(10) {
+            return Err("No video frames. Check camera access and the selected inputs.".into());
+        }
+        thread::sleep(Duration::from_millis(10));
     }
     // Declared before videos so all media senders close before joining sinks.
     let mut workers = Workers {
@@ -380,17 +444,10 @@ fn run(
         .map_err(|e| format!("Can’t record. {e}"))?;
     let mut videos = Vec::with_capacity(groups.len());
     for (((g, enc), layer), writer) in groups.iter().zip(encoders).zip(initial).zip(writers) {
-        let mut video = Video::new(
-            &card.device,
-            screen.size,
-            enc,
-            g,
-            layer,
-            state.stats.clone(),
-        )
-        .map_err(|_| {
-            "The GPU could not prepare this layout. Try a smaller format or remove an overlay."
-        })?;
+        let mut video =
+            Video::new(&card.device, enc, g, layer, state.stats.clone()).map_err(|_| {
+                "The GPU could not prepare this layout. Try a smaller format or remove an overlay."
+            })?;
         if let (Some(i), Some(recorder)) = (g.recording, writer) {
             let stats = state.files[i].clone();
             stats.live.store(true, Relaxed);
@@ -432,7 +489,7 @@ fn run(
     let ctrl = state.control.clone();
     let notes = state.notes.clone();
     let audio_rate = groups[0].quality.audio;
-    let source = capture_studio::sound::Routes::from_studio(doc, target.pid);
+    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
     let sound = state.clone();
     workers.start("sound", move || {
         if audio::run(
@@ -476,17 +533,15 @@ fn run(
     let mut next = 0;
     let mut last_hot = false;
     let mut startup_deadline = 8_000_000;
-    let mut changed = false;
+    let mut changed = true;
     let mut error = None;
     'capture: while !state.control.stop.load(Relaxed) {
-        if screen.closed() {
-            break;
-        }
         if videos.iter().all(|v| v.sinks.all_failed()) {
             error = Some("All outputs closed. Check the connection, keys and recording folder.");
             break;
         }
-        if let Ok(layers) = commands.try_recv() {
+        if let Ok((plan, layers)) = commands.try_recv() {
+            sync(plan, &mut tracks, if last_hot { 30 } else { fps });
             for (video, layer) in videos.iter_mut().zip(layers) {
                 if video.scene(layer).is_err() {
                     error = Some("The GPU can’t apply this overlay.");
@@ -507,7 +562,9 @@ fn run(
         let hot = state.control.hot.load(Relaxed);
         let pace = if hot { 30 } else { fps };
         if hot != last_hot {
-            screen.fps(pace);
+            for screen in tracks.iter_mut().filter_map(|t| t.value.as_mut()) {
+                screen.fps(pace);
+            }
             last_hot = hot;
         }
         let now = clock.elapsed().as_micros() as u64;
@@ -528,28 +585,17 @@ fn run(
                 video.audio(a.us, a.bytes());
             }
         }
-        match screen.acquire() {
-            Ok(new) => changed |= new,
-            Err(_) => {
-                error = Some("Windows stopped sharing the selected video source.");
-                break;
+        changed |= poll(&mut tracks, &state);
+        for video in &mut videos {
+            if video.frame(now, &tracks, changed, hot).is_err() {
+                error = Some("The GPU could not encode this layout. Try fewer visible layers.");
+                break 'capture;
             }
         }
-        if let Some(texture) = &screen.texture {
-            for video in &mut videos {
-                if video
-                    .frame(now, texture, screen.size, screen.pointer(), changed, hot)
-                    .is_err()
-                {
-                    error = Some("The GPU could not encode this source.");
-                    break 'capture;
-                }
-            }
-            changed = false;
-        }
+        changed = false;
         if videos.iter().all(Video::started) {
             state.stats.live.store(true, Relaxed);
-        } else if screen.recovering() {
+        } else if recovering(&tracks) {
             // A desktop switch during startup can outlast the first keyframe timeout.
             startup_deadline = now + 8_000_000;
         } else if now > startup_deadline {
@@ -562,7 +608,7 @@ fn run(
         }
     }
     state.control.stop.store(true, Relaxed);
-    drop(screen);
+    drop(tracks);
     for v in &mut videos {
         if v.end().is_err() {
             error.get_or_insert("The video encoder could not finish. Check the end of the video.");

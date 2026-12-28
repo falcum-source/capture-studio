@@ -1,14 +1,56 @@
 //! Desktop duplication for local displays, Windows.Graphics.Capture for
 //! individual windows and displays that cannot be duplicated by this GPU.
-//! Camera inputs supply NV12 and browser visuals use Windows.Graphics.Capture.
+//! Camera inputs supply NV12 or YUY2 and browser visuals use Windows.Graphics.Capture.
 //! All sources leave the frame on the same D3D11 device as the consumer.
 use crate::display_access::{Action, DisplayAccess};
-use capture_studio::editor::SourceList;
+use capture_studio::{editor::SourceList, studio::VideoSource};
 use std::time::Instant;
 mod camera;
 mod display;
 mod pointer;
 pub use pointer::{CursorMode, Pointer};
+
+/// Logical layers can reference the same exclusive camera or DXGI output.
+/// The preview and encoder each open one handle per distinct visible input.
+#[derive(Default)]
+pub struct Plan {
+    pub targets: Vec<(usize, Target)>,
+    pub missing: Vec<usize>,
+}
+impl Plan {
+    pub fn pid(&self) -> u32 {
+        self.targets
+            .iter()
+            .find_map(|(_, t)| (t.pid != 0).then_some(t.pid))
+            .unwrap_or_default()
+    }
+
+    pub fn reconcile<T>(self, tracks: &mut Vec<Track<T>>, mut open: impl FnMut(&Target) -> T) {
+        let mut old = std::mem::take(tracks);
+        for (index, target) in self.targets {
+            if let Some(track) = tracks.iter_mut().find(|t| t.target.same_source(&target)) {
+                track.layers.push(index);
+                continue;
+            }
+            let value = if let Some(i) = old.iter().position(|t| t.target.same_source(&target)) {
+                old.swap_remove(i).value
+            } else {
+                open(&target)
+            };
+            tracks.push(Track {
+                target,
+                layers: vec![index],
+                value,
+            });
+        }
+    }
+}
+
+pub struct Track<T> {
+    pub target: Target,
+    pub layers: Vec<usize>,
+    pub value: T,
+}
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     Arc,
@@ -55,6 +97,56 @@ impl Default for Target {
     }
 }
 impl Target {
+    fn display_name(&self) -> Option<String> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        unsafe { GetMonitorInfoW(self.display()?, &mut info.monitorInfo) }
+            .ok()
+            .ok()?;
+        if info.monitorInfo.dwFlags & 1 != 0 {
+            return Some(String::new());
+        }
+        let n = info.szDevice.iter().position(|&x| x == 0)?;
+        String::from_utf16(&info.szDevice[..n]).ok()
+    }
+
+    pub fn description(&self, session: usize) -> Option<VideoSource> {
+        let mut input = VideoSource {
+            kind: self.kind(),
+            name: self.name.clone(),
+            device: String::new(),
+            session: None,
+        };
+        match &self.input {
+            Input::Display(_) => input.device = self.display_name()?,
+            Input::Video { id, .. } => input.device.clone_from(id),
+            _ => input.session = Some((session, std::mem::take(&mut input.name))),
+        }
+        Some(input)
+    }
+
+    pub fn restore(input: &VideoSource) -> Option<Self> {
+        match input.kind {
+            SourceList::Displays if input.device.is_empty() => Some(Self::default()),
+            SourceList::Displays => Self::choices(input.kind)
+                .into_iter()
+                .find(|t| t.display_name().as_ref() == Some(&input.device)),
+            SourceList::Webcams | SourceList::Devices
+                if !input.device.is_empty() && !input.device.contains('\0') =>
+            {
+                Some(Self {
+                    name: input.name.clone(),
+                    pid: 0,
+                    input: Input::Video {
+                        id: input.device.clone(),
+                        webcam: input.kind == SourceList::Webcams,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn browser(host: &str, pid: u32, item: GraphicsCaptureItem) -> Self {
         Self {
             name: format!("Browser · {host}"),
@@ -626,5 +718,44 @@ impl Screen {
                 Ok(got)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_reader_per_device_survives_reordering_and_duplicate_inputs() {
+        let camera = |webcam| Target {
+            name: "Cam Link 4K".into(),
+            pid: 0,
+            input: Input::Video {
+                id: "capture".into(),
+                webcam,
+            },
+        };
+        let mut tracks = Vec::new();
+        let mut opened = 0;
+        let mut open = |_: &Target| {
+            opened += 1;
+            opened
+        };
+        Plan {
+            targets: vec![(0, camera(true)), (2, camera(false))],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, &mut open);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].layers, [0, 2]);
+        Plan {
+            targets: vec![(1, camera(false))],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, &mut open);
+        assert_eq!(tracks[0].value, 1);
+        assert_eq!(tracks[0].layers, [1]);
+        Plan::default().reconcile(&mut tracks, open);
+        assert!(tracks.is_empty());
     }
 }

@@ -36,7 +36,7 @@ fn drag(ui: &mut Editor, a: Action, at: (f32, f32), delta: (f32, f32), alt: bool
 }
 
 #[test]
-fn every_main_source_can_be_selected_from_the_list_and_moved_on_either_canvas() {
+fn every_video_layer_can_be_selected_from_the_list_and_moved_on_either_canvas() {
     for kind in [
         SourceList::Displays,
         SourceList::Windows,
@@ -46,32 +46,48 @@ fn every_main_source_can_be_selected_from_the_list_and_moved_on_either_canvas() 
     ] {
         let mut ui = Editor::new(Studio::default());
         ui.action(Action::Layout(true), "");
-        ui.target_kind = kind;
-        ui.capture_aspect = 4. / 3.;
+        ui.doc.scene_mut().layers.clear();
+        ui.select_target(capture_studio::studio::VideoSource {
+            kind,
+            device: String::new(),
+            name: kind.label().into(),
+            session: None,
+        });
+        ui.video_status[0] = capture_studio::editor::VideoStatus::Ready(4. / 3.);
         ui.preview = Preview::Visible;
         let mut c = Canvas::new(1380, 900, 1.5);
         ui.render(&mut c);
-        select_row(&mut ui, SourceId::Capture);
+        select_row(&mut ui, SourceId::Video(0));
         ui.render(&mut c);
-        let more = ui.area(Action::Targets).unwrap();
-        assert_eq!(ui.hit(more.cx(), more.cy()), Some(Action::Targets));
-        let effect = ui.action(Action::Targets, "");
+        ui.open(Page::LayerOptions(0));
+        ui.render(&mut c);
+        let more = ui.area(Action::ChangeSource(0)).unwrap();
+        assert_eq!(ui.hit(more.cx(), more.cy()), Some(Action::ChangeSource(0)));
+        let effect = ui.action(Action::ChangeSource(0), "");
         if kind == SourceList::Browser {
             assert_eq!(ui.page, Page::Browser);
             ui.action(Action::Close, "");
             ui.render(&mut c);
         } else {
             assert_eq!(effect, Effect::Targets(kind));
+            ui.open(Page::Studio);
+            ui.render(&mut c);
         }
         assert!(ui.preview_overlays(&c)[0].is_some());
-        let r = ui.capture_frame(0).visible;
+        let current = |ui: &Editor, side: usize| {
+            ui.doc.scene().layers[0].positions[side].video_frame(ui.stages[side], 4. / 3.)
+        };
+        let r = current(&ui, 0).visible;
         for handle in Handle::ALL {
             let (x, y) = handle.point(r);
             assert_eq!(ui.hit(x, y), Some(Action::Resize(handle)));
         }
-        let a = Action::Select(SourceId::Capture);
+        let a = Action::Select(SourceId::Video(0));
         drag(&mut ui, a, (r.cx(), r.cy()), (0., 0.), false);
-        assert!(ui.doc.scene().capture[0].is_none());
+        assert_eq!(
+            ui.doc.scene().layers[0].positions[0],
+            capture_studio::studio::Placement::FIT
+        );
         drag(
             &mut ui,
             Action::Resize(Handle::TopLeft),
@@ -79,22 +95,23 @@ fn every_main_source_can_be_selected_from_the_list_and_moved_on_either_canvas() 
             (r.w / 4., r.h / 4.),
             false,
         );
-        let scaled = ui.capture_frame(0).visible;
+        ui.render(&mut c);
+        let scaled = current(&ui, 0).visible;
         same(
             scaled,
             rect(r.x + r.w / 4., r.y + r.h / 4., r.w * 0.75, r.h * 0.75),
         );
         ui.render(&mut c);
         drag(&mut ui, a, (scaled.cx(), scaled.cy()), (-15., -20.), false);
-        close(ui.capture_frame(0).visible.x, scaled.x - 15.);
-        close(ui.capture_frame(0).visible.y, scaled.y - 20.);
-        let wide = ui.doc.scene().capture[0];
-        let tall = ui.capture_frame(1).visible;
+        close(current(&ui, 0).visible.x, scaled.x - 15.);
+        close(current(&ui, 0).visible.y, scaled.y - 20.);
+        let wide = ui.doc.scene().layers[0].positions[0];
+        let tall = current(&ui, 1).visible;
         ui.selected = None;
         drag(&mut ui, a, (tall.cx(), tall.cy()), (5., 12.), false);
         assert_eq!(ui.side, 1);
-        assert_eq!(ui.selected, Some(SourceId::Capture));
-        let tall = ui.capture_frame(1).visible;
+        assert_eq!(ui.selected, Some(SourceId::Video(0)));
+        let tall = current(&ui, 1).visible;
         ui.render(&mut c);
         drag(
             &mut ui,
@@ -103,19 +120,27 @@ fn every_main_source_can_be_selected_from_the_list_and_moved_on_either_canvas() 
             (30., -15.),
             true,
         );
-        let trimmed = ui.capture_frame(1);
+        let trimmed = current(&ui, 1);
         same(trimmed.full, tall);
         close(trimmed.visible.b(), tall.b() - 15.);
-        assert_eq!(ui.doc.scene().capture[0], wide);
+        assert_eq!(ui.doc.scene().layers[0].positions[0], wide);
         let saved = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
-        assert_eq!(saved.scene().capture, ui.doc.scene().capture);
+        assert_eq!(
+            saved.scene().layers[0].positions,
+            ui.doc.scene().layers[0].positions
+        );
         ui.doc.scenes.push(Scene::new("Other".into()));
         ui.action(Action::SelectScene(1), "");
-        assert_eq!(ui.doc.scene().capture, [None; 2]);
+        assert!(ui.doc.scene().layers.is_empty());
         ui.action(Action::SelectScene(0), "");
-        same(ui.capture_frame(1).visible, trimmed.visible);
+        same(current(&ui, 1).visible, trimmed.visible);
+        ui.render(&mut c);
+        select_row(&mut ui, SourceId::Video(0));
         ui.action(Action::ResetCapture, "");
-        assert_eq!(ui.doc.scene().capture, [wide, None]);
+        assert_eq!(
+            ui.doc.scene().layers[0].positions,
+            [wide, capture_studio::studio::Placement::FIT]
+        );
     }
 }
 
@@ -127,7 +152,7 @@ fn alt_drag_changes_only_the_grabbed_edges_and_can_restore_them() {
         let (dx, dy) = ((stage.cx() - x) / 2., (stage.cy() - y) / 2.);
         let drag = SourceDrag {
             stage,
-            id: SourceId::Capture,
+            id: SourceId::Video(0),
             side: 0,
             handle: Some(handle),
             crop: Crop::default(),
@@ -171,7 +196,7 @@ fn video_processor_crops_input_and_clips_sources_moved_outside_the_canvas() {
     let start = Frame::capture(stage, 16. / 9., None);
     let drag = SourceDrag {
         stage,
-        id: SourceId::Capture,
+        id: SourceId::Video(0),
         side: 0,
         handle: Some(Handle::TopLeft),
         crop: Crop::default(),
@@ -242,7 +267,7 @@ fn cropping_text_and_png_preserves_pixels_and_removes_cropped_hit_areas() {
         close(trimmed.visible.r(), r.r());
         assert_eq!(
             ui.hit(r.x + 12., r.cy()),
-            Some(Action::Select(SourceId::Capture))
+            Some(Action::Select(SourceId::Video(1)))
         );
         let after = ui.overlay_at(1280, 720).unwrap().unwrap();
         assert!(before.pixel(100, 65).unwrap().alpha() > 0);
@@ -266,11 +291,11 @@ fn cropping_text_and_png_preserves_pixels_and_removes_cropped_hit_areas() {
         ui.render(&mut c);
         assert_eq!(
             ui.hit(trimmed.visible.cx(), r.cy()),
-            Some(Action::Select(SourceId::Capture))
+            Some(Action::Select(SourceId::Video(1)))
         );
         ui.open(Page::View);
         ui.render(&mut c);
-        assert!(ui.area(Action::Select(SourceId::Capture)).is_none());
+        assert!(ui.area(Action::Select(SourceId::Video(1))).is_none());
     }
     std::fs::remove_file(path).unwrap();
 }
@@ -282,7 +307,10 @@ fn pre_crop_scene_files_still_fit_the_screen_and_keep_layer_positions() {
         "positions":[{"x":0.1,"y":0.2,"width":0.5},{"x":0.2,"y":0.3,"width":0.6}]}]}]}"#,
         || panic!(),
     );
-    assert_eq!(doc.scene().capture, [None; 2]);
+    assert_eq!(
+        doc.scene().layers[1].positions,
+        [capture_studio::studio::Placement::FIT; 2]
+    );
     let wide = doc.scene().layers[0].positions[0];
     assert_eq!(
         (wide.x, wide.y, wide.width, wide.crop),
@@ -352,7 +380,7 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         close(after.visible.w, full.w * 0.75);
         close(after.visible.h, full.h * 0.75);
         let layers = ui.artwork(1280, 720, true).unwrap();
-        let [Artwork::Live(_, pos)] = layers.as_slice() else {
+        let [Artwork::Video(1, _), Artwork::Live(_, pos)] = layers.as_slice() else {
             panic!("missing feed")
         };
         let tile = Tile {

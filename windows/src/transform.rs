@@ -6,7 +6,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceId {
-    Capture,
+    Video(usize),
     Layer(usize),
 }
 
@@ -60,6 +60,22 @@ const MIN_FRACTION: f32 = 0.02;
 const MAX_ZOOM: f32 = 4.;
 
 impl Placement {
+    /// Auto-fit follows the input aspect until the first manual transform.
+    pub const FIT: Self = Self {
+        x: 0.,
+        y: 0.,
+        width: 0.,
+        crop: Crop {
+            left: 0.,
+            right: 0.,
+            top: 0.,
+            bottom: 0.,
+        },
+    };
+    pub fn video_frame(self, stage: Rect, aspect: f32) -> Frame {
+        Frame::capture(stage, aspect, (self != Self::FIT).then_some(self))
+    }
+
     pub(crate) fn normalise(&mut self, capture: bool) {
         for (start, end) in [
             (&mut self.crop.left, &mut self.crop.right),
@@ -178,7 +194,7 @@ pub struct SourceDrag {
 impl SourceDrag {
     pub fn placement(self, dx: f32, dy: f32, alt: bool) -> Placement {
         let stage = self.stage;
-        let capture = self.id == SourceId::Capture;
+        let capture = matches!(self.id, SourceId::Video(_));
         let mut r = self.frame.visible;
         let mut width = self.frame.full.w;
         let mut crop = self.crop;
