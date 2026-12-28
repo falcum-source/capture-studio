@@ -10,6 +10,12 @@ fn main() {
     for (name, w, h, page) in [
         ("studio", 1280, 800, Page::Studio),
         ("compact", 920, 580, Page::Studio),
+        (
+            "windows-menu",
+            1280,
+            800,
+            Page::Menu(capture_studio::panels::WINDOWS_MENU),
+        ),
         ("appearance", 1080, 660, Page::Appearance),
         ("preview", 980, 600, Page::View),
         (
@@ -147,6 +153,12 @@ fn main() {
                 ui.open(Page::AddSource);
                 ui.action(Action::AddFeed(feed), "");
             }
+        }
+        if name == "windows-menu" || name == "compact" {
+            ui.action(
+                Action::SetTransition(capture_studio::transition::Transition::Move),
+                "",
+            );
         }
         ui.open(page);
         if name == "webcam" {

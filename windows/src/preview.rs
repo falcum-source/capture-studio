@@ -2,7 +2,9 @@
 //! A changing screen commits a DirectComposition surface, never a WM_PAINT.
 //! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
 mod feed;
+mod transition;
 use crate::screen::{CursorMode, Plan, Screen, Target, Track};
+use capture_studio::transition::Switch;
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
@@ -12,6 +14,7 @@ use capture_studio::{
 pub use feed::Feed;
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use std::time::{Duration, Instant};
+use transition::Animation;
 use windows::{
     core::{Interface, Result},
     Foundation::Numerics::Matrix3x2,
@@ -81,6 +84,8 @@ pub struct Preview {
     lines: u32,
     cursor: CursorMode,
     layout: Option<Layout>,
+    pending: Option<Switch>,
+    animation: Option<Animation>,
     overlays: [Option<IDCompositionSurface>; 2],
     last: Option<Instant>,
 }
@@ -172,6 +177,8 @@ impl Preview {
                 cursor,
                 lines,
                 layout: None,
+                pending: None,
+                animation: None,
                 overlays: [None, None],
                 last: None,
             })
@@ -196,12 +203,14 @@ impl Preview {
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
+        let previous = self.animation.take();
+        let mut switch = self.pending.take();
         ui.video_status.fill(VideoStatus::Opening);
         for &i in &plan.missing {
             ui.video_status[i] = VideoStatus::Failed(E_INVALIDARG.0);
         }
         let (dev, fps, cursor, lines) = (&self.dev, self.fps, self.cursor, self.lines);
-        plan.reconcile(&mut self.tracks, |target| {
+        plan.reconcile(&mut self.tracks, switch.as_mut(), |target| {
             let mut picture = Picture {
                 device: self.device.clone(),
                 context: self.context.clone(),
@@ -230,6 +239,7 @@ impl Preview {
             }
         }
         self.layout = None;
+        self.animation = switch.map(|s| Animation::new(s, previous.as_ref()));
     }
 
     /// Keep updating healthy inputs while an unavailable input backs off.
@@ -320,6 +330,17 @@ impl Preview {
             }
         }
         drop(frames);
+        let ready = self.animation.is_some() && self.ready();
+        if let Some(animation) = &mut self.animation {
+            if redraw {
+                animation.invalidate();
+            } else if animation.tick(now, ready).unwrap_or(false) {
+                updated = true;
+            } else {
+                self.end_animation();
+                redraw = true;
+            }
+        }
         if redraw {
             self.layout = None;
         }
@@ -328,7 +349,7 @@ impl Preview {
                 if ui.live_tiles.as_ref().map(Arc::as_ptr) != tiles.as_ref().map(Arc::as_ptr) {
                     ui.live_tiles.clone_from(&tiles);
                     self.live_frame = self.live_frame.wrapping_add(1);
-                    redraw = true;
+                    redraw |= self.animation.is_none();
                 }
             }
         }
@@ -608,6 +629,15 @@ impl Preview {
 
     /// Called only on an editor repaint, with premultiplied BGRA UI pixels.
     pub fn layout(&mut self, ui: &Editor, c: &mut Canvas) -> Result<()> {
+        if self.animation.is_some() {
+            if self.animation_layout(ui, c).unwrap_or(false) {
+                for area in ui.stages {
+                    c.erase(area);
+                }
+                return Ok(());
+            }
+            self.end_animation();
+        }
         let overlays = ui.preview_overlays(c);
         self.compose(ui, c, overlays)?;
         // Avoid drawing translucent artwork twice. On failure the regular
