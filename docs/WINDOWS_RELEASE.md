@@ -1,8 +1,9 @@
-# Capture Studio 0.1.43 for Windows
+# Capture Studio 0.1.44 for Windows
 
-- **Glass** replaces Modern in **Alert designer**. A rounded, translucent card fits the text and picks up your accent colour. Your titles, images and saved canvas positions carry over.
-- Every alert style eases in, holds still while viewers read, then eases out. Select **Simulate on canvas** to try it without going live.
-- Text fields stay opaque throughout the editor and Settings, even with transparency or Acrylic turned on.
+- Open **Settings → Audio → Sound → Apps** to capture up to six programs, even when they are off camera. Windows app audio needs build 20348 or later.
+- In **Tracks**, choose where every app, the microphone and alerts should play. **Outputs** lets each stream use its own mix. Recordings and replays share a separate choice.
+- For Twitch, put the game and mic on tracks 1 and 2, and music on track 1 only. Set **Twitch Live** to 1 and **Twitch VOD** to 2. With VOD off, Twitch uses the live mix.
+- Existing setups keep their input choices and start on track 1.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
