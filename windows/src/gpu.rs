@@ -8,7 +8,7 @@ use crate::{
 use capture_studio::{
     audience::Tiles,
     editor::Artwork,
-    studio::{Feed, Quality, Source, MAX_LAYERS, MAX_VIDEOS},
+    studio::{Effects, Feed, Quality, Source, MAX_LAYERS, MAX_VIDEOS},
     transform::{Frame, Orientation},
     transition::{Snapshot, Switch},
 };
@@ -64,6 +64,8 @@ struct LayerView {
     source: RECT,
     dest: RECT,
     orientation: Orientation,
+    alpha: f32,
+    saturation: u8,
 }
 
 // Two transient, opaque NV12 surfaces. Blending completed pictures gives the
@@ -134,6 +136,8 @@ pub struct Processor {
     black: Option<LayerView>,
     max_inputs: u32,
     can_mix: bool,
+    saturation: Option<D3D11_VIDEO_PROCESSOR_FILTER_RANGE>,
+    filters: [(f32, u8); MAX_INPUTS],
     mix: Option<Mix>,
     cursor_disabled: bool,
     output: Vec<ID3D11VideoProcessorOutputView>,
@@ -248,6 +252,11 @@ impl Processor {
                 },
                 orientations: [Orientation::IDENTITY; MAX_INPUTS],
                 vc,
+                saturation: enumerator
+                    .GetVideoProcessorFilterRange(D3D11_VIDEO_PROCESSOR_FILTER_SATURATION)
+                    .ok()
+                    .filter(|r| r.Minimum < r.Default),
+                filters: [(1., 100); MAX_INPUTS],
                 enumerator,
                 processor,
                 cache: Vec::with_capacity(MAX_VIDEOS * 3),
@@ -294,7 +303,15 @@ impl Processor {
     pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
         // Reject unsupported transforms before replacing a running scene.
         for layer in scene {
-            if let Artwork::Video(_, pos) | Artwork::Live(_, pos) = layer {
+            if let Artwork::Video(_, pos, fx) | Artwork::Live(_, pos, fx) = layer {
+                if (fx.opacity != 100 && !self.can_mix)
+                    || (fx.saturation != 100 && self.saturation.is_none())
+                {
+                    return Err(windows::core::Error::new(
+                        E_NOTIMPL,
+                        "This GPU cannot apply these source effects. Reset them before capture.",
+                    ));
+                }
                 if !self.supports(pos.orientation) {
                     return Err(windows::core::Error::new(E_NOTIMPL, "This GPU cannot rotate or flip this source. Reset its transform before capture."));
                 }
@@ -358,7 +375,7 @@ impl Processor {
             used += 1;
         }
         for (i, layer) in scene.iter().enumerate() {
-            let Artwork::Live(feed, position) = layer else {
+            let Artwork::Live(feed, position, fx) = layer else {
                 continue;
             };
             if let Some(tile) = tiles.get(*feed) {
@@ -376,6 +393,8 @@ impl Processor {
                     source: rect(source),
                     dest: rect(dest),
                     orientation: position.orientation,
+                    alpha: f32::from(fx.opacity) / 100.,
+                    saturation: fx.saturation,
                 });
                 used += 1;
             }
@@ -440,6 +459,8 @@ impl Processor {
                 source: src,
                 dest,
                 orientation: Orientation::IDENTITY,
+                alpha: 1.,
+                saturation: 100,
             })
         }
     }
@@ -448,6 +469,28 @@ impl Processor {
         let (src, dest) = (&layer.source, &layer.dest);
         unsafe {
             // Slots can change when an input disconnects or a pointer vanishes.
+            let (alpha, saturation) = &mut self.filters[slot as usize];
+            if *alpha != layer.alpha {
+                self.vc
+                    .VideoProcessorSetStreamAlpha(&self.processor, slot, true, layer.alpha);
+                *alpha = layer.alpha;
+            }
+            if *saturation != layer.saturation {
+                if let Some(range) = self.saturation {
+                    let level = range.Minimum
+                        + ((range.Default - range.Minimum) as f32 * f32::from(layer.saturation)
+                            / 100.)
+                            .round() as i32;
+                    self.vc.VideoProcessorSetStreamFilter(
+                        &self.processor,
+                        slot,
+                        D3D11_VIDEO_PROCESSOR_FILTER_SATURATION,
+                        layer.saturation != 100,
+                        level,
+                    );
+                }
+                *saturation = layer.saturation;
+            }
             let previous = &mut self.orientations[slot as usize];
             if *previous != layer.orientation {
                 let (turns, horizontal, vertical) = layer.orientation.video_operations();
@@ -529,10 +572,17 @@ impl Processor {
                 source: full,
                 dest: full,
                 orientation: Orientation::IDENTITY,
+                alpha: 1.,
+                saturation: 100,
             };
             let mut artwork = Vec::with_capacity(snapshot.planes.len());
-            for plane in &snapshot.planes {
-                if !self.supports(plane.orientation(usize::from(self.q.width < self.q.height))) {
+            let side = usize::from(self.q.width < self.q.height);
+            for (p, plane) in snapshot.planes.iter().enumerate() {
+                if !snapshot.order[side].contains(&p) {
+                    artwork.push(None);
+                    continue;
+                }
+                if !self.supports(plane.orientation(side)) {
                     return Err(E_NOTIMPL.into());
                 }
                 let bitmap = plane.art.as_ref().map(|(p, _)| p);
@@ -581,6 +631,7 @@ impl Processor {
         batch: &mut Batch,
         screen: &Screen,
         orientation: Orientation,
+        fx: Effects,
         resolve: impl FnOnce(f32) -> Frame,
     ) -> Result<()> {
         let Some(texture) = &screen.texture else {
@@ -603,14 +654,16 @@ impl Processor {
             source,
             dest,
             orientation,
+            alpha: f32::from(fx.opacity) / 100.,
+            saturation: fx.saturation,
         };
-        if screen.browser() {
+        if screen.browser() || fx.opacity < 100 {
             // Stream zero is the opaque base. Use the same alpha-capable
             // slots as artwork, including for a browser-only scene.
             self.overlay(batch, image);
-            return Ok(());
+        } else {
+            batch.push(image, false);
         }
-        batch.push(image, false);
         if !self.cursor_disabled {
             if let Some(p) = screen.pointer() {
                 if let (Some(tex), Some((crop, to))) = (
@@ -625,6 +678,8 @@ impl Processor {
                                 source: rect(crop),
                                 dest: rect(to),
                                 orientation,
+                                alpha: f32::from(fx.opacity) / 100.,
+                                saturation: fx.saturation,
                             },
                             true,
                         );
@@ -656,7 +711,9 @@ impl Processor {
         let mut pair = Batch::new();
         for (i, surface) in mix.surfaces.iter().enumerate() {
             let mut batch = Batch::new();
-            for (plane, view) in switch.scenes[i].planes.iter().zip(&surface.artwork).rev() {
+            for &p in switch.scenes[i].order[side].iter().rev() {
+                let plane = &switch.scenes[i].planes[p];
+                let view = &surface.artwork[p];
                 let frame = |aspect| plane.frame(side, canvas, aspect, t);
                 let orientation = plane.orientation(side);
                 if matches!(plane.source, Source::Video(_)) {
@@ -665,7 +722,7 @@ impl Processor {
                         .find(|track| track.contains(i, plane.index))
                         .and_then(|track| track.value.as_ref())
                     {
-                        self.video(&mut batch, screen, orientation, frame)?;
+                        self.video(&mut batch, screen, orientation, plane.effects, frame)?;
                     }
                 } else if let Some(view) = view {
                     let frame = match plane.source {
@@ -687,6 +744,12 @@ impl Processor {
                         view.source.bottom,
                         orientation,
                     );
+                    // Static artwork has already been filtered before upload.
+                    let fx = if matches!(plane.source, Source::Audience(_)) {
+                        plane.effects
+                    } else {
+                        Effects::default()
+                    };
                     self.overlay(
                         &mut batch,
                         LayerView {
@@ -694,19 +757,23 @@ impl Processor {
                             source: rect(src),
                             dest: rect(dst),
                             orientation,
+                            alpha: f32::from(fx.opacity) / 100.,
+                            saturation: fx.saturation,
                         },
                     );
                 }
             }
             self.blit(batch, &surface.output)?;
-            pair.push(surface.input.clone(), false);
+            let mut input = surface.input.clone();
+            if i == 1 {
+                input.alpha = t;
+            }
+            pair.push(input, false);
         }
         // Both intermediates are already video-range 709. Restore the normal
         // input settings even if the driver rejects this optional pass.
         unsafe {
-            let set = |this: &Self, alpha, space| {
-                this.vc
-                    .VideoProcessorSetStreamAlpha(&this.processor, 1, true, alpha);
+            let set = |this: &Self, space| {
                 for slot in 0..2 {
                     this.vc.VideoProcessorSetStreamColorSpace(
                         &this.processor,
@@ -715,9 +782,9 @@ impl Processor {
                     );
                 }
             };
-            set(self, t, (1 << 2) | (1 << 4));
+            set(self, (1 << 2) | (1 << 4));
             let result = self.blit(pair, output);
-            set(self, 1., 1 << 2);
+            set(self, 1 << 2);
             result
         }
     }
@@ -753,13 +820,13 @@ impl Processor {
         let canvas = self.canvas();
         let mut batch = Batch::new();
         for (i, layer) in scene.iter().enumerate() {
-            if let Artwork::Video(id, position) = layer {
+            if let Artwork::Video(id, position, fx) = layer {
                 if let Some(screen) = tracks
                     .iter()
                     .find(|track| track.layers.contains(id))
                     .and_then(|track| track.value.as_ref())
                 {
-                    self.video(&mut batch, screen, position.orientation, |aspect| {
+                    self.video(&mut batch, screen, position.orientation, *fx, |aspect| {
                         position.video_frame(canvas, aspect)
                     })?;
                 }

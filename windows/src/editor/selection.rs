@@ -6,17 +6,17 @@ use crate::studio::{Placement, Scene, MAX_LAYERS};
 const _: () = assert!(MAX_LAYERS <= u16::BITS as usize);
 
 impl Scene {
-    fn members(&self, index: usize) -> u16 {
-        let Some(layer) = self.layers.get(index) else {
+    fn members(&self, index: usize, side: usize) -> u16 {
+        let Some(layer) = self.layers.get(index).filter(|l| l.on(side)) else {
             return 0;
         };
-        let Some(group) = layer.group else {
+        let Some(group) = layer.row(side).group else {
             return 1 << index;
         };
         self.layers
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.group == Some(group))
+            .filter(|(_, l)| l.on(side) && l.row(side).group == Some(group))
             .fold(0, |mask, (i, _)| mask | (1 << i))
     }
 }
@@ -38,7 +38,14 @@ impl Editor {
 
     pub(super) fn reveal_selection(&mut self) {
         if let Some(id) = self.selected {
-            let row = id.index();
+            let Some(row) = self
+                .doc
+                .scene()
+                .order(self.side)
+                .position(|i| i == id.index())
+            else {
+                return;
+            };
             self.source_offset = self
                 .source_offset
                 .min(row)
@@ -47,7 +54,7 @@ impl Editor {
     }
 
     pub fn select_source(&mut self, id: SourceId) {
-        let members = self.doc.scene().members(id.index());
+        let members = self.doc.scene().members(id.index(), self.side);
         if members != 0 {
             self.selected = Some(id);
             self.others = members & !(1 << id.index());
@@ -60,12 +67,20 @@ impl Editor {
         if self.page != Page::Studio || self.live.is_some() || self.drag.is_some() {
             return;
         }
-        let members = self.doc.scene().members(id.index());
+        if let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) {
+            let scene = self.doc.scene();
+            if side != self.side
+                && (0..scene.layers.len()).any(|i| {
+                    self.is_selected(i) && scene.members(i, side) != scene.members(i, self.side)
+                })
+            {
+                self.clear_selection();
+            }
+            self.side = side;
+        }
+        let members = self.doc.scene().members(id.index(), self.side);
         if members == 0 {
             return;
-        }
-        if let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) {
-            self.side = side;
         }
         let mask = self.selection() ^ members;
         if mask == 0 {
@@ -177,7 +192,7 @@ impl Editor {
 
     pub fn can_group(&self) -> bool {
         self.selected
-            .is_some_and(|id| self.selection() != self.doc.scene().members(id.index()))
+            .is_some_and(|id| self.selection() != self.doc.scene().members(id.index(), self.side))
     }
 
     pub fn can_ungroup(&self) -> bool {
@@ -186,7 +201,7 @@ impl Editor {
             .layers
             .iter()
             .enumerate()
-            .any(|(i, layer)| layer.group.is_some() && self.is_selected(i))
+            .any(|(i, layer)| layer.row(self.side).group.is_some() && self.is_selected(i))
     }
 
     pub(super) fn group_sources(&mut self, group: bool) -> Effect {
@@ -204,16 +219,17 @@ impl Editor {
         let number = group.then(|| {
             (1..=MAX_LAYERS as u8)
                 .find(|&n| {
-                    !layers
-                        .iter()
-                        .enumerate()
-                        .any(|(i, l)| mask & (1 << i) == 0 && l.group == Some(n))
+                    !layers.iter().enumerate().any(|(i, l)| {
+                        mask & (1 << i) == 0 && l.on(self.side) && l.row(self.side).group == Some(n)
+                    })
                 })
                 .unwrap()
         });
         for (i, layer) in layers.iter_mut().enumerate() {
             if mask & (1 << i) != 0 {
-                layer.group = number;
+                let mut row = layer.row(self.side);
+                row.group = number;
+                layer.set_row(self.side, row);
             }
         }
         Effect::Persist

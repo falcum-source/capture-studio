@@ -392,7 +392,11 @@ fn simulation_controls_change_both_canvases_without_publishing_samples() {
         let streaming = ui.artwork(w, h, true).unwrap();
         assert!(matches!(
             streaming.as_slice(),
-            [Artwork::Video(2, _), Artwork::Live(..), Artwork::Live(..)]
+            [
+                Artwork::Video(2, _, _),
+                Artwork::Live(..),
+                Artwork::Live(..)
+            ]
         ));
     }
     assert_eq!(ui.audience.board.lock().unwrap().chat.len(), 0);

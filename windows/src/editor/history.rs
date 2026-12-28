@@ -92,7 +92,8 @@ impl Editor {
             ),
             Delete => matches!(self.page, Page::RemoveLayer(_)),
             Group | Ungroup | Transform(_) | ResetCapture | Visible(_) | Lock(_) | Move(..)
-            | Reorder(..) | AddFeed(_) => true,
+            | Reorder(..) | AddFeed(_) | LinkHorizontal(_) | MakeIndependent(_)
+            | DuplicateSource(_) | SetEffects(..) => true,
             _ => false,
         };
         let before = (edit && self.draft.is_none()).then(|| self.snapshot());
@@ -163,7 +164,7 @@ impl Editor {
         std::mem::swap(&mut self.side, &mut entry.side);
         to.push_back(entry);
         if !self.doc.vertical {
-            self.side = 0;
+            self.choose_canvas(0);
         }
         self.reveal_selection();
         if reload {
