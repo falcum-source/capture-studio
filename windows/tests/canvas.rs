@@ -330,3 +330,117 @@ fn dropping_a_row_is_one_edit_and_shift_select_does_not_reorder() {
     assert_eq!(ui.doc.scene().layers[0], before[2]);
     assert_eq!(ui.selection(), 3);
 }
+
+#[test]
+fn arrow_steps_are_output_pixels_on_the_active_canvas() {
+    for (key, dx, dy) in [(0x25, -1, 0), (0x26, 0, -1), (0x27, 1, 0), (0x28, 0, 1)] {
+        assert_eq!(Binding { key, mods: 0 }.arrow_step(), Some((dx, dy)));
+        assert_eq!(
+            Binding { key, mods: 4 }.arrow_step(),
+            Some((10 * dx, 10 * dy))
+        );
+        for mods in [1, 2, 3, 5, 6, 7] {
+            assert_eq!(Binding { key, mods }.arrow_step(), None);
+        }
+    }
+    let mut ui = with_titles();
+    ui.doc.outputs.streams[0].site = 1;
+    let vertical = &mut ui.doc.outputs.streams[1];
+    vertical.site = 2;
+    vertical.profile.vertical = true;
+    vertical.profile.lines = 1080;
+    ui.select_source(SourceId::Layer(0));
+    for (side, w, h, dpi) in [(0, 1280., 720., 1.), (1, 1080., 1920., 1.5)] {
+        let mut c = Canvas::new(1560, 930, dpi);
+        ui.side = side;
+        ui.render(&mut c);
+        let before = ui.doc.scene().layers[0].positions;
+        let r = ui.layer_frames[side][0].visible;
+        // Repeated key-down messages can precede the next repaint.
+        assert!(ui.nudge((1, 0), false));
+        assert!(ui.nudge((1, 0), true));
+        assert!(ui.nudge((1, 0), true));
+        ui.render(&mut c);
+        assert!(ui.nudge((0, -10), false));
+        ui.render(&mut c);
+        let moved = ui.layer_frames[side][0].visible;
+        assert!(((moved.x - r.x) * w / ui.stages[side].w - 3.).abs() < 0.002);
+        assert!(((moved.y - r.y) * h / ui.stages[side].h + 10.).abs() < 0.002);
+        let after = ui.doc.scene().layers[0].positions;
+        assert_eq!(after[1 - side], before[1 - side]);
+        assert_eq!(after[side].crop, before[side].crop);
+        assert_eq!(after[side].width, before[side].width);
+        let saved = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
+        assert_eq!(saved.scene().layers[0].positions, after);
+        ui.action(Undo, "");
+        assert_eq!(ui.doc.scene().layers[0].positions[side].x, after[side].x);
+        ui.action(Undo, "");
+        assert_eq!(ui.doc.scene().layers[0].positions, before);
+        ui.action(Redo, "");
+        ui.action(Redo, "");
+        assert_eq!(ui.doc.scene().layers[0].positions, after);
+    }
+}
+
+#[test]
+fn arrow_keys_move_a_selection_together_and_stop_at_the_first_edge() {
+    let mut ui = with_titles();
+    ui.doc.scene_mut().layers[0].positions[0].x = 0.002;
+    ui.select_source(SourceId::Layer(0));
+    ui.shift_select(SourceId::Layer(1), -1., -1.);
+    let mut c = Canvas::new(1280, 800, 1.);
+    ui.render(&mut c);
+    assert!(ui.nudge((-10, 0), false));
+    assert_eq!(ui.doc.scene().layers[0].positions[0].x, 0.);
+    assert!((ui.doc.scene().layers[1].positions[0].x - 0.498).abs() < 0.00001);
+    assert!(!ui.nudge((-1, 0), false));
+    ui.action(Undo, "");
+    assert_eq!(ui.doc.scene().layers[0].positions[0].x, 0.002);
+    assert_eq!(ui.selection(), 3);
+    ui.action(Group, "");
+    ui.shift_select(SourceId::Video(2), -1., -1.);
+    ui.action(Group, "");
+    ui.action(Lock(1), "");
+    ui.action(Visible(2), "");
+    ui.render(&mut c);
+    let before = ui.doc.scene().layers.clone();
+    assert!(ui.nudge((0, 1), false));
+    assert_ne!(before[0], ui.doc.scene().layers[0]);
+    assert_eq!(before[1..], ui.doc.scene().layers[1..]);
+    ui.action(Undo, "");
+    assert_eq!(before, ui.doc.scene().layers);
+}
+
+#[test]
+fn nudging_auto_fit_is_undoable_and_other_controls_keep_their_arrows() {
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(1280, 800, 1.);
+    ui.preview = Preview::Visible;
+    ui.render(&mut c);
+    assert!(!ui.nudge((1, 0), false));
+    let id = SourceId::Video(0);
+    ui.action(Select(id), "");
+    ui.focus = Some(Gain(0));
+    assert!(!ui.nudge((1, 0), false));
+    ui.focus = None;
+    ui.open(Page::AddText);
+    assert!(!ui.nudge((1, 0), false));
+    ui.open(Page::Studio);
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    assert!(!ui.nudge((1, 0), false));
+    ui.live = None;
+    ui.doc.preview = false;
+    assert!(!ui.nudge((1, 0), false));
+    ui.doc.preview = true;
+    let r = ui.stages[0];
+    assert!(ui.press(Select(id), r.cx(), r.cy()));
+    assert!(!ui.nudge((1, 0), false));
+    ui.finish_drag();
+    assert_eq!(ui.action(Undo, ""), Effect::None);
+    assert!(ui.nudge((-1, 0), false));
+    let pos = ui.doc.scene().layers[0].positions[0];
+    assert!((pos.x * 1280. + 1.).abs() < 0.001);
+    assert!((pos.width - 1.).abs() < 0.00001);
+    ui.action(Undo, "");
+    assert_eq!(ui.doc.scene().layers[0].positions[0], Placement::FIT);
+}

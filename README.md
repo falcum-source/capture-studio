@@ -44,6 +44,7 @@ Right-click anywhere in the preview and choose **Disable Preview**. The picture 
 
 With the preview on, click a layer in **Sources** or on the canvas. The three dots beside a video layer open **Change source**, which changes only that input and keeps its position and crop.
 
+- Press an **arrow key** to move the selection by one output pixel on the active canvas, or **Shift+Arrow** for ten pixels. Hold the key to keep moving. **Ctrl+Z** undoes the whole key hold in one step.
 - Drag the source to move it. If another layer covers it, select it in **Sources** and drag the outline between handles.
 - Drag an edge or corner handle to resize the source proportionally.
 - Hold **Alt** and drag a handle inward to crop that edge. A corner trims both edges. Cropped edges turn orange. Alt-drag outward to restore the hidden area.

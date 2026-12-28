@@ -858,7 +858,7 @@ impl View<'_> {
             }
             self.c.fit_text(
                 rect(369., y - 12., b.w - if reset { 646. } else { 528. }, 24.),
-                "Alt-drag to crop  ·  Shift-click to select more",
+                "Arrows to move  ·  Alt-drag to crop  ·  Shift-click to add",
                 12.5,
                 false,
                 MUTED,
