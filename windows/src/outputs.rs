@@ -122,7 +122,7 @@ impl Destination {
     }
     pub fn address(&self) -> &str {
         match self.site {
-            1 => "rtmps://live.twitch.tv:443/app",
+            1 => "rtmps://ingest.global-contribute.live-video.net/app",
             2 => "rtmps://a.rtmps.youtube.com:443/live2",
             3 => &self.server,
             _ => "",

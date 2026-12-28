@@ -1,7 +1,9 @@
 //! Explicit local actions can never publish, even with saved stream keys.
 use crate::{
-    outputs::Group,
-    studio::{Studio, SECONDS},
+    outputs::{Group, SLOTS},
+    performance::Performance,
+    rtmp::PublishError,
+    studio::{Studio, SECONDS, SITES},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,9 @@ pub struct Live {
     pub outputs: usize,
     pub connected: usize,
     pub failed: usize,
+    pub services: [&'static str; SLOTS],
+    failure: Option<(usize, PublishError)>,
+    retry: Option<(usize, usize, PublishError)>,
     pub disk_failed: bool,
     pub other_disk_failures: usize,
     pub replay_failed: bool,
@@ -67,6 +72,9 @@ impl Live {
             outputs: plan.outputs.active().count(),
             connected: 0,
             failed: 0,
+            services: plan.outputs.streams.each_ref().map(|d| SITES[d.site]),
+            failure: None,
+            retry: None,
             disk_failed: false,
             other_disk_failures: 0,
             replay_failed: false,
@@ -75,6 +83,46 @@ impl Live {
             groups: plan.groups(),
         }
     }
+    pub fn update_outputs(&mut self, report: &Performance) {
+        self.connected = 0;
+        self.failed = 0;
+        self.failure = None;
+        self.retry = None;
+        self.kbps = if self.outputs == 0 { report.rate } else { 0 };
+        for (i, d) in report.targets.iter().enumerate().filter(|(_, d)| d.active) {
+            if let Some(error) = d.failure {
+                self.failed += 1;
+                self.failure.get_or_insert((i, error));
+            } else if d.connected {
+                self.connected += 1;
+                self.kbps += d.kbps;
+            } else if let Some((attempt, error)) = d.retry {
+                self.retry.get_or_insert((i, attempt, error));
+            }
+        }
+    }
+
+    pub fn retry_detail(&self) -> Option<String> {
+        let (slot, attempt, error) = self.retry?;
+        Some(format!(
+            "{} · Output {} · {} · Retry {attempt} of 4",
+            self.services[slot],
+            slot + 1,
+            error.label()
+        ))
+    }
+
+    pub fn failure_detail(&self) -> Option<String> {
+        let (slot, error) = self.failure?;
+        Some(format!(
+            "{} · Output {} · {} · {}",
+            self.services[slot],
+            slot + 1,
+            error.label(),
+            error.hint()
+        ))
+    }
+
     pub fn label(&self) -> &'static str {
         if self.stopping {
             "Finishing"
@@ -105,8 +153,10 @@ impl Live {
         } else if self.outputs > 0 && self.failed == self.outputs {
             Some(if self.full {
                 "All streams stopped. Recording locally."
+            } else if self.buffered > 0 && !self.replay_failed {
+                "All streams stopped. Replay is still running."
             } else {
-                "All streams stopped. Check the connection and stream keys."
+                "All streams stopped."
             })
         } else if self.failed > 0 {
             Some("Some streams stopped. See Performance for details.")
@@ -134,6 +184,7 @@ impl Live {
                 true,
             );
         }
+        let detail = self.failure_detail();
         let mut message = if let Some(name) = saved {
             format!("Saved {name}")
         } else if self.full {
@@ -141,14 +192,25 @@ impl Live {
                 "No recording saved. Wait for the first video frame before stopping.".into(),
                 true,
             );
+        } else if detail.is_some() {
+            String::new()
         } else {
             note.unwrap_or_else(|| "Capture stopped".into())
         };
-        if self.failed > 0 {
+        if self.failed > 0 && (self.outputs > 1 || detail.is_none()) {
+            if !message.is_empty() {
+                message.push_str(" · ");
+            }
             message.push_str(&format!(
-                " · {} of {} streams failed",
+                "{} of {} streams failed",
                 self.failed, self.outputs
             ));
+        }
+        if let Some(detail) = detail {
+            if !message.is_empty() {
+                message.push_str(" · ");
+            }
+            message.push_str(&detail);
         }
         if self.audio_failed {
             message.push_str(" · Audio encoder failed");

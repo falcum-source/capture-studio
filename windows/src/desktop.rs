@@ -253,7 +253,13 @@ impl Window {
             SendMessageW(
                 edit,
                 EM_SETLIMITTEXT,
-                WPARAM(if *field == Field::Name { 80 } else { 512 }),
+                // Keep one extra character so an overlong paste fails validation
+                // instead of silently saving a truncated server or stream key.
+                WPARAM(match field {
+                    Field::Name => 80,
+                    Field::Server => capture_studio::editor::URL_LIMIT + 1,
+                    Field::Key => 1025,
+                }),
                 LPARAM(0),
             );
             fields[i] = edit;
@@ -1159,7 +1165,7 @@ impl Window {
             .outputs
             .streams
             .iter()
-            .any(|d| d.site == 3 && !valid_server(&d.server))
+            .any(|d| d.site == 3 && (d.server.len() > 2048 || !valid_server(&d.server)))
         {
             self.ui.notice(
                 "Enter the server with its app path, for example rtmps://example.com/live.",
@@ -1179,7 +1185,7 @@ impl Window {
             if !key.is_empty() && capture_studio::rtmp::Endpoint::new(d.address(), key).is_err() {
                 let _ = self.hotkeys.sync(self.h, &self.ui.doc);
                 self.ui.notice(
-                    "Check the stream key. Remove any spaces or line breaks.",
+                    "Paste only the stream key, without the server URL, spaces or line breaks.",
                     true,
                 );
                 return;

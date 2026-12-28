@@ -1,6 +1,10 @@
 //! Outbound RTMP/RTMPS. The handshake, AMF and FLV messages follow RTMP
 //! 1.0 and match RootEncoder's H.264 + AAC publishing sequence.
+mod failure;
 mod wire;
+
+pub use failure::PublishError;
+use failure::Stage;
 
 use crate::{
     media::{Counters, Kind, Packet},
@@ -10,7 +14,7 @@ use crate::{
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -81,6 +85,7 @@ pub struct Endpoint {
     app: String,
     url: String,
     key: Vec<u8>,
+    legacy_commands: bool,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -93,6 +98,8 @@ impl Endpoint {
         if url.len() > 2048
             || !valid_server(url)
             || key.is_empty()
+            || key.starts_with("rtmp://")
+            || key.starts_with("rtmps://")
             || key.len() > 1024
             || key.contains(char::is_whitespace)
             || key.contains(char::is_control)
@@ -115,50 +122,125 @@ impl Endpoint {
             app: app.to_owned(),
             url: url.into(),
             key: key.as_bytes().to_vec(),
+            legacy_commands: true,
         })
     }
-    fn socket(&self, stop: &AtomicBool) -> io::Result<TcpStream> {
-        let addresses = (&*self.host, self.port).to_socket_addrs()?;
-        for address in addresses.take(4) {
+    fn socket(&self, stop: &AtomicBool, attempt: usize) -> Result<TcpStream, PublishError> {
+        let addresses = (&*self.host, self.port)
+            .to_socket_addrs()
+            .map_err(|e| Stage::Resolve.error(e))?;
+        let mut last = ErrorKind::NotConnected.into();
+        for address in candidates(addresses, attempt) {
             if stop.load(Relaxed) {
-                return Err(ErrorKind::ConnectionAborted.into());
+                return Err(Stage::Tcp.error(ErrorKind::ConnectionAborted.into()));
             }
-            if let Ok(sock) = TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
-                sock.set_nodelay(true)?;
-                sock.set_read_timeout(Some(Duration::from_millis(200)))?;
-                sock.set_write_timeout(Some(Duration::from_secs(3)))?;
-                return Ok(sock);
+            match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
+                Ok(sock) => {
+                    sock.set_nodelay(true)
+                        .and_then(|_| sock.set_read_timeout(Some(Duration::from_millis(200))))
+                        .and_then(|_| sock.set_write_timeout(Some(Duration::from_secs(3))))
+                        .map_err(|e| Stage::Tcp.error(e))?;
+                    return Ok(sock);
+                }
+                Err(e) => last = e,
             }
         }
-        Err(ErrorKind::NotConnected.into())
+        Err(Stage::Tcp.error(last))
     }
+
     pub fn publish(
         &self,
         q: Quality,
         rx: &Receiver<Packet>,
         stats: &Counters,
         stop: &AtomicBool,
-    ) -> io::Result<()> {
+    ) -> Result<(), PublishError> {
+        self.publish_attempt(q, rx, stats, stop, 0)
+    }
+
+    pub fn publish_with_retries(
+        &self,
+        q: Quality,
+        rx: &Receiver<Packet>,
+        stats: &Counters,
+        stop: &AtomicBool,
+        mut retry: impl FnMut(usize, PublishError),
+    ) -> Result<(), PublishError> {
+        let mut attempts = 0;
+        while !stop.load(Relaxed) {
+            let since = Instant::now();
+            let result = self.publish_attempt(q, rx, stats, stop, attempts);
+            let connected = stats.live.swap(false, Relaxed);
+            if stop.load(Relaxed) {
+                return Ok(());
+            }
+            let Err(error) = result else { return Ok(()) };
+            if connected && since.elapsed() > Duration::from_secs(30) {
+                attempts = 0;
+            }
+            if error.rejected() || attempts == 4 {
+                return Err(error);
+            }
+            attempts += 1;
+            retry(attempts, error);
+            // Never hold queued encoder buffers across a reconnect. Only a
+            // successful publish enables the sink and requests a new keyframe.
+            while rx.try_recv().is_ok() {}
+            for _ in 0..(10 << (attempts - 1)) {
+                if stop.load(Relaxed) {
+                    return Ok(());
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+            }
+        }
+        Ok(())
+    }
+
+    fn publish_attempt(
+        &self,
+        q: Quality,
+        rx: &Receiver<Packet>,
+        stats: &Counters,
+        stop: &AtomicBool,
+        attempt: usize,
+    ) -> Result<(), PublishError> {
         if stop.load(Relaxed) {
             return Ok(());
         }
         stats.live.store(false, Relaxed);
         let sock = Transport {
-            tcp: self.socket(stop)?,
+            tcp: self.socket(stop, attempt)?,
             stop,
             published: &stats.live,
             deadline: Instant::now() + Duration::from_secs(12),
         };
         if self.tls {
-            let tls = native_tls::TlsConnector::new().map_err(|_| invalid())?;
+            let tls = native_tls::TlsConnector::new().map_err(|_| Stage::Tls.error(invalid()))?;
             let socket = tls
                 .connect(&self.host, sock)
-                .map_err(|_| io::Error::from(ErrorKind::ConnectionAborted))?;
+                .map_err(|_| Stage::Tls.error(ErrorKind::ConnectionAborted.into()))?;
             send(socket, self, q, rx, stats, stop)
         } else {
             send(sock, self, q, rx, stats, stop)
         }
     }
+}
+
+// Include both address families in the four-connection budget. Rotate on retry
+// so a TCP connection that fails later in TLS/RTMP can't pin every attempt.
+fn candidates(
+    addresses: impl Iterator<Item = SocketAddr>,
+    attempt: usize,
+) -> impl Iterator<Item = SocketAddr> {
+    let mut list: Vec<_> = addresses.collect();
+    if let Some(first) = list.first() {
+        if let Some(other) = list.iter().position(|a| a.is_ipv4() != first.is_ipv4()) {
+            list.swap(1, other);
+        }
+        let start = attempt % list.len();
+        list.rotate_left(start);
+    }
+    list.into_iter().take(4)
 }
 
 struct Amf(Vec<u8>);
@@ -207,7 +289,7 @@ impl Amf {
         result
     }
 }
-fn start<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, q: Quality) -> io::Result<u32> {
+fn connect<S: Socket>(wire: &mut Wire<S>, target: &Endpoint) -> io::Result<()> {
     wire.enlarge()?;
     let mut a = Amf::command("connect", 1);
     a.object();
@@ -222,11 +304,19 @@ fn start<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, q: Quality) -> io::Re
     a.end();
     a.send(wire, 0)?;
     wire.await_reply(Reply::Connected)?;
-    for (name, id) in [("releaseStream", 2), ("FCPublish", 3)] {
-        let mut a = Amf::command(name, id);
-        a.null();
-        a.text(&target.key);
-        a.send(wire, 0)?;
+    Ok(())
+}
+
+fn create_stream<S: Socket>(wire: &mut Wire<S>, target: &Endpoint) -> io::Result<u32> {
+    // The built-in services accept createStream directly. Keep the two
+    // older FMLE calls only for custom receivers that may depend on them.
+    if target.legacy_commands {
+        for (name, id) in [("releaseStream", 2), ("FCPublish", 3)] {
+            let mut a = Amf::command(name, id);
+            a.null();
+            a.text(&target.key);
+            a.send(wire, 0)?;
+        }
     }
     let mut a = Amf::command("createStream", 4);
     a.null();
@@ -234,12 +324,20 @@ fn start<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, q: Quality) -> io::Re
     let Reply::Created(id) = wire.await_reply(Reply::Created(0))? else {
         return Err(invalid());
     };
+    Ok(id)
+}
+
+fn request_publish<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, id: u32) -> io::Result<()> {
     let mut a = Amf::command("publish", 0);
     a.null();
     a.text(&target.key);
     a.text(b"live");
     a.send(wire, id)?;
     wire.await_reply(Reply::Publishing)?;
+    Ok(())
+}
+
+fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality) -> io::Result<()> {
     let mut meta = Amf::new();
     meta.text(b"@setDataFrame");
     meta.text(b"onMetaData");
@@ -262,7 +360,18 @@ fn start<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, q: Quality) -> io::Re
     meta.name("encoder", "Capture Studio");
     meta.end();
     wire.write(5, 18, id, 0, &[], &meta.0)?;
-    wire.write(4, 8, id, 0, &[0xaf, 0], &ASC)?;
+    wire.write(4, 8, id, 0, &[0xaf, 0], &ASC)
+}
+
+fn start<S: Socket>(
+    wire: &mut Wire<S>,
+    target: &Endpoint,
+    q: Quality,
+) -> Result<u32, PublishError> {
+    connect(wire, target).map_err(|e| Stage::Connect.error(e))?;
+    let id = create_stream(wire, target).map_err(|e| Stage::Create.error(e))?;
+    request_publish(wire, target, id).map_err(|e| Stage::Publish.error(e))?;
+    metadata(wire, id, q).map_err(|e| Stage::Media.error(e))?;
     Ok(id)
 }
 
@@ -273,16 +382,27 @@ fn send<S: Socket>(
     rx: &Receiver<Packet>,
     stats: &Counters,
     stop: &AtomicBool,
-) -> io::Result<()> {
+) -> Result<(), PublishError> {
     if stop.load(Relaxed) {
         return Ok(());
     }
-    wire::handshake(&mut socket)?;
+    wire::handshake(&mut socket).map_err(|e| Stage::Handshake.error(e))?;
     let mut wire = Wire::new(socket);
     if stop.load(Relaxed) {
         return Ok(());
     }
     let id = start(&mut wire, target, q)?;
+    send_media(wire, id, target, rx, stats, stop).map_err(|e| Stage::Media.error(e))
+}
+
+fn send_media<S: Socket>(
+    mut wire: Wire<S>,
+    id: u32,
+    target: &Endpoint,
+    rx: &Receiver<Packet>,
+    stats: &Counters,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     if stop.load(Relaxed) {
         return Ok(());
     }
@@ -323,15 +443,18 @@ fn send<S: Socket>(
         last_time[track] = time;
         stats.sent.fetch_add(p.data.len() as u64, Relaxed);
     }
-    let mut a = Amf::command("FCUnpublish", 5);
-    a.null();
-    a.text(&target.key);
-    if a.send(&mut wire, 0).is_ok() {
-        let mut end = Amf::command("deleteStream", 6);
-        end.null();
-        end.number(id as f64);
-        let _ = end.send(&mut wire, 0);
+    if target.legacy_commands {
+        let mut a = Amf::command("FCUnpublish", 5);
+        a.null();
+        a.text(&target.key);
+        if a.send(&mut wire, 0).is_err() {
+            return Ok(());
+        }
     }
+    let mut end = Amf::command("deleteStream", 6);
+    end.null();
+    end.number(id as f64);
+    let _ = end.send(&mut wire, 0);
     Ok(())
 }
 
@@ -368,6 +491,46 @@ mod tests {
     }
 
     #[test]
+    fn retries_try_the_other_ip_family_without_changing_servers() {
+        let addrs = [
+            "[::1]:443",
+            "[::2]:443",
+            "[::3]:443",
+            "[::4]:443",
+            "127.0.0.1:443",
+        ]
+        .map(|s| s.parse::<SocketAddr>().unwrap());
+        let first = candidates(addrs.into_iter(), 0).collect::<Vec<_>>();
+        assert_eq!(first.len(), 4);
+        assert_eq!(first[..2], [addrs[0], addrs[4]]);
+        assert_eq!(candidates(addrs.into_iter(), 1).next(), Some(addrs[4]));
+        assert_eq!(candidates([addrs[0]].into_iter(), 4).next(), Some(addrs[0]));
+        assert_eq!(candidates(std::iter::empty(), 2).next(), None);
+    }
+
+    #[test]
+    fn builtin_secure_servers_keep_separate_credentials() {
+        let mut doc = crate::studio::Studio::default();
+        doc.outputs.example();
+        let outputs = routes(&doc, |name| Some(name.as_bytes().to_vec())).unwrap();
+        for (i, (host, app)) in [
+            ("a.rtmps.youtube.com", "live2"),
+            ("ingest.global-contribute.live-video.net", "app"),
+            ("a.rtmps.youtube.com", "live2"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = outputs[i].as_ref().unwrap();
+            assert!(target.tls);
+            assert_eq!(target.host, host);
+            assert_eq!(target.port, 443);
+            assert_eq!(target.app, app);
+            assert_eq!(target.key, doc.outputs.streams[i].credential(i).as_bytes());
+        }
+    }
+
+    #[test]
     fn servers_and_keys_are_separate() {
         let t = Endpoint::new("rtmps://a.rtmps.youtube.com:443/live2", "abcde-123").unwrap();
         assert_eq!(t.app, "live2");
@@ -380,6 +543,10 @@ mod tests {
         assert_eq!(t.app, "live/test");
         assert!(Endpoint::new("rtmps://example.com/live", "bad\nkey").is_err());
         assert!(Endpoint::new("rtmp://example.com/test", "").is_err());
+        let addr = "rtmps://example.com/live";
+        assert!(Endpoint::new(addr, "rtmps://example.com/live/secret").is_err());
+        assert!(Endpoint::new(addr, &"x".repeat(1024)).is_ok());
+        assert!(Endpoint::new(addr, &"x".repeat(1025)).is_err());
     }
 }
 
@@ -407,7 +574,8 @@ pub fn routes(
             Endpoint::new(d.address(), key).ok()
         });
         bytes.fill(0);
-        let target = target.ok_or_else(bad)?;
+        let mut target = target.ok_or_else(bad)?;
+        target.legacy_commands = d.site == 3;
         if result.iter().flatten().any(|other| {
             other.host.eq_ignore_ascii_case(&target.host)
                 && other.app == target.app

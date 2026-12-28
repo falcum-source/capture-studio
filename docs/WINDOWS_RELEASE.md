@@ -1,8 +1,9 @@
-# Capture Studio 0.1.27 for Windows
+# Capture Studio 0.1.28 for Windows
 
-- **Tools → Chat designer → Names** now has a **Name glow** setting. Soft glow is on by default for animated names. Choose Bright, Pulse, Sweep or Off. Regular names, badges and message text keep their usual appearance.
-- **Effects** adds eight animations to the gallery. Try Stardust, Fireflies, Sweetheart, Meteor, Snowfall, Solar flare, Bubbles and Pixel pop.
-- If all 24 effects were selected, all 32 are now available for automatic assignment. Some viewers may get a new effect. If you chose a smaller set, those selections stay in place.
+- YouTube and Twitch now connect directly before sending the stream key. Twitch uses its current default secure server. Custom outputs keep support for older RTMP servers.
+- Reconnects try other addresses for the same server when available. A rejected publish stops that output. Other streams, recording and replay can continue.
+- **Upload** shows the combined rate sent to connected destinations. It reads zero when none are connected. **Performance** lists each output and shows the local encoder rate separately.
+- If a stream stops, look for the service, output number and reason on the canvas or in **Performance**. The text report keeps stream keys and server responses private.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

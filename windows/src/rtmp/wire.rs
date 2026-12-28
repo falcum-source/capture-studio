@@ -98,25 +98,50 @@ fn command(data: &[u8]) -> io::Result<Reply> {
     let name = data.get(3..3 + n).ok_or_else(invalid)?;
     let args = &data[3 + n..];
     let contains = |s: &[u8]| args.windows(s.len()).any(|part| part == s);
+    let transaction = args
+        .strip_prefix(&[0])
+        .and_then(|n| n.get(..8))
+        .map(|n| f64::from_be_bytes(n.try_into().unwrap()));
     match name {
+        // releaseStream and FCPublish are optional legacy calls. Some
+        // servers don't implement them. Never treat their _error as a
+        // publish success, and still require createStream and Publish.Start.
+        b"_error"
+            if matches!(transaction, Some(2. | 3.))
+                && !contains(b"BadName")
+                && !contains(b"Denied")
+                && !contains(b"Rejected") =>
+        {
+            Ok(Reply::Other)
+        }
         b"_error" => Ok(Reply::Rejected),
-        b"_result" if args.len() >= 9 && args[0] == 0 => {
-            let transaction = f64::from_be_bytes(args[1..9].try_into().unwrap());
+        b"_result" => {
+            let Some(transaction) = transaction else {
+                return Ok(Reply::Other);
+            };
             if transaction == 1. {
                 return Ok(Reply::Connected);
             }
             if transaction == 4. {
-                let stream = args.get(9..19).ok_or_else(invalid)?;
-                if !matches!(stream[0], 5 | 6) || stream[1] != 0 {
-                    return Err(invalid());
-                }
-                let id = f64::from_be_bytes(stream[2..].try_into().unwrap());
+                // A vacant command object can be null, undefined or an
+                // empty AMF object. Only accept a complete numeric ID.
+                let value = match &args[9..] {
+                    [5 | 6, 0, rest @ ..] | [3, 0, 0, 9, 0, rest @ ..] => rest,
+                    _ => return Err(invalid()),
+                };
+                let bytes = value.get(..8).ok_or_else(invalid)?;
+                let id = f64::from_be_bytes(bytes.try_into().unwrap());
                 if !(1.0..=u32::MAX as f64).contains(&id) || id.fract() != 0. {
                     return Err(invalid());
                 }
                 return Ok(Reply::Created(id as u32));
             }
             Ok(Reply::Other)
+        }
+        b"onStatus" | b"onFCPublish"
+            if contains(b"BadName") || contains(b"Denied") || contains(b"Rejected") =>
+        {
+            Ok(Reply::Rejected)
         }
         b"onStatus" if contains(b"NetStream.Publish.Start") => Ok(Reply::Publishing),
         // A remote shutdown is retryable. Don't tell the owner to change
@@ -135,10 +160,7 @@ fn command(data: &[u8]) -> io::Result<Reply> {
         b"onStatus"
             if contains(b"error")
                 || contains(b"Failed")
-                || contains(b"BadName")
                 || contains(b"InvalidApp")
-                || contains(b"Denied")
-                || contains(b"Rejected")
                 || contains(b"Stop")
                 || contains(b"Closed") =>
         {
@@ -408,6 +430,81 @@ mod tests {
         assert!(b.receive().is_err());
     }
     #[test]
+    fn builtins_only_send_the_key_at_publish_and_require_acceptance() {
+        use super::super::{routes, start, Amf};
+        for site in [1, 2] {
+            let mut doc = crate::studio::Studio::default();
+            doc.outputs.streams[0].site = site;
+            let key = b"synthetic-only";
+            let endpoints = routes(&doc, |_| Some(key.to_vec())).unwrap();
+            let target = endpoints[0].as_ref().unwrap();
+            let (mut server, mut client) = pair();
+            Amf::command("_result", 1).send(&mut server, 0).unwrap();
+            Amf::command("onBWDone", 0).send(&mut server, 0).unwrap();
+            let mut created = Amf::command("_result", 4);
+            created.null();
+            created.number(1.);
+            created.send(&mut server, 0).unwrap();
+            let mut denied = Amf::command("onStatus", 0);
+            denied.null();
+            denied.object();
+            denied.name("code", "NetStream.Publish.BadName");
+            denied.end();
+            denied.send(&mut server, 1).unwrap();
+            client.socket.input = Cursor::new(server.socket.sent);
+            let error = start(&mut client, target, doc.quality()).unwrap_err();
+            assert!(error.rejected());
+            assert_eq!(error.label(), "Publish rejected");
+            let sent = &client.socket.sent;
+            assert_eq!(sent.windows(key.len()).filter(|w| *w == key).count(), 1);
+            let includes = |name: &str| sent.windows(name.len()).any(|w| w == name.as_bytes());
+            assert!(includes("createStream") && includes("publish"));
+            assert!(
+                !includes("releaseStream") && !includes("FCPublish") && !includes("onMetaData")
+            );
+        }
+    }
+
+    #[test]
+    fn optional_commands_cannot_authorize_or_block_a_valid_publish() {
+        use super::super::{start, Amf, Endpoint};
+        let (mut server, mut client) = pair();
+        Amf::command("_result", 1).send(&mut server, 0).unwrap();
+        for id in [2, 3] {
+            let mut unsupported = Amf::command("_error", id);
+            unsupported.null();
+            unsupported.text(b"Method not found");
+            unsupported.send(&mut server, 0).unwrap();
+        }
+        let mut created = Amf::command("_result", 4);
+        created.object();
+        created.end();
+        created.number(17.);
+        created.send(&mut server, 0).unwrap();
+        let mut published = Amf::command("onStatus", 0);
+        published.null();
+        published.object();
+        published.name("code", "NetStream.Publish.Start");
+        published.end();
+        published.send(&mut server, 17).unwrap();
+        client.socket.input = Cursor::new(server.socket.sent);
+        let target = Endpoint::new("rtmps://example.test/live", "local-key").unwrap();
+        let q = crate::studio::Studio::default().quality();
+        assert_eq!(start(&mut client, &target, q).unwrap(), 17);
+        for id in [0, 1, 4, 5] {
+            assert_eq!(
+                command(&Amf::command("_error", id).0).unwrap(),
+                Reply::Rejected
+            );
+        }
+        let mut denied = Amf::command("_error", 3);
+        denied.text(b"NetStream.Publish.Denied");
+        assert_eq!(command(&denied.0).unwrap(), Reply::Rejected);
+        let mut early = Amf::command("onFCPublish", 0);
+        early.text(b"NetStream.Publish.Start");
+        assert_eq!(command(&early.0).unwrap(), Reply::Other);
+    }
+    #[test]
     fn detects_denied_publish_and_wrong_result() {
         assert_eq!(
             command(b"\x02\x00\x08onStatus\x00NetStream.Publish.BadName").unwrap(),
@@ -495,6 +592,49 @@ fn rejected_key_and_server_loss_are_distinct() {
         assert_eq!(stats.sent.load(Relaxed), 0);
         server.join().unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reconnect_after_disconnect_but_stop_on_rejection() {
+    use super::{Counters, Endpoint};
+    use std::{
+        net::TcpListener,
+        sync::atomic::{AtomicBool, Ordering::Relaxed},
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("rtmp://{}/live", listener.local_addr().unwrap());
+    let target = Endpoint::new(&host, "synthetic-only").unwrap();
+    let server = thread::spawn(move || {
+        for code in ["NetStream.Publish.Start", "NetStream.Publish.BadName"] {
+            let client = listener.accept().unwrap().0;
+            client
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut peer = answer_publish(client, code);
+            if code.ends_with("Start") {
+                // Read metadata and AAC configuration before dropping the socket.
+                peer.receive().unwrap();
+                peer.receive().unwrap();
+            }
+        }
+    });
+    let (_tx, rx) = crossbeam_channel::bounded(1);
+    let stats = Counters::default();
+    let mut attempts = Vec::new();
+    let q = crate::studio::Studio::default().quality();
+    let failure = target
+        .publish_with_retries(q, &rx, &stats, &AtomicBool::new(false), |n, e| {
+            assert!(!stats.live.load(Relaxed));
+            assert!(stats.request_key.swap(false, Relaxed));
+            attempts.push((n, e.label()));
+        })
+        .unwrap_err();
+    assert_eq!(attempts, [(1, "Stream disconnected")]);
+    assert!(failure.rejected());
+    assert!(!stats.live.load(Relaxed) && !stats.request_key.load(Relaxed));
+    server.join().unwrap();
 }
 
 #[cfg(all(test, unix))]

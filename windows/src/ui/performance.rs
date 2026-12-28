@@ -61,7 +61,9 @@ impl View<'_> {
             );
         }
         self.c.fill(rect(x, y + 260., w, 1.), BORDER);
-        let preview = ui.live.is_none() && ui.preview_stats.target != 0;
+        let preview = ui.live.is_none()
+            && ui.preview_stats.target != 0
+            && !p.targets.iter().any(|d| d.failure.is_some());
         if !preview && p.targets.iter().any(|d| d.active) {
             for (row, (index, d)) in p
                 .targets
@@ -71,15 +73,25 @@ impl View<'_> {
                 .enumerate()
             {
                 let at = y + 285. + row as f32 * 30.;
-                self.c
-                    .text(x, at, &format!("Output {}", index + 1), 14., true, WHITE);
-                self.c.text(
-                    x + 131.,
-                    at,
+                self.c.fit_text(
+                    rect(x, at - 13., 115., 26.),
+                    &format!("{} · {}", index + 1, d.service),
+                    14.,
+                    true,
+                    WHITE,
+                );
+                self.c.fit_text(
+                    rect(x + 119., at - 13., 195., 26.),
                     d.label(),
                     13.,
                     false,
-                    if d.connected { MINT } else { MUTED },
+                    if d.failure.is_some() {
+                        RED
+                    } else if d.connected {
+                        MINT
+                    } else {
+                        MUTED
+                    },
                 );
                 self.c.right(
                     right - 115.,
