@@ -655,7 +655,7 @@ fn message_entry_ends_and_only_selected_names_keep_moving() {
             .unwrap()
     };
     let first = frame(&mut board, &settings, 0);
-    let settled = frame(&mut board, &settings, 200);
+    let settled = frame(&mut board, &settings, 334);
     assert_ne!(first.motion, settled.motion);
     assert_eq!(settled, frame(&mut board, &settings, 1000));
     board.apply(viewer("subscriber", "Next"));
@@ -938,30 +938,219 @@ fn names_follow_sixty_hz_without_speed_changes_or_backlog() {
     }
 }
 
-#[test]
-fn arrivals_are_smooth_in_both_directions_and_settle_in_two_hundred_ms() {
-    let Event::Message(l) = viewer("moderator", "Testing entry") else {
+fn entry_line(id: &str, text: &str) -> LineRef {
+    let Event::Message(mut l) = viewer(id, "Message") else {
         panic!()
     };
-    let lines = [std::sync::Arc::new(l)];
+    l.text = text.into();
+    std::sync::Arc::new(l)
+}
+
+fn centre_of_ink(tile: &tiny_skia::Pixmap) -> f64 {
+    // All chat tiles are anchored to the bottom, including newest-first ones.
+    // The test uses an empty incoming line to isolate the moving old text.
+    let mut total = 0.;
+    let mut moment = 0.;
+    for (y, row) in tile
+        .data()
+        .as_chunks::<{ chat::WIDTH as usize * 4 }>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let weight = row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3] as u32)
+            .sum::<u32>() as f64;
+        total += weight;
+        moment += weight * (y as f64 - tile.height() as f64);
+    }
+    assert!(total > 0.);
+    moment / total
+}
+
+#[test]
+fn full_line_slides_ease_at_both_ends_and_preserve_subpixel_positions() {
+    let lines = [
+        entry_line("b", ""),
+        entry_line("a", "Stationary before the slide"),
+    ];
+    let style = chat::ChatStyle {
+        names: false,
+        shadow: 0,
+        ..Default::default()
+    };
     let mut renderer = chat::ChatRenderer::default();
+    let mut render =
+        |lines: &[LineRef], t| renderer.paint(&style, lines, chat::Motion::at(&style, lines, t, t));
+    let old = render(&lines[1..], Duration::from_secs(1));
+    let before = centre_of_ink(&old);
+    let mut positions = Vec::new();
+    for frame in 0..=20 {
+        let tile = render(&lines, Duration::from_secs_f64(frame as f64 / 60.));
+        positions.push(before - centre_of_ink(&tile));
+    }
+    let distance = positions[20];
+    assert!((57. ..=59.).contains(&distance));
+    assert!(positions[0].abs() < 0.001);
+    let steps: Vec<_> = positions.windows(2).map(|p| p[1] - p[0]).collect();
+    assert!(steps.iter().all(|v| *v > 0. && *v < 4.5));
+    assert!(steps[0] < 0.5 && steps[19] < 0.5);
+    assert!(steps[..10].windows(2).all(|s| s[0] < s[1]));
+    assert!(steps[10..].windows(2).all(|s| s[0] > s[1]));
+    for i in 0..=10 {
+        assert!((positions[i] + positions[20 - i] - distance).abs() < 0.03);
+    }
+}
+
+#[test]
+fn incoming_messages_fade_from_transparent_and_stop_in_both_directions() {
+    let lines = [entry_line("moderator", "Testing entry")];
     for reverse in [false, true] {
         let style = chat::ChatStyle {
             reverse,
             ..Default::default()
         };
-        let mut last = None;
-        for frame in 0..=13 {
+        let mut renderer = chat::ChatRenderer::default();
+        let mut frames = vec![];
+        for frame in 0..=21 {
             let t = Duration::from_secs_f64(frame as f64 / 60.);
             let motion = chat::Motion::at(&style, &lines, t, t);
-            assert_eq!(motion.active(&style, &lines), frame < 12);
+            assert_eq!(motion.active(&style, &lines), frame < 20);
             let image = renderer.paint(&style, &lines, motion);
-            if let Some(previous) = last {
-                assert_eq!(previous == image, frame > 12);
-            }
-            last = Some(image);
+            assert!(image
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3].iter().all(|&v| v <= p[3])));
+            frames.push(image);
         }
+        assert!(frames[0].data().iter().all(|&v| v == 0));
+        assert!(frames[10..=20].windows(2).all(|f| f[0] != f[1]));
+        assert!(frames[20] == frames[21]);
+        let max_alpha = |i: usize| {
+            frames[i]
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| px[3])
+                .max()
+                .unwrap()
+        };
+        assert!((126..=129).contains(&max_alpha(10)));
+        assert_eq!(max_alpha(20), 255);
     }
+}
+
+#[test]
+fn a_second_arrival_preserves_the_in_flight_position_and_velocity() {
+    let lines = [
+        entry_line("c", ""),
+        entry_line("b", ""),
+        entry_line("a", "Track this line"),
+    ];
+    let mut renderer = chat::ChatRenderer::default();
+    let style = chat::ChatStyle {
+        names: false,
+        shadow: 0,
+        ..Default::default()
+    };
+    let frame = |renderer: &mut chat::ChatRenderer, lines: &[LineRef], us: u64, entered: u64| {
+        let t = Duration::from_micros(us);
+        let motion = chat::Motion::at(&style, lines, t, Duration::from_micros(entered));
+        centre_of_ink(&renderer.paint(&style, lines, motion))
+    };
+    let start = frame(&mut renderer, &lines[2..], 500_000, 500_000);
+    let _ = frame(&mut renderer, &lines[1..], 600_000, 0);
+    let first = frame(&mut renderer, &lines[1..], 749_000, 149_000);
+    let second = frame(&mut renderer, &lines[1..], 750_000, 150_000);
+    let same = frame(&mut renderer, &lines, 750_000, 0);
+    // An emote finishing its download must not reset either slide.
+    renderer.invalidate();
+    let next = frame(&mut renderer, &lines, 751_000, 1_000);
+    assert!((second - same).abs() < 0.01);
+    assert!(first - second > 0.2 && same - next > 0.2);
+    assert!(((first - second) - (same - next)).abs() < 0.02);
+    let end = frame(&mut renderer, &lines, 1_100_000, 350_000);
+    assert!((start - end - 115.).abs() <= 1.);
+}
+
+#[test]
+fn full_stack_scrolls_out_but_moderated_messages_are_removed_immediately() {
+    let now = Instant::now();
+    for reverse in [false, true] {
+        let mut board = Board::default();
+        let mut s = Settings::default();
+        s.overlay.chat = true;
+        s.chat_style.names = false;
+        s.chat_style.messages = 1;
+        s.chat_style.reverse = reverse;
+        let mut renderer = chat::ChatRenderer::default();
+        let mut draw = |board: &mut Board, ms| {
+            let display = board
+                .configured_display(&s, false, now + Duration::from_millis(ms))
+                .unwrap();
+            assert_eq!(display.messages.len(), 1);
+            Tiles::render(&display, None, &mut renderer)
+                .chat
+                .unwrap()
+                .bitmap
+        };
+        board.apply(viewer("a", "Leaving the stack"));
+        let _ = draw(&mut board, 0);
+        let old = draw(&mut board, 500);
+        board.apply(Event::Message((*entry_line("b", "")).clone()));
+        let first = draw(&mut board, 600);
+        assert!(first == old);
+        let halfway = draw(&mut board, 745);
+        let delta = centre_of_ink(&halfway) - centre_of_ink(&old);
+        assert!(if reverse { delta > 10. } else { delta < -10. });
+        board.apply(Event::Remove(0, "a".into()));
+        let gone = draw(&mut board, 746);
+        assert!(gone.data().iter().all(|&v| v == 0));
+    }
+}
+
+#[test]
+fn a_wrapped_arrival_moves_the_background_and_text_together_and_can_be_disabled() {
+    let lines = [
+        entry_line("b", &"Here is a wrapped line ".repeat(4)),
+        entry_line("a", "Before"),
+    ];
+    let mut style = chat::ChatStyle {
+        opacity: 60,
+        ..Default::default()
+    };
+    let mut renderer = chat::ChatRenderer::default();
+    let mut render = |style: &chat::ChatStyle, lines: &[LineRef], age| {
+        let t = Duration::from_millis(age);
+        renderer.paint(
+            style,
+            lines,
+            chat::Motion::at(style, lines, Duration::from_secs(2) + t, t),
+        )
+    };
+    let before = render(&style, &lines[1..], 500);
+    let at_start = render(&style, &lines, 0);
+    let middle = render(&style, &lines, 167);
+    let end = render(&style, &lines, 334);
+    let background = |tile: &tiny_skia::Pixmap| {
+        tile.data()
+            .as_chunks::<{ chat::WIDTH as usize * 4 }>()
+            .0
+            .iter()
+            .map(|row| row[3] as f32 / 153.)
+            .sum::<f32>()
+    };
+    assert!(end.height() > before.height() + 100);
+    assert_eq!(background(&at_start), background(&before));
+    assert!((background(&middle) - (background(&before) + background(&end)) / 2.).abs() < 1.);
+    style.animate = false;
+    assert!(render(&style, &lines, 0) == end);
 }
 
 #[test]

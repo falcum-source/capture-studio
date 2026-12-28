@@ -241,13 +241,21 @@ impl ChatStyle {
 }
 
 const CYCLE_US: u32 = 5_000_000;
-const ENTRY_MS: u8 = 200;
+// Twenty display intervals at 60 Hz, ten at 30 Hz.
+pub const ENTRY_DURATION: Duration = Duration::from_micros(333_333);
+
+fn ease(age: Duration) -> f32 {
+    let t = (age.as_secs_f32() / ENTRY_DURATION.as_secs_f32()).min(1.);
+    // Cubic Hermite with zero velocity at both keyframes.
+    t * t * (3. - 2. * t)
+}
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Motion {
     /// Position in the effect loop in microseconds at 1x speed.
     pub phase: u32,
-    entry: u8,
+    // Only keep the clock in the comparison while the stack is moving.
+    entry: Option<(Duration, Duration)>,
 }
 
 impl Motion {
@@ -267,15 +275,15 @@ impl Motion {
             } else {
                 0
             },
-            entry: if style.animate && !lines.is_empty() {
-                entering.as_millis().min(ENTRY_MS as u128) as u8
-            } else {
-                ENTRY_MS
-            },
+            entry: (style.animate && !lines.is_empty() && entering < ENTRY_DURATION)
+                .then_some((elapsed, elapsed.saturating_sub(entering))),
         }
     }
+    pub fn entering(self) -> bool {
+        self.entry.is_some()
+    }
     pub fn active(self, style: &ChatStyle, lines: &[LineRef]) -> bool {
-        self.entry < ENTRY_MS || lines.iter().any(|l| style.animated_name(l))
+        self.entering() || lines.iter().any(|l| style.animated_name(l))
     }
 }
 

@@ -1,8 +1,9 @@
 mod lights;
-use super::{ChatStyle, Line, LineRef, Motion, Paint, ENTRY_MS, PAINTS, SIZES};
+use super::{ease, ChatStyle, Line, LineRef, Motion, Paint, ENTRY_DURATION, PAINTS, SIZES};
 use crate::draw::{rect, Canvas, Icon};
 use ab_glyph::{point, Font, FontArc, FontRef, FontVec, ScaleFont, VariableFont};
 use lights::Lights;
+use std::time::Duration;
 use std::{collections::HashMap, io::Read, path::Path, sync::OnceLock};
 use tiny_skia::Pixmap;
 
@@ -368,6 +369,7 @@ impl<'a> Layout<'a> {
             height,
             required,
             offset: 0,
+            slide: Slide::default(),
         })
     }
 }
@@ -522,39 +524,47 @@ impl Gallery {
     }
 }
 
-// Translate the chat as one layer to retain the shape of the letters. Sample
-// between adjacent rows for subpixel movement, easing to rest after 200 ms.
-// Read in the opposite direction to the slide so no scratch frame is needed.
-fn slide_in(data: &mut [u8], first_height: u32, reverse: bool, entry: u8) {
-    let remaining = (1. - f32::from(entry) / f32::from(ENTRY_MS)).powi(2);
-    let shift = first_height as f32 * 0.4 * remaining;
-    let whole = shift as usize;
-    let fraction = (shift.fract() * 256.).round() as u16;
-    let gain = (256. * (1. - 0.8 * remaining)).round() as u16;
-    let stride = WIDTH as usize * 4;
-    let height = data.len() / stride;
-    let line = |y: usize| if reverse { y } else { height - 1 - y };
-    for row in 0..height {
-        let dst = line(row) * stride;
-        let from = row + whole;
-        if from >= height {
-            data[dst..dst + stride].fill(0);
-            continue;
-        }
-        let src = line(from) * stride;
-        let fade = if from < PAD as usize + first_height as usize {
-            gain
+// Each insertion contributes its own eased displacement. If another message
+// arrives mid-slide, the earlier motion keeps its position and velocity.
+#[derive(Default)]
+struct Slide {
+    // All coordinates are relative to the bottom of the reserved chat area,
+    // even when wrapping changes the height of the texture.
+    target: Option<i32>,
+    moves: Vec<(Duration, i32)>,
+    entered: Option<Duration>,
+    leaving: Option<Duration>,
+}
+
+impl Slide {
+    fn place(&mut self, y: i32, from: i32, start: Option<Duration>) {
+        let old = self.target.replace(y);
+        if let Some(start) = start {
+            self.moves
+                .retain(|&(t, _)| start.saturating_sub(t) < ENTRY_DURATION);
+            if old.is_none() {
+                self.entered = Some(start);
+            }
+            let delta = old.unwrap_or(from) - y;
+            if delta != 0 {
+                self.moves.push((start, delta));
+            }
         } else {
-            256
-        };
-        // The last padding row remains transparent.
-        let other = line((from + 1).min(height - 1)) * stride;
-        for i in 0..stride {
-            let a = u16::from(data[src + i]);
-            let b = u16::from(data[other + i]);
-            let sample = (a * (256 - fraction) + b * fraction + 128) >> 8;
-            data[dst + i] = ((sample * fade + 128) >> 8) as u8;
+            self.moves.clear();
+            self.entered = None;
         }
+    }
+
+    fn sample(&self, now: Duration) -> (f32, f32) {
+        let progress = |start| ease(now.saturating_sub(start));
+        let y = self
+            .moves
+            .iter()
+            .fold(self.target.unwrap() as f32, |y, &(t, delta)| {
+                y + delta as f32 * (1. - progress(t))
+            });
+        let opacity = self.entered.map_or(1., progress) * (1. - self.leaving.map_or(0., progress));
+        (y, opacity)
     }
 }
 
@@ -565,6 +575,77 @@ struct Layer {
     height: f32,
     required: f32,
     offset: usize,
+    slide: Slide,
+}
+
+impl Layer {
+    fn colour(&self, data: &mut [u8], style: &ChatStyle, time: f32) {
+        recolour(data, &self.animated, style, time);
+        for light in &self.lights {
+            light.draw(data, style, time);
+        }
+    }
+
+    fn draw(&self, bitmap: &mut Pixmap, style: &ChatStyle, time: f32, now: Duration) {
+        let (y, opacity) = self.slide.sample(now);
+        let y = bitmap.height() as f32 + y;
+        if opacity <= 0. || y >= bitmap.height() as f32 || y + self.pixels.height() as f32 <= 0. {
+            return;
+        }
+        let mut coloured;
+        let source = if self.animated.is_empty() {
+            &self.pixels
+        } else {
+            coloured = self.pixels.clone();
+            self.colour(coloured.data_mut(), style, time);
+            &coloured
+        };
+        // A translation-only tiny-skia transform uses nearest-neighbour
+        // sampling. Interpolate the two adjacent premultiplied rows directly
+        // so even the slow ends of the curve move by fractions of a pixel.
+        const STRIDE: usize = WIDTH as usize * 4;
+        let base = y.floor() as i32;
+        let fraction = ((y - y.floor()) * 256.).round() as u16;
+        let gain = (opacity * 256.).round() as u16;
+        let zero = [0u8; STRIDE];
+        let mut mixed = [0u8; STRIDE];
+        let mut above = &zero;
+        let rows = source.data().as_chunks::<STRIDE>().0;
+        let output = bitmap.data_mut().as_chunks_mut::<STRIDE>().0;
+        for (i, row) in rows.iter().chain([&zero]).enumerate() {
+            if let Some(dst) = output.get_mut((base + i as i32) as usize) {
+                for j in 0..STRIDE {
+                    let a = u16::from(above[j]);
+                    let b = u16::from(row[j]);
+                    let value = (a * fraction + b * (256 - fraction) + 128) >> 8;
+                    mixed[j] = ((value * gain + 128) >> 8) as u8;
+                }
+                over(dst, &mixed);
+            }
+            above = row;
+        }
+    }
+}
+
+fn over(dst: &mut [u8], src: &[u8]) {
+    for (to, from) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        if from[3] == 0 {
+            continue;
+        }
+        if to[3] == 0 {
+            *to = *from;
+            continue;
+        }
+        let stay = 255 - u16::from(from[3]);
+        for k in 0..4 {
+            to[k] = from[k] + ((u16::from(to[k]) * stay + 127) / 255) as u8;
+        }
+    }
 }
 
 // Keep the rasterized text and masks of each visible message across arrivals,
@@ -573,22 +654,53 @@ struct Page {
     style: ChatStyle,
     lines: Vec<LineRef>,
     layers: Vec<(LineRef, Layer)>,
+    exiting: Vec<(LineRef, Layer)>,
+    slide_height: u32,
+    background: Slide,
     pixels: Pixmap,
 }
 
 impl Page {
-    fn build(layout: &Layout<'_>, lines: &[LineRef], mut old: Vec<(LineRef, Layer)>) -> Self {
+    fn build(
+        layout: &Layout<'_>,
+        lines: &[LineRef],
+        previous: Option<Self>,
+        refresh_emotes: bool,
+        motion: Motion,
+    ) -> Self {
+        let start = motion.entry.map(|(_, start)| start);
+        let mut old = Vec::new();
+        let mut exiting = Vec::new();
+        let mut previous_height = 0;
+        let mut slide_height = 0;
+        let mut background = Slide::default();
+        if let Some(page) = previous {
+            old = page.layers;
+            if start.is_some() {
+                previous_height = page.pixels.height();
+                slide_height = page.slide_height;
+                background = page.background;
+                exiting = page.exiting;
+            }
+        }
         let mut layers = Vec::new();
         let mut total = 0.;
         let limit = HEIGHT as f32 - 2. * PAD;
         for (i, line) in lines.iter().enumerate() {
             let space = limit - total;
             let layer = if let Some(slot) = old.iter().position(|(key, _)| key == line) {
-                let (_, layer) = old.swap_remove(slot);
-                if i != 0 && layer.required > space {
-                    break;
+                if refresh_emotes && !line.emotes.is_empty() {
+                    let Some(mut updated) = layout.compose(line, space, i == 0) else {
+                        break;
+                    };
+                    updated.slide = old.swap_remove(slot).1.slide;
+                    updated
+                } else {
+                    if i != 0 && old[slot].1.required > space {
+                        break;
+                    }
+                    old.swap_remove(slot).1
                 }
-                layer
             } else if let Some(layer) = layout.compose(line, space, i == 0) {
                 layer
             } else {
@@ -598,6 +710,47 @@ impl Page {
             layers.push((line.clone(), layer));
         }
         let height = ((total + 2. * PAD).ceil() as u32).min(HEIGHT);
+        // Move the entire newly arrived block in from the edge. For a
+        // standalone sample without a previous page only the newest row moves.
+        let count = if previous_height == 0 {
+            1
+        } else {
+            layers
+                .iter()
+                .take_while(|(_, l)| l.slide.target.is_none())
+                .count()
+        };
+        // A second arrival starts behind the moving stack. Inherit any
+        // outstanding displacement so the two rows cannot pass through each other.
+        if let Some(start) = start {
+            if let Some((_, first)) = layers.get(count) {
+                let pending: Vec<_> = first
+                    .slide
+                    .moves
+                    .iter()
+                    .copied()
+                    .filter(|&(t, _)| start.saturating_sub(t) < ENTRY_DURATION)
+                    .collect();
+                for (_, layer) in layers.iter_mut().take(count) {
+                    layer.slide.moves.clone_from(&pending);
+                }
+            }
+        }
+        let travel = layers
+            .iter()
+            .take(count)
+            .map(|(_, l)| l.height)
+            .sum::<f32>()
+            .round() as i32;
+        // With no stack to push, start partway inside the empty tile so the
+        // first glyphs are visible as soon as the fade begins.
+        let inset = if previous_height == 0 {
+            travel / 2
+        } else {
+            travel
+        };
+        let shift = if layout.style.reverse { -inset } else { inset };
+        background.place(-(height as i32), 0, start);
         let mut pixels = Pixmap::new(WIDTH, height).unwrap();
         let mut top = 0.;
         for i in 0..layers.len() {
@@ -611,6 +764,11 @@ impl Page {
             // final placement so identical lines never need re-rasterization.
             let y = (top as u32).min(height - layer.pixels.height());
             layer.offset = (y * WIDTH * 4) as usize;
+            let target = y as i32 - height as i32;
+            let moving = index < count || layer.slide.target.is_some();
+            layer
+                .slide
+                .place(target, target + shift, start.filter(|_| moving));
             let src = layer.pixels.data();
             let dst = &mut pixels.data_mut()[layer.offset..][..src.len()];
             // Only the padding can contain pixels from the preceding message.
@@ -619,60 +777,88 @@ impl Page {
             } else {
                 ((2 * PAD as usize + 1) * WIDTH as usize * 4).min(src.len())
             };
-            for (to, from) in dst[..overlap]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src[..overlap].as_chunks::<4>().0)
-            {
-                if from[3] == 0 {
-                    continue;
-                }
-                let stay = 255 - u16::from(from[3]);
-                for k in 0..4 {
-                    to[k] = from[k] + ((u16::from(to[k]) * stay + 127) / 255) as u8;
-                }
-            }
+            over(&mut dst[..overlap], &src[..overlap]);
             dst[overlap..].copy_from_slice(&src[overlap..]);
             top += layer.height;
+        }
+        if let Some(start) = start {
+            // The outgoing rows are clipped at the far edge and fade out.
+            // Only keep rows from the last visible page, never a backlog.
+            let distance = if layout.style.reverse {
+                travel + previous_height as i32 - height as i32
+            } else {
+                -travel
+            };
+            old.extend(exiting);
+            old.truncate(super::MAX_MESSAGES);
+            for (_, layer) in &mut old {
+                let y = layer.slide.target.unwrap() + distance;
+                layer.slide.place(y, y, Some(start));
+                layer.slide.leaving.get_or_insert(start);
+            }
+            exiting = old;
         }
         Self {
             style: layout.style.clone(),
             lines: lines.to_vec(),
             layers,
+            exiting,
+            slide_height: slide_height.max(height),
+            background,
             pixels,
         }
     }
 
-    fn frame(&self, motion: Motion) -> Pixmap {
+    fn frame(&mut self, motion: Motion, trailing: &[LineRef]) -> Pixmap {
         let style = &self.style;
-        let mut bitmap = self.pixels.clone();
-        let data = bitmap.data_mut();
         let time = motion.fraction();
-        for (_, layer) in &self.layers {
-            let local = &mut data[layer.offset..][..layer.pixels.data().len()];
-            recolour(local, &layer.animated, style, time);
-            for light in &layer.lights {
-                light.draw(local, style, time);
+        let bitmap = if let Some((now, _)) = motion.entry {
+            // Never retain removed, expired, blocked or moderated messages.
+            self.exiting.retain(|(line, l)| {
+                l.slide
+                    .leaving
+                    .is_some_and(|t| now.saturating_sub(t) < ENTRY_DURATION)
+                    && self
+                        .lines
+                        .iter()
+                        .chain(trailing)
+                        .any(|other| std::sync::Arc::ptr_eq(line, other))
+            });
+            let mut bitmap = Pixmap::new(WIDTH, self.slide_height).unwrap();
+            for (_, layer) in &self.exiting {
+                layer.draw(&mut bitmap, style, time, now);
             }
-        }
-        if motion.entry < ENTRY_MS {
-            if let Some((_, first)) = self.layers.first() {
-                slide_in(
-                    data,
-                    first.height.round() as u32,
-                    style.reverse,
-                    motion.entry,
-                );
+            for (_, layer) in &self.layers {
+                layer.draw(&mut bitmap, style, time, now);
             }
-        }
+            bitmap
+        } else {
+            self.exiting.clear();
+            self.slide_height = self.pixels.height();
+            let mut bitmap = self.pixels.clone();
+            for (_, layer) in &self.layers {
+                let local = &mut bitmap.data_mut()[layer.offset..][..layer.pixels.data().len()];
+                layer.colour(local, style, time);
+            }
+            bitmap
+        };
         if style.opacity > 0 {
             let mut c = Canvas::new(WIDTH, bitmap.height(), 1.);
-            c.tint(
-                c.bounds(),
-                style.colours[4],
-                (style.opacity as u32 * 255 / 100) as u8,
-            );
+            let mut area = c.bounds();
+            let alpha = (style.opacity as u32 * 255 / 100) as u8;
+            if let Some((now, _)) = motion.entry {
+                let top = (area.h + self.background.sample(now).0).clamp(0., area.h);
+                area.y = top.ceil();
+                area.h -= area.y;
+                // Fractional coverage of the edge keeps the background in
+                // step with the text even at the ends of the slide.
+                c.tint(
+                    rect(0., top.floor(), area.w, 1.),
+                    style.colours[4],
+                    (alpha as f32 * (area.y - top)).round() as u8,
+                );
+            }
+            c.tint(area, style.colours[4], alpha);
             c.image(&bitmap, c.bounds());
             return c.pixels;
         }
@@ -683,6 +869,7 @@ impl Page {
 #[derive(Default)]
 pub struct ChatRenderer {
     cache: Option<Page>,
+    refresh_emotes: bool,
     pub(crate) images: HashMap<String, Pixmap>,
 }
 impl ChatRenderer {
@@ -704,13 +891,27 @@ impl ChatRenderer {
         renderer
     }
     pub fn invalidate(&mut self) {
-        self.cache = None;
+        // A downloaded emote can change wrapping partway through a slide.
+        // Rebuild its row without losing the other rows' keyframes.
+        self.refresh_emotes = true;
     }
     pub fn paint(&mut self, s: &ChatStyle, lines: &[LineRef], motion: Motion) -> Pixmap {
-        if self
-            .cache
-            .as_ref()
-            .is_none_or(|page| &page.style != s || page.lines != lines)
+        self.paint_with_tail(s, lines, &[], motion)
+    }
+    /// The tail authorizes a cached row to finish scrolling out. It can
+    /// never introduce a new row or bring back a removed message.
+    pub fn paint_with_tail(
+        &mut self,
+        s: &ChatStyle,
+        lines: &[LineRef],
+        trailing: &[LineRef],
+        motion: Motion,
+    ) -> Pixmap {
+        if self.refresh_emotes
+            || self
+                .cache
+                .as_ref()
+                .is_none_or(|page| &page.style != s || page.lines != lines)
         {
             let size = (SIZES[s.size] as f32 * s.scale as f32 / 100.).max(5.);
             let font = typeface(s);
@@ -724,14 +925,16 @@ impl ChatRenderer {
                 emote: size * 1.25 * s.emote_scale as f32 / 100.,
                 images: &self.images,
             };
-            let old = self
-                .cache
-                .take()
-                .filter(|page| &page.style == s)
-                .map(|p| p.layers)
-                .unwrap_or_default();
-            self.cache = Some(Page::build(&layout, lines, old));
+            let old = self.cache.take().filter(|page| &page.style == s);
+            self.cache = Some(Page::build(
+                &layout,
+                lines,
+                old,
+                self.refresh_emotes,
+                motion,
+            ));
+            self.refresh_emotes = false;
         }
-        self.cache.as_ref().unwrap().frame(motion)
+        self.cache.as_mut().unwrap().frame(motion, trailing)
     }
 }
