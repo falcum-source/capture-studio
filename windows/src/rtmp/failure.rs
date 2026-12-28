@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
+    Delay,
     Resolve,
     Tcp,
     Tls,
@@ -42,6 +43,7 @@ impl PublishError {
 
     pub fn label(self) -> &'static str {
         match self.stage {
+            Stage::Delay => "Stream delay failed",
             Stage::Resolve => "DNS lookup failed",
             Stage::Tcp => "Server unreachable",
             Stage::Tls => "TLS connection failed",
@@ -57,6 +59,7 @@ impl PublishError {
 
     pub fn hint(self) -> &'static str {
         match self.stage {
+            Stage::Delay => "Check free disk space or shorten the delay.",
             Stage::Resolve => "Check the server name and network.",
             Stage::Tcp => "Check the network and server port.",
             Stage::Tls => "Check the server, certificate and PC clock.",

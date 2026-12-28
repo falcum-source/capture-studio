@@ -7,6 +7,7 @@ use std::fmt::Write;
 pub struct Destination {
     pub active: bool,
     pub connected: bool,
+    pub delay_left: u64,
     pub service: &'static str,
     pub failure: Option<PublishError>,
     pub retry: Option<(usize, PublishError)>,
@@ -223,6 +224,8 @@ impl Destination {
             error.label()
         } else if self.connected {
             "Connected"
+        } else if self.delay_left > 0 {
+            "Buffering delay"
         } else if self.retry.is_some() {
             "Reconnecting"
         } else {

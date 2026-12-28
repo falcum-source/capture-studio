@@ -21,12 +21,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn reserve(q: Quality, seconds: u32) -> u64 {
+pub(crate) fn reserve(q: Quality, seconds: u32) -> u64 {
     let rate = (q.bitrate as u64 + q.audio as u64) / 8 + 16_000;
     rate * (seconds as u64 * 2 + 16)
 }
 
-fn check_space(dir: &Path, budget: u64) -> io::Result<()> {
+pub(crate) fn check_space(dir: &Path, budget: u64) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(windows)]
     {
@@ -39,7 +39,7 @@ fn check_space(dir: &Path, budget: u64) -> io::Result<()> {
         let needed = 128 * 1024 * 1024 + budget;
         if available < needed {
             return Err(io::Error::other(format!(
-                "Free at least {} MB in Videos or shorten replay.",
+                "Free at least {} MB in Videos or reduce replay or stream delay.",
                 needed.div_ceil(1_000_000)
             )));
         }
@@ -49,7 +49,7 @@ fn check_space(dir: &Path, budget: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn make_file(dir: &Path, prefix: &str, temp: bool) -> io::Result<(PathBuf, File)> {
+pub(crate) fn make_file(dir: &Path, prefix: &str, temp: bool) -> io::Result<(PathBuf, File)> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

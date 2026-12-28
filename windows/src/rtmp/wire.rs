@@ -884,3 +884,90 @@ fn shared_video_sends_separate_twitch_live_and_vod_aac_but_only_one_mix_elsewher
         assert_eq!(packets[2].data.as_slice(), [sample]);
     }
 }
+
+#[test]
+fn multistream_delays_one_publish_and_preserves_video_audio_and_vod_timestamps() {
+    use super::{Delay, Endpoint};
+    use crate::{
+        media::{Counters, Fanout, Kind},
+        studio::Studio,
+    };
+    use std::{
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicBool, Ordering::Relaxed},
+            Arc,
+        },
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("rtmp://{}/live", listener.local_addr().unwrap());
+    let mut target = Endpoint::new(&host, "synthetic-only").unwrap();
+    target.vod = true;
+    let mut doc = Studio::default();
+    doc.outputs.streams[0].site = 1;
+    doc.outputs.streams[0].delay_seconds = 1;
+    let [Some(delay), _, _] = Delay::prepare(&std::env::temp_dir(), &doc).unwrap() else {
+        panic!()
+    };
+    let stats = Arc::<Counters>::default();
+    let mut source = Fanout::new(4_000_000);
+    let input = source.subscribe(stats.clone(), 3, Some(5), true);
+    let other = Arc::<Counters>::default();
+    other.live.store(true, Relaxed);
+    let immediate = source.add_routed(other, 3, None);
+    let stop = AtomicBool::new(false);
+    let start = Instant::now();
+    source.send(Kind::Config, 10_000, 0, &[1]);
+    source.send(Kind::Key, 10_000, 1, &[2]);
+    source.audio(3, 32_000, &[30]);
+    source.audio(5, 31_000, &[50]);
+    thread::scope(|scope| {
+        let client = scope.spawn(|| {
+            delay.run(&input, &stats, &stop, |packets| {
+                assert!(start.elapsed() >= Duration::from_secs(1));
+                target.publish(doc.quality(), packets, &stats, &stop)
+            })
+        });
+        let sent: Vec<_> = immediate.try_iter().map(|p| p.data[0]).collect();
+        assert_eq!(sent, [1, 2, 30]);
+        listener.set_nonblocking(true).unwrap();
+        let socket = loop {
+            if let Ok((socket, _)) = listener.accept() {
+                break socket;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                stop.store(true, Relaxed);
+                panic!("delayed publisher did not start");
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut peer = answer_publish(socket, "NetStream.Publish.Start");
+        for _ in 0..3 {
+            peer.receive().unwrap(); // metadata and two AAC configs
+        }
+        for (id, kind, ms, payload) in [
+            (6, 9, 0, &[0x17, 0, 0, 0, 0, 1][..]),
+            (6, 9, 0, &[0x17, 1, 0, 0, 0, 2][..]),
+            (4, 8, 22, &[0xaf, 1, 30][..]),
+            (7, 8, 21, &b"\x95\x01mp4a\x01\x32"[..]),
+        ] {
+            let header = peer.header::<12>().unwrap();
+            assert_eq!(
+                header,
+                [id, 0, 0, ms, 0, 0, payload.len() as u8, kind, 5, 0, 0, 0]
+            );
+            let mut data = vec![0; payload.len()];
+            peer.socket.read_exact(&mut data).unwrap();
+            assert_eq!(data, payload);
+        }
+        source.send(Kind::Video, 50_000, 1, &[3]);
+        stop.store(true, Relaxed);
+        client.join().unwrap().unwrap();
+        assert_eq!(stats.sent.load(Relaxed), 4);
+    });
+}

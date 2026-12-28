@@ -168,6 +168,15 @@ impl Window {
 unsafe extern "system" fn settings_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_CLOSE => with_window(|window| window.act(Action::Close)),
+        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => with_window(|window| {
+            // Keep the highlighted preset in sync while typing a custom delay.
+            // Navigation and Save still validate incomplete input.
+            if l.0 == window.fields[Field::StreamDelay as usize].0 as isize
+                && window.ui.set_stream_delay(&window.read(Field::StreamDelay)).is_ok()
+            {
+                window.redraw();
+            }
+        }),
         WM_NCHITTEST => {
             let mut pt = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
             let mut bounds = RECT::default();
