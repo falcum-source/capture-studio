@@ -532,6 +532,13 @@ fn unauthenticated_counts_are_concurrent_and_clear_on_disconnect() {
         );
     }
     wait(&connection, |b| b.page(false, 0).viewers() == Some(29));
+    {
+        let board = connection.board.lock().unwrap();
+        assert_eq!(board.stats(0).youtube_views, Some(2468));
+        assert_eq!(board.stats(2).current, Some(17));
+        assert_eq!(board.stats(1).current, Some(12));
+        assert_eq!(board.stats(0).points.last().unwrap().1, 29);
+    }
     emit(
         &mut ws,
         "YouTube",
@@ -620,4 +627,6 @@ fn subscriptions_gifts_and_raids_use_the_existing_designer_rules() {
     );
     assert_eq!(b.alerts[2].name, "Anonymous");
     assert_eq!(b.alerts[3].name, "D");
+    assert_eq!(b.stats(1).revenue, ["$10.08"]);
+    assert_eq!(b.stats(2).revenue, ["$1.40"]);
 }

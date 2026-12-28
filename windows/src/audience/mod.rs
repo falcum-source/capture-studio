@@ -4,6 +4,8 @@ pub mod chat;
 use chat::{Author, ChatStyle, Motion};
 pub mod controls;
 mod desk;
+mod stats;
+pub use stats::Stats;
 mod preview;
 mod simulation;
 pub use desk::{Command, Desk, Tab};
@@ -183,6 +185,7 @@ pub(crate) fn plain(s: &str, limit: usize) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    payment: Option<stats::Payment>,
     pub author: Author,
     pub emotes: Vec<(String, String)>,
     pub(super) received: Instant,
@@ -199,6 +202,7 @@ pub struct Line {
 impl Line {
     pub fn example() -> Self {
         Self {
+            payment: None,
             author: Author::default(),
             emotes: Vec::new(),
             received: Instant::now(),
@@ -230,6 +234,7 @@ pub struct Channel {
 
 #[derive(Default)]
 pub struct Board {
+    history: stats::History,
     pub(super) destinations: [String; 3],
     pub(super) owners: [String; 2],
     pub revision: u64,
@@ -319,6 +324,9 @@ impl Board {
                     if let Some(id) = self.order.pop_front() {
                         self.ids.remove(&id);
                     }
+                }
+                if let Some(payment) = line.payment.filter(|_| line.recent) {
+                    self.history.credit(line.source, payment);
                 }
                 let line = Arc::new(line);
                 if line.alert.is_empty() || !line.text.is_empty() {

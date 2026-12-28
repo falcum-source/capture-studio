@@ -193,6 +193,7 @@ impl View<'_> {
             Mixer => self.mixer(ui, r),
             Controls => self.controls(ui, r),
             Transitions => self.transitions(ui, r),
+            Stats => self.stats_window(ui, r),
             _ => self.feed_window(ui, panel, r),
         }
     }
@@ -286,6 +287,7 @@ impl View<'_> {
         };
         for panel in crate::panels::windows() {
             let icon = match ui.doc.panels.position(panel) {
+                Position::Hidden if panel == Panel::Stats => Some(Icon::Chart),
                 Position::Hidden if panel == Panel::Chat => Some(Icon::Chat),
                 Position::Hidden if panel == Panel::Events => Some(Icon::Heart),
                 Position::Hidden => None,

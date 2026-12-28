@@ -182,6 +182,7 @@ impl Recent {
             };
             messages.push(Event::Message(Line {
                 kind: 6,
+                payment: None,
                 author: Default::default(),
                 emotes: Vec::new(),
                 received: Instant::now(),

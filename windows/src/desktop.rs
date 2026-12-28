@@ -892,7 +892,10 @@ impl Window {
             }
         }
         if self.ui.doc.panels.feeds_visible() && self.ui.simulation.is_none() {
-            let revision = self.ui.audience.board.try_lock().ok().map(|b| b.revision);
+            let revision = self.ui.audience.board.try_lock().ok().map(|mut b| {
+                b.sample_viewers(std::time::Instant::now());
+                b.revision
+            });
             if let Some(rev) = revision.filter(|r| *r != self.ui.audience.feed_revision) {
                 self.ui.audience.feed_revision = rev;
                 self.redraw();
@@ -2390,7 +2393,13 @@ impl Window {
                 } else if self.ui.hover != hit {
                     self.ui.pressed = None;
                     self.ui.hover = hit;
-                    self.redraw();
+                    // Hovering across a detached chart should not repaint
+                    // the main editor, the mixer and every other window.
+                    if panel == Some(Panel::Stats) {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    } else {
+                        self.redraw();
+                    }
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,

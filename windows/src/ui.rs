@@ -19,6 +19,7 @@ mod feeds;
 mod menu;
 mod panels;
 mod sources;
+mod stats;
 
 // Keep the Settings menu and the dialog sidebar in the same order.
 const SETTINGS: [(&str, Page, Icon); 10] = [

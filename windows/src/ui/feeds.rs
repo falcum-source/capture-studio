@@ -10,6 +10,14 @@ use crate::{
 };
 
 fn timestamp(line: &Line, twelve_hour: bool) -> String {
+    local_time(line.received, twelve_hour, false)
+}
+
+pub(super) fn clock(at: std::time::Instant, seconds: bool) -> String {
+    local_time(at, false, seconds)
+}
+
+fn local_time(at: std::time::Instant, twelve_hour: bool, seconds: bool) -> String {
     #[cfg(windows)]
     let now = {
         let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -20,12 +28,14 @@ fn timestamp(line: &Line, twelve_hour: bool) -> String {
         .elapsed()
         .unwrap_or_default()
         .as_secs();
-    let t = (now + 86400 - line.received.elapsed().as_secs() % 86400) % 86400;
+    let t = (now + 86400 - at.elapsed().as_secs() % 86400) % 86400;
     let hour = t / 3600;
     let minute = t / 60 % 60;
     if twelve_hour {
         let suffix = if hour < 12 { "am" } else { "pm" };
         format!("{:02}:{minute:02} {suffix}", (hour + 11) % 12 + 1)
+    } else if seconds {
+        format!("{hour:02}:{minute:02}:{:02}", t % 60)
     } else {
         format!("{hour:02}:{minute:02}")
     }

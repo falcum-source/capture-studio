@@ -1,7 +1,7 @@
 //! Map Streamer.bot events to the same moderated history and overlay rules
 //! used by the direct clients. No raw payloads or remote image URLs survive.
 use super::{add_emote, event, number, plain, s, Channel, Event};
-use crate::audience::Board;
+use crate::audience::{stats::Payment, Board};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -149,6 +149,7 @@ impl Feeds {
                 };
                 if source != 0 {
                     self.broadcasts[source - 1].clear();
+                    board.history.views[source - 1] = None;
                 }
                 if self.chat[source] != Some(UNAVAILABLE) {
                     self.chat[source] = None;
@@ -161,6 +162,13 @@ impl Feeds {
                 };
             }
             (0, "ViewerCountUpdate") | (1.., "StatisticsUpdated") => {
+                if source != 0 {
+                    if let Some(views) = number(&data["viewCount"])
+                        .or_else(|| number(&data["statistics"]["viewCount"]))
+                    {
+                        board.history.views[source - 1] = Some(views);
+                    }
+                }
                 // A video view count or a list of present chatters isn't a live audience count.
                 let count = if source == 0 {
                     number(&data["viewers"]).or_else(|| number(&data["viewerCount"]))
@@ -317,6 +325,17 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
     )?;
     if let Event::Message(line) = &mut e {
         line.kind = kind;
+        let tier = field(data, &["tier", "subTier"]);
+        line.payment = match kind {
+            2 => Payment::subs(tier, 1),
+            3 => Payment::subs(
+                tier,
+                count(&["gifts", "subBombCount", "count"]).unwrap_or(1),
+            ),
+            4 => count(&["bits"]).and_then(Payment::bits),
+            9 => super::super_payment(data),
+            _ => None,
+        };
         let badge = |name: &str| {
             m["badges"]
                 .as_array()
