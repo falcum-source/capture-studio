@@ -1552,7 +1552,9 @@ impl Window {
         if self.ui.testing_audio && a != Action::TestLevels {
             self.stop_meter();
         }
-        if matches!(a, Action::AudioList(_)) {
+        if a == Action::AudioList(capture_studio::editor::AudioEndpoint::Apps) {
+            self.ui.set_audio_apps(crate::audio::apps::choices());
+        } else if matches!(a, Action::AudioList(_)) {
             self.devices();
         }
         if matches!(self.ui.page, Page::Menu(_)) && !matches!(a, Action::Open(Page::Menu(_))) {

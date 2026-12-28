@@ -25,6 +25,9 @@ fn main() {
             Page::Profile(capture_studio::outputs::RECORDING),
         ),
         ("audio", 980, 600, Page::Audio),
+        ("audio-apps", 756, 512, Page::Audio),
+        ("audio-tracks", 756, 512, Page::Audio),
+        ("audio-outputs", 756, 512, Page::Audio),
         ("mic", 980, 600, Page::Audio),
         ("devices", 980, 600, Page::Audio),
         ("menu", 1024, 640, Page::Menu(4)),
@@ -169,7 +172,50 @@ fn main() {
             ui.action(Action::Simulate, "");
             ui.preview = capture_studio::editor::Preview::Visible;
         }
+        if name.starts_with("audio-") {
+            use capture_studio::{editor::AudioEndpoint, sound::routing::Input};
+            ui.doc.outputs.example();
+            ui.doc.mic = true;
+            ui.draft = None;
+            ui.open(Page::Audio);
+            ui.set_audio_apps(
+                [
+                    "Game",
+                    "Voice chat",
+                    "Music",
+                    "Browser",
+                    "Media player",
+                    "Video editor",
+                ]
+                .map(|name| format!(r"C:\Programs\{name}.exe"))
+                .to_vec(),
+            );
+            ui.action(Action::AudioList(AudioEndpoint::Apps), "");
+            for i in 0..3 {
+                ui.action(Action::AudioPick(i), "");
+            }
+            if name != "audio-apps" {
+                ui.action(Action::AudioBack, "");
+                ui.action(Action::AudioTab(2), "");
+                for source in [
+                    Input::Microphone,
+                    Input::App(0),
+                    Input::App(1),
+                    Input::Alerts,
+                ] {
+                    ui.action(Action::InputTrack(source, 1), "");
+                }
+                if name == "audio-outputs" {
+                    ui.action(Action::AudioTab(3), "");
+                    ui.action(Action::VodTrack(1, Some(1)), "");
+                    ui.action(Action::OutputTrack(0, 1), "");
+                }
+            }
+            ui.doc = Studio::read("", || 1);
+        }
         if matches!(name, "mic" | "devices") {
+            ui.draft = None;
+            ui.open(Page::Audio);
             ui.audio_tab = 1;
             ui.microphones = vec![
                 (

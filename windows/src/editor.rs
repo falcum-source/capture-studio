@@ -6,6 +6,7 @@ mod transforms;
 use crate::{
     draw::*,
     panels::{self, Panel},
+    sound::routing::{app_name, Application, Input, MAX_APPS, TRACKS},
     studio::*,
     transform::{Frame, Handle, SourceDrag, SourceId},
 };
@@ -122,6 +123,7 @@ pub enum Toggle {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioEndpoint {
+    Apps,
     Desktop,
     Microphone,
     Listen,
@@ -174,6 +176,9 @@ pub enum Action {
     PreviewSize(u32),
     Mixer(usize),
     AudioTab(usize),
+    InputTrack(Input, usize),
+    OutputTrack(usize, usize),
+    VodTrack(usize, Option<usize>),
     AudioList(AudioEndpoint),
     AudioPick(usize),
     AudioMore(bool),
@@ -370,6 +375,7 @@ pub struct Editor {
     pub microphones: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
     pub audio_tab: usize,
+    pub audio_apps: Vec<(String, String)>,
     pub audio_list: Option<AudioEndpoint>,
     pub audio_offset: usize,
     pub peaks: [u16; 2],
@@ -463,6 +469,7 @@ impl Editor {
             microphones: Vec::new(),
             outputs: Vec::new(),
             audio_tab: 0,
+            audio_apps: vec![],
             audio_list: None,
             audio_offset: 0,
             peaks: [0, 0],
@@ -556,8 +563,31 @@ impl Editor {
         (settings.device || settings.mic).then_some(settings)
     }
 
+    pub fn set_audio_apps(&mut self, mut paths: Vec<String>) {
+        let saved = &self.draft.as_ref().unwrap_or(&self.doc).routing.apps;
+        self.audio_apps.clear();
+        // Keep unavailable choices removable. Never replace a missing app
+        // with another program with the same file name.
+        for app in saved {
+            let present = paths.iter().position(|p| p.eq_ignore_ascii_case(&app.path));
+            let mut label = app_name(&app.path).to_owned();
+            if let Some(i) = present {
+                paths.remove(i);
+            } else {
+                label.push_str("  ·  Not running");
+            }
+            self.audio_apps.push((app.path.clone(), label));
+        }
+        self.audio_apps.extend(paths.into_iter().map(|p| {
+            let name = app_name(&p).to_owned();
+            (p, name)
+        }));
+    }
+
     pub fn endpoints(&self, kind: AudioEndpoint) -> &[(String, String)] {
-        if kind == AudioEndpoint::Microphone {
+        if kind == AudioEndpoint::Apps {
+            &self.audio_apps
+        } else if kind == AudioEndpoint::Microphone {
             &self.microphones
         } else {
             &self.outputs
@@ -565,6 +595,7 @@ impl Editor {
     }
     pub fn endpoint_id(doc: &Studio, kind: AudioEndpoint) -> Option<&str> {
         match kind {
+            AudioEndpoint::Apps => None,
             AudioEndpoint::Desktop => Some(&doc.desktop_output),
             AudioEndpoint::Microphone => Some(&doc.microphone),
             AudioEndpoint::Listen => doc.listen_output.as_deref(),
@@ -718,6 +749,10 @@ impl Editor {
             self.current_target = None;
         }
         self.audio_list = None;
+        self.audio_apps.clear();
+        if page == Page::LiveAudio {
+            self.audio_tab = self.audio_tab.min(1);
+        }
         self.page = page;
         if let Page::Audience(tab) = page {
             self.audience.offset = 0;
@@ -940,6 +975,8 @@ impl Editor {
         if matches!(
             action,
             Action::Tier(_)
+                | Action::OutputTrack(..)
+                | Action::VodTrack(..)
                 | Action::ToggleOutput(_)
                 | Action::RemoveOutput(_)
                 | Action::Site(_)
@@ -1008,10 +1045,35 @@ impl Editor {
                 return Effect::Redraw;
             }
             AudioTab(i) => {
-                self.audio_tab = i.min(1);
+                if i > 3 || (self.live.is_some() && i > 1) {
+                    return Effect::None;
+                }
+                self.audio_tab = i;
+                self.audio_list = None;
                 return Effect::Redraw;
             }
+            InputTrack(source, track) if draft && self.page == Page::Audio => {
+                doc.routing.toggle(source, track);
+            }
+            OutputTrack(slot, track) if draft && self.page == Page::Audio && track < TRACKS => {
+                if slot == crate::outputs::RECORDING {
+                    doc.outputs.record_track = track;
+                } else if let Some(d) = doc.outputs.streams.get_mut(slot).filter(|d| d.site != 0) {
+                    d.track = track;
+                }
+            }
+            VodTrack(slot, track) if draft && self.page == Page::Audio => {
+                if let Some(d) = doc.outputs.streams.get_mut(slot).filter(|d| d.site == 1) {
+                    if track.is_none_or(|t| t < TRACKS && t != d.track) {
+                        d.vod = track;
+                    }
+                }
+            }
+            InputTrack(..) | OutputTrack(..) | VodTrack(..) => return Effect::None,
             AudioList(kind) if self.page == Page::Audio => {
+                if kind == AudioEndpoint::Apps {
+                    doc.routing.apps_only = true;
+                }
                 self.audio_list = Some(kind);
                 self.audio_offset = 0;
                 self.focus = None;
@@ -1038,6 +1100,24 @@ impl Editor {
                 let Some(kind) = self.audio_list else {
                     return Effect::None;
                 };
+                if kind == AudioEndpoint::Apps {
+                    let Some((path, _)) = self.audio_apps.get(i) else {
+                        return Effect::None;
+                    };
+                    if !(self.audio_offset..self.audio_offset + 6).contains(&i) {
+                        return Effect::None;
+                    }
+                    let apps = &mut doc.routing.apps;
+                    if let Some(pos) = apps.iter().position(|a| a.path == *path) {
+                        apps.remove(pos);
+                    } else if apps.len() < MAX_APPS {
+                        apps.push(Application {
+                            path: path.clone(),
+                            tracks: 1,
+                        });
+                    }
+                    return Effect::Redraw;
+                }
                 let id = match i {
                     0 => String::new(),
                     1 if kind == AudioEndpoint::Listen => {
@@ -1064,6 +1144,7 @@ impl Editor {
                     }
                 };
                 match kind {
+                    AudioEndpoint::Apps => return Effect::None,
                     AudioEndpoint::Desktop => doc.desktop_output = id,
                     AudioEndpoint::Microphone => doc.microphone = id,
                     AudioEndpoint::Listen => doc.listen_output = Some(id),
@@ -1071,7 +1152,10 @@ impl Editor {
                 self.audio_list = None;
                 self.focus = None;
             }
-            DesktopForWindow(on) if draft => doc.desktop_for_window = on,
+            DesktopForWindow(on) if draft => {
+                doc.routing.apps_only = false;
+                doc.desktop_for_window = on;
+            }
             Suppression(mode) if mode < 2 || (mode == 2 && doc.tier > 0) => {
                 doc.clean = mode != 0;
                 doc.strong = mode == 2;
