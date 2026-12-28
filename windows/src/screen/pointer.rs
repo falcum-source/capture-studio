@@ -5,10 +5,7 @@ use windows::{
     core::Result,
     Win32::{
         Foundation::E_FAIL,
-        Graphics::{
-            Direct3D11::*,
-            Dxgi::{Common::*, *},
-        },
+        Graphics::{Direct3D11::*, Dxgi::*},
     },
 };
 
@@ -38,20 +35,7 @@ impl Pointer {
         }
         let mut texture = None;
         if mode == CursorMode::Record {
-            let td = D3D11_TEXTURE2D_DESC {
-                Width: EDGE as u32,
-                Height: EDGE as u32,
-                ArraySize: 1,
-                MipLevels: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                ..Default::default()
-            };
+            let td = crate::gpu::bgra_input_desc(EDGE as u32, EDGE as u32);
             unsafe {
                 device.CreateTexture2D(&td, None, Some(&mut texture))?;
             }
