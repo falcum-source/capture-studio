@@ -1,0 +1,610 @@
+//! Encoded packets only. A producer can never block the encoder on a slow
+//! disk or network destination. One reusable payload per encoded sample, independent queue budgets per sink.
+use crossbeam_channel::{bounded, Receiver, Sender};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+    Arc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Config,
+    Key,
+    Video,
+    Audio,
+}
+pub struct Packet {
+    pub kind: Kind,
+    pub us: u64,
+    pub duration: u32,
+    pub(crate) data: Arc<Vec<u8>>,
+    outstanding: Arc<AtomicUsize>,
+}
+impl Drop for Packet {
+    fn drop(&mut self) {
+        self.outstanding.fetch_sub(1, Relaxed);
+    }
+}
+#[derive(Default)]
+pub struct Counters {
+    pub dropped: AtomicU64,
+    pub sent: AtomicU64,
+    pub pressure: AtomicBool,
+    pub request_key: AtomicBool,
+    pub save: AtomicBool,
+    pub buffered: AtomicU64,
+    pub replay_failed: AtomicBool,
+    pub exporting: AtomicBool,
+    pub live: AtomicBool,
+    pub failed: AtomicBool,
+    pub rate_refusals: AtomicU64,
+}
+// A producer keeps one strong reference. A slot can only be reused once
+// every consumer has finished with it. Separate size classes prevent a
+// single large keyframe from inflating every ordinary frame or audio slot.
+#[derive(Default)]
+struct Pool(Vec<Arc<Vec<u8>>>);
+impl Pool {
+    fn copy(&mut self, data: &[u8]) -> Arc<Vec<u8>> {
+        let index = self
+            .0
+            .iter()
+            .position(|v| Arc::strong_count(v) == 1)
+            .unwrap_or_else(|| {
+                self.0.push(Arc::new(Vec::new()));
+                self.0.len() - 1
+            });
+        let slot = &mut self.0[index];
+        // No weak references are handed to consumers. Only this producer
+        // can share the next copy of a slot.
+        let bytes = Arc::get_mut(slot).unwrap();
+        bytes.clear();
+        if bytes.capacity() < data.len() {
+            bytes.reserve_exact(data.len().next_power_of_two());
+        }
+        bytes.extend_from_slice(data);
+        slot.clone()
+    }
+}
+
+struct Sink {
+    tx: Sender<Packet>,
+    stats: Arc<Counters>,
+    outstanding: [Arc<AtomicUsize>; 3],
+    waiting: bool,
+    config_failed: bool,
+}
+
+impl Sink {
+    fn missed(&mut self, kind: Kind) {
+        self.stats.pressure.store(true, Relaxed);
+        if kind != Kind::Audio {
+            self.waiting = true;
+            self.stats.dropped.fetch_add(1, Relaxed);
+            self.stats.request_key.store(true, Relaxed);
+        }
+    }
+}
+
+/// One per encoder. The outstanding counts include the packet being
+/// written, so a stopped reader cannot pin an unbounded number of buffers.
+pub struct Fanout {
+    sinks: Vec<Sink>,
+    pools: [Pool; 3],
+    limits: [usize; 3],
+}
+impl Fanout {
+    pub fn new(bitrate: u32) -> Self {
+        Self {
+            sinks: Vec::new(),
+            pools: Default::default(),
+            limits: [
+                8192,
+                (bitrate as usize / 8 / 12).clamp(128 * 1024, 512 * 1024),
+                (bitrate as usize / 8).clamp(1024 * 1024, 8 * 1024 * 1024),
+            ],
+        }
+    }
+    pub fn add(&mut self, stats: Arc<Counters>) -> Receiver<Packet> {
+        let (tx, rx) = bounded(36);
+        self.sinks.push(Sink {
+            tx,
+            stats,
+            outstanding: Default::default(),
+            waiting: true,
+            config_failed: false,
+        });
+        rx
+    }
+    pub fn all_failed(&self) -> bool {
+        self.sinks.iter().all(|s| s.stats.failed.load(Relaxed))
+    }
+    pub fn wait_for_key(&mut self) {
+        for s in &mut self.sinks {
+            s.waiting = true;
+            s.stats.request_key.store(true, Relaxed);
+        }
+    }
+    pub fn feedback(&self) -> (bool, bool) {
+        let mut busy = false;
+        let mut key = false;
+        for s in &self.sinks {
+            if s.stats.failed.load(Relaxed) {
+                continue;
+            }
+            let queued = s.tx.len();
+            busy |= queued > 21 || s.stats.pressure.swap(false, Relaxed);
+            // A stalled destination must not force expensive keyframes on
+            // every tick. Leave the request pending until it can catch up.
+            if !s.waiting || queued < 6 {
+                key |= s.stats.request_key.swap(false, Relaxed);
+            }
+        }
+        (busy, key)
+    }
+    pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
+        let sync = matches!(kind, Kind::Config | Kind::Key);
+        let class = if matches!(kind, Kind::Audio | Kind::Config) {
+            0
+        } else if kind != Kind::Key && bytes.len() <= self.limits[1] {
+            1
+        } else {
+            2
+        };
+        let mut shared = None;
+        let mut sent = 0;
+        for s in &mut self.sinks {
+            if !s.stats.live.load(Relaxed) || s.stats.failed.load(Relaxed) {
+                continue;
+            }
+            if s.waiting && !sync {
+                if kind == Kind::Video {
+                    s.stats.dropped.fetch_add(1, Relaxed);
+                }
+                continue;
+            }
+            if kind == Kind::Key && s.config_failed {
+                continue;
+            }
+            // Keep space for a fresh configuration and key even under load.
+            let count = &s.outstanding[class];
+            let max = [22, 12, if sync { 2 } else { 1 }][class];
+            let ok = bytes.len() <= self.limits[class]
+                && (sync || s.tx.len() < 30)
+                && count.load(Relaxed) < max
+                && {
+                    let data = shared.get_or_insert_with(|| self.pools[class].copy(bytes));
+                    count.fetch_add(1, Relaxed);
+                    s.tx.try_send(Packet {
+                        kind,
+                        us,
+                        duration,
+                        data: data.clone(),
+                        outstanding: count.clone(),
+                    })
+                    .is_ok()
+                };
+            if kind == Kind::Config {
+                s.config_failed = !ok;
+            }
+            if ok {
+                if kind == Kind::Key {
+                    s.waiting = false;
+                }
+                sent += 1;
+            } else {
+                s.missed(kind);
+            }
+        }
+        sent
+    }
+}
+
+/// Convert Annex B and length-prefixed Media Foundation output to four-byte
+/// AVC lengths, excluding parameter sets from access units. Reuse scratch space.
+pub struct Avc {
+    pub config: Vec<u8>,
+    pub sample: Vec<u8>,
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+    pub key: bool,
+}
+impl Default for Avc {
+    fn default() -> Self {
+        Self {
+            config: Vec::with_capacity(8192),
+            sample: Vec::with_capacity(128 * 1024),
+            sps: Vec::with_capacity(4096),
+            pps: Vec::with_capacity(2048),
+            key: false,
+        }
+    }
+}
+
+fn start_code(data: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut i = start + 2;
+    while i < data.len() {
+        if data[i] == 1 && data[i - 1] == 0 && data[i - 2] == 0 {
+            let before = if i >= start + 3 && data[i - 3] == 0 {
+                i - 3
+            } else {
+                i - 2
+            };
+            return Some((before, i + 1));
+        }
+        i += if data[i] > 1 { 3 } else { 1 };
+    }
+    None
+}
+
+impl Avc {
+    pub fn sequence(&mut self, data: &[u8]) -> bool {
+        if data.len() > 6 && data[0] == 1 && data[4] & 3 == 3 && data.len() <= 8192 {
+            self.config.clear();
+            self.config.extend_from_slice(data);
+            true
+        } else {
+            self.parse(data) && !self.config.is_empty()
+        }
+    }
+    fn nal(&mut self, unit: &[u8]) -> bool {
+        if unit.is_empty() {
+            return true;
+        }
+        match unit[0] & 31 {
+            7 | 8 => {
+                let dest = if unit[0] & 31 == 7 {
+                    &mut self.sps
+                } else {
+                    &mut self.pps
+                };
+                if unit.len() > dest.capacity() {
+                    return false;
+                }
+                dest.clear();
+                dest.extend_from_slice(unit);
+                if self.sps.len() >= 4 && !self.pps.is_empty() {
+                    let c = &mut self.config;
+                    c.clear();
+                    c.extend_from_slice(&[1, self.sps[1], self.sps[2], self.sps[3], 0xff, 0xe1]);
+                    c.extend_from_slice(&(self.sps.len() as u16).to_be_bytes());
+                    c.extend_from_slice(&self.sps);
+                    c.push(1);
+                    c.extend_from_slice(&(self.pps.len() as u16).to_be_bytes());
+                    c.extend_from_slice(&self.pps);
+                }
+            }
+            9 | 12 => {}
+            ty => {
+                self.key |= ty == 5;
+                if self.sample.len() + 4 + unit.len() > 8 * 1024 * 1024 {
+                    return false;
+                }
+                self.sample
+                    .extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                self.sample.extend_from_slice(unit);
+            }
+        }
+        true
+    }
+    pub fn parse(&mut self, data: &[u8]) -> bool {
+        self.key = false;
+        self.sample.clear();
+        // Prefer valid length-prefixed packets when both formats start with
+        // 00 00 01 xx. Validate the entire chain before consuming it.
+        let mut i = 0;
+        while i + 4 <= data.len() {
+            let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+            if n == 0 || n > data.len() - i - 4 {
+                break;
+            }
+            i += n + 4;
+        }
+        if i == data.len() && i > 0 {
+            i = 0;
+            while i < data.len() {
+                let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+                if !self.nal(&data[i + 4..i + 4 + n]) {
+                    return false;
+                }
+                i += n + 4;
+            }
+            return true;
+        }
+        let Some((prefix, mut offset)) = start_code(data, 0) else {
+            return false;
+        };
+        if prefix > 3 {
+            return false;
+        }
+        while let Some((end, next)) = start_code(data, offset) {
+            if !self.nal(&data[offset..end]) {
+                return false;
+            }
+            offset = next;
+        }
+        self.nal(&data[offset..])
+    }
+}
+
+/// Destinova's half-second hard cap (wmf_rate_cap.h). Applied before the
+/// hardware encoder, so an omitted frame can't break a decoder's reference chain.
+#[derive(Default)]
+pub struct RateCap {
+    level: u64,
+    pressure: u64,
+    last: u64,
+    step: usize,
+    stepped: u64,
+    limit: u32,
+}
+impl RateCap {
+    pub fn allow(&mut self, now_us: u64, limit: u32) -> bool {
+        self.limit = limit;
+        let drained = now_us.saturating_sub(self.last).min(60_000_000) * limit as u64 / 1_000_000;
+        self.last = now_us;
+        self.level = self.level.saturating_sub(drained);
+        self.pressure = self.pressure.saturating_sub(drained);
+        let room = self.room();
+        let percent = self.pressure * 100 / room;
+        let mut want = match percent {
+            100.. => 3,
+            75.. => 2,
+            50.. => 1,
+            _ => 0,
+        };
+        if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= 250000 {
+            want = (self.step + 1).min(5);
+        }
+        if want > self.step {
+            self.step = want;
+            self.stepped = now_us;
+        } else if percent < 25 {
+            self.step = 0;
+        }
+        self.level <= room
+    }
+    fn room(&self) -> u64 {
+        (self.limit as u64 / 2).max(200000)
+    }
+    pub fn sent(&mut self, size: usize, key: bool) {
+        let bits = size as u64 * 8;
+        self.level += bits;
+        self.pressure += if key && self.pressure < self.room() / 10 {
+            bits.min(self.room() * 4 / 10)
+        } else {
+            bits
+        };
+    }
+    pub fn ceiling(&self, allocation: u32) -> u32 {
+        allocation.min((self.limit as u64 * [100, 70, 50, 35, 25, 15][self.step] / 100) as u32)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn h264_conversion() {
+        let mut a = Avc::default();
+        assert!(a.parse(&[0, 0, 0, 1, 0x67, 100, 0, 41, 0, 0, 1, 0x68, 10, 0, 0, 1, 0x65, 1, 2]));
+        assert!(a.key);
+        assert_eq!(a.sample, [0, 0, 0, 3, 101, 1, 2]);
+        assert_eq!(
+            a.config,
+            [1, 100, 0, 41, 255, 225, 0, 4, 103, 100, 0, 41, 1, 0, 2, 104, 10]
+        );
+        assert!(a.parse(&[0, 0, 0, 2, 0x41, 0]));
+        assert!(!a.key);
+        assert!(!a.parse(&[0, 0, 0, 4, 0x41]));
+    }
+    #[test]
+    fn no_partial_chain_after_a_drop() {
+        let mut tx = Fanout::new(4_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = tx.add(stats.clone());
+        assert_eq!(tx.send(Kind::Video, 0, 1, &[3]), 0);
+        assert_eq!(tx.send(Kind::Key, 0, 1, &[3]), 1);
+        for i in 1..50 {
+            tx.send(Kind::Video, i, 1, &[3]);
+        }
+        assert!(rx.len() < 36);
+        assert!(stats.pressure.load(Relaxed));
+        while rx.try_recv().is_ok() {}
+        assert_eq!(tx.send(Kind::Video, 51, 1, &[3]), 0);
+        assert_eq!(tx.send(Kind::Key, 52, 1, &[3]), 1);
+        assert_eq!(tx.send(Kind::Video, 53, 1, &[3]), 1);
+    }
+    #[test]
+    fn cap_recovers_after_a_burst() {
+        let mut c = RateCap::default();
+        assert!(c.allow(0, 4_000_000));
+        c.sent(300_000, true);
+        assert!(!c.allow(10000, 4_000_000));
+        assert_eq!(c.ceiling(4_000_000), 4_000_000);
+        c.sent(250_000, false);
+        assert!(!c.allow(11000, 4_000_000));
+        assert!(c.ceiling(4_000_000) < 4_000_000);
+        assert!(c.allow(2000000, 4_000_000));
+        assert_eq!(c.ceiling(4_000_000), 4_000_000);
+    }
+}
+
+/// A refused ICodecAPI setting is not the encoder's new rate. Back off
+/// unsupported calls while the independent frame budget stays in effect.
+#[derive(Default)]
+pub struct EncoderRate {
+    applied: u32,
+    retry_at: u64,
+    delay: u64,
+}
+impl EncoderRate {
+    /// Returns true only for a new refusal, not for a deferred attempt.
+    pub fn refused(&mut self, now: u64, desired: u32, set: impl FnOnce(u32) -> bool) -> bool {
+        if desired == self.applied || now < self.retry_at {
+            return false;
+        }
+        if set(desired) {
+            self.applied = desired;
+            self.delay = 0;
+            self.retry_at = 0;
+            return false;
+        }
+        self.delay = (self.delay * 2).clamp(250_000, 4_000_000);
+        self.retry_at = now.saturating_add(self.delay);
+        true
+    }
+}
+
+#[test]
+fn rejected_rate_is_retried_without_hammering_the_driver() {
+    let mut rate = EncoderRate::default();
+    assert!(!rate.refused(0, 6_000_000, |_| true));
+    assert!(rate.refused(1, 4_000_000, |_| false));
+    assert!(!rate.refused(250_000, 4_000_000, |_| panic!()));
+    assert!(!rate.refused(250_001, 6_000_000, |_| panic!()));
+    assert!(rate.refused(250_002, 4_000_000, |_| false));
+    assert!(!rate.refused(750_001, 3_000_000, |_| panic!()));
+    assert!(!rate.refused(750_002, 3_000_000, |value| value == 3_000_000));
+    assert!(!rate.refused(750_003, 3_000_000, |_| panic!()));
+    assert!(rate.refused(750_004, 6_000_000, |_| false));
+    assert_eq!(rate.delay, 250_000);
+}
+
+/// Congestion affects the shared format only. One reduction per second at
+/// most. All of its healthy outputs climb back together after five seconds.
+pub struct Bandwidth {
+    target: u32,
+    network: u32,
+    last_raise: u64,
+    last_cut: Option<u64>,
+}
+impl Bandwidth {
+    pub fn new(target: u32) -> Self {
+        Self {
+            target,
+            network: target,
+            last_raise: 0,
+            last_cut: None,
+        }
+    }
+    pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
+        if busy {
+            self.last_raise = us;
+            if self
+                .last_cut
+                .is_none_or(|last| us.saturating_sub(last) >= 1_000_000)
+            {
+                self.network = (self.network * 4 / 5).max(self.target.min(450_000));
+                self.last_cut = Some(us);
+            }
+        } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
+            self.network = (self.network * 5 / 4).min(self.target);
+            self.last_raise = us;
+        }
+        self.network.min(if hot {
+            self.target * 7 / 10
+        } else {
+            self.target
+        })
+    }
+}
+#[test]
+fn heat_and_congestion_recover_separately() {
+    let mut b = Bandwidth::new(6_000_000);
+    assert_eq!(b.update(0, false, false), 6_000_000);
+    assert_eq!(b.update(1000, true, false), 4_800_000);
+    assert_eq!(b.update(500_000, true, false), 4_800_000);
+    assert_eq!(b.update(2_000_000, false, true), 4_200_000);
+    assert_eq!(b.update(5_499_999, false, false), 4_800_000);
+    assert_eq!(b.update(5_500_000, false, false), 6_000_000);
+}
+
+#[cfg(test)]
+mod fanout_tests {
+    use super::*;
+    fn connect(output: &mut Fanout) -> (Arc<Counters>, Receiver<Packet>) {
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = output.add(stats.clone());
+        (stats, rx)
+    }
+    #[test]
+    fn four_consumers_share_buffer_storage_and_reuse_it_once_released() {
+        let mut output = Fanout::new(6_000_000);
+        let readers = (0..4).map(|_| connect(&mut output)).collect::<Vec<_>>();
+        let mut address = None;
+        let key = vec![2; 220_000];
+        let frame = vec![3; 25_000];
+        for i in 0..600 {
+            let (kind, data) = if i % 60 == 0 {
+                (Kind::Key, &key)
+            } else {
+                (Kind::Video, &frame)
+            };
+            assert_eq!(output.send(kind, i, 33_333, data), 4);
+            let packets = readers
+                .iter()
+                .map(|(_, r)| r.try_recv().unwrap())
+                .collect::<Vec<_>>();
+            assert!(packets
+                .iter()
+                .all(|p| Arc::ptr_eq(&p.data, &packets[0].data)));
+            if kind == Kind::Video {
+                assert_eq!(
+                    *address.get_or_insert(packets[0].data.as_ptr()),
+                    packets[0].data.as_ptr()
+                );
+            }
+            assert_eq!(output.send(Kind::Audio, i, 21_333, &[5; 512]), 4);
+            for (_, rx) in &readers {
+                assert_eq!(rx.try_recv().unwrap().data.len(), 512);
+            }
+        }
+        let bytes: usize = output
+            .pools
+            .iter()
+            .flat_map(|p| &p.0)
+            .map(|b| b.capacity())
+            .sum();
+        let [small, regular, big] = output.limits;
+        let previous = 4 * (22 * small + 12 * regular + 2 * big);
+        eprintln!("4 consumers, 600 samples per track: {bytes} bytes pooled payload capacity, prior fixed pools {previous} bytes");
+        assert!(bytes < 320 * 1024);
+        assert!(output.pools.iter().all(|p| p.0.len() == 1));
+    }
+
+    #[test]
+    fn blocked_writer_does_not_corrupt_or_starve_fast_output_and_resumes_on_key() {
+        let mut output = Fanout::new(4_000_000);
+        let (slow, blocked) = connect(&mut output);
+        let (fast, ready) = connect(&mut output);
+        assert_eq!(output.send(Kind::Key, 0, 1, &[42]), 2);
+        let first = blocked.try_recv().unwrap();
+        drop(ready.try_recv().unwrap());
+        for i in 1..=10_000 {
+            output.send(Kind::Video, i, 1, &[i as u8; 128]);
+            let p = ready.try_recv().unwrap();
+            assert_eq!((p.us, p.data[0]), (i, i as u8));
+        }
+        assert_eq!(first.data.as_slice(), &[42]);
+        assert!(slow.dropped.load(Relaxed) > 0);
+        assert_eq!(fast.dropped.load(Relaxed), 0);
+        assert!(output.pools[1].0.len() <= 13);
+        assert!(slow.request_key.load(Relaxed));
+        assert_eq!(output.feedback(), (true, false));
+        drop(first);
+        while blocked.try_recv().is_ok() {}
+        assert_eq!(output.feedback(), (false, true));
+        assert_eq!(output.send(Kind::Video, 10_001, 1, &[1]), 1);
+        assert!(blocked.try_recv().is_err());
+        assert_eq!(output.send(Kind::Config, 10_002, 0, &[2]), 2);
+        assert_eq!(output.send(Kind::Key, 10_002, 1, &[3]), 2);
+        assert_eq!(blocked.try_recv().unwrap().kind, Kind::Config);
+        assert_eq!(blocked.try_recv().unwrap().kind, Kind::Key);
+        slow.failed.store(true, Relaxed);
+        assert!(!output.all_failed());
+        assert_eq!(output.send(Kind::Video, 10_003, 1, &[4]), 1);
+        assert!(blocked.try_recv().is_err());
+    }
+}

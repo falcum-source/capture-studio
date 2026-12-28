@@ -1,0 +1,1425 @@
+use crate::{
+    draw::*,
+    studio::*,
+    transform::{Frame, Handle, SourceDrag, SourceId},
+};
+use std::path::{Path, PathBuf};
+use tiny_skia::Pixmap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Studio,
+    Menu(usize),
+    Targets,
+    Browser,
+    Obs(crate::obs::Tab),
+    LiveAudio,
+    Performance,
+    Updates,
+    Audience(crate::audience::Tab),
+    Output,
+    Profile(usize),
+    Hardware,
+    Keys,
+    SceneKeys(usize),
+    Audio,
+    View,
+    Appearance,
+    Replay,
+    AddSource,
+    SceneOptions,
+    AddScene,
+    Rename,
+    AddText,
+    EditText(usize),
+    RemoveScene,
+    RemoveLayer(usize),
+    LayerOptions(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceList {
+    Displays,
+    Windows,
+    Devices,
+    Webcams,
+    Browser,
+}
+pub const TARGET_PAGE_SIZE: usize = 6;
+impl SourceList {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Displays => "Display capture",
+            Self::Windows => "Window capture",
+            Self::Devices => "Device capture",
+            Self::Webcams => "Webcam",
+            Self::Browser => "Browser",
+        }
+    }
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Displays => Icon::Display,
+            Self::Windows => Icon::Window,
+            Self::Devices => Icon::CaptureCard,
+            Self::Webcams => Icon::Camera,
+            Self::Browser => Icon::Browser,
+        }
+    }
+    pub fn video_device(self) -> bool {
+        matches!(self, Self::Devices | Self::Webcams)
+    }
+    pub fn app_audio(self) -> bool {
+        matches!(self, Self::Windows | Self::Browser)
+    }
+}
+
+pub const URL_LIMIT: usize = 2048;
+pub fn browser_url(input: &str) -> Option<url::Url> {
+    let input = input.trim();
+    if input.encode_utf16().count() > URL_LIMIT || input.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Server,
+    Key,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Full,
+    Device,
+    Mic,
+    Clean,
+    Game,
+    Strong,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioEndpoint {
+    Desktop,
+    Microphone,
+    Listen,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleSlider {
+    Transparency,
+    Darkness,
+    Text,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Accent(usize),
+    Typeface(usize),
+    Rounded,
+    Frosted(bool),
+    Style(StyleSlider),
+    ResetAppearance,
+    Obs(crate::obs::Command),
+    Start(crate::live::Mode),
+    Stop,
+    SaveReplay,
+    SaveReport,
+    Update(crate::updates::Command),
+    Audience(crate::audience::Command),
+    Targets,
+    Browse(SourceList),
+    Target(usize),
+    MoreTargets(bool),
+    Open(Page),
+    Close,
+    Apply,
+    SelectScene(usize),
+    Select(SourceId),
+    Resize(Handle),
+    ResetCapture,
+    Toggle(Toggle),
+    Layout(bool),
+    TogglePreview,
+    PreviewRate(u32),
+    PreviewSize(u32),
+    Mixer(usize),
+    AudioTab(usize),
+    AudioList(AudioEndpoint),
+    AudioPick(usize),
+    AudioMore(bool),
+    AudioBack,
+    DesktopForWindow(bool),
+    Suppression(usize),
+    TestLevels,
+    Chat,
+    Events,
+    HideOnPrimary,
+    RetryPreview,
+    ToggleCursor,
+    Gain(usize),
+    Site(usize),
+    Orientation(bool),
+    Resolution(u32),
+    Fps(u32),
+    Bitrate(i32),
+    Automatic,
+    Follow(Option<usize>),
+    RecordingSet(crate::outputs::RecordingSet),
+    Example,
+    MatchQuality,
+    CheckPc,
+    Recommend,
+    Listen(usize),
+    Clear(usize),
+    EnableKeys,
+    SceneIcon(usize),
+    Tier(usize),
+    Replay(usize),
+    Visible(usize),
+    Lock(usize),
+    Move(usize, bool),
+    Picture,
+    AddFeed(Feed),
+    Duplicate,
+    Delete,
+    Scroll(bool, i32),
+    Recordings,
+    Repair,
+    Field(Field),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    PickObs(crate::obs::Pick),
+    Start(crate::live::Mode),
+    Stop,
+    SaveReplay,
+    SaveReport,
+    Update(crate::updates::Command),
+    Audience(crate::audience::Command),
+    Targets(SourceList),
+    Target(usize),
+    OpenBrowser,
+    None,
+    Redraw,
+    Persist,
+    ChoosePicture,
+    Recordings,
+    Repair,
+    ApplySettings,
+    TestLevels,
+    Chat,
+    Events,
+    CheckPc,
+}
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub area: Rect,
+    pub action: Action,
+}
+#[derive(Clone, Copy)]
+pub enum Drag {
+    Control {
+        action: Action,
+        from: Rect,
+    },
+    Source {
+        drag: SourceDrag,
+        original: Option<Placement>,
+        x: f32,
+        y: f32,
+        alt: bool,
+    },
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Preview {
+    #[default]
+    Paused,
+    Starting,
+    Visible,
+    Failed,
+}
+
+/// Only changes to the saved capture options require reopening the source.
+/// Canvas geometry, menus and settings drafts are presentation state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PreviewConfig {
+    pub fps: u32,
+    pub lines: u32,
+    pub cursor: bool,
+}
+
+// Windows may refuse either change. A failure says nothing about whether
+// the studio is currently excluded, so never advertise it as protected.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowVisibility {
+    #[default]
+    Visible,
+    Hidden,
+    Failed {
+        hide: bool,
+        retry_at: std::time::Instant,
+    },
+}
+impl WindowVisibility {
+    pub fn sync(
+        &mut self,
+        hide: bool,
+        force: bool,
+        now: std::time::Instant,
+        request: impl FnOnce(bool) -> bool,
+    ) {
+        match *self {
+            Self::Visible if !hide => return,
+            Self::Hidden if hide && !force => return,
+            Self::Failed {
+                hide: previous,
+                retry_at,
+            } if hide == previous && !force && now < retry_at => return,
+            _ => {}
+        }
+        *self = if !request(hide) {
+            Self::Failed {
+                hide,
+                retry_at: now + std::time::Duration::from_secs(1),
+            }
+        } else if hide {
+            Self::Hidden
+        } else {
+            Self::Visible
+        };
+    }
+
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Failed { hide: true, .. } => {
+                Some("Windows couldn’t hide the studio. It may show in captures.")
+            }
+            Self::Failed { hide: false, .. } => Some("Windows couldn’t restore studio visibility."),
+            _ => None,
+        }
+    }
+}
+pub struct Editor {
+    pub preview_stats: crate::pacing::Stats,
+    pub preview: Preview,
+    pub visibility: WindowVisibility,
+    pub obs: crate::obs::Workspace,
+    pub audience: crate::audience::Desk,
+    pub updates: crate::updates::State,
+    pub auto_updates: bool,
+    pub microphones: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
+    pub audio_tab: usize,
+    pub audio_list: Option<AudioEndpoint>,
+    pub audio_offset: usize,
+    pub peaks: [u16; 2],
+    pub testing_audio: bool,
+    pub performance: crate::performance::Performance,
+    pub live: Option<crate::live::Live>,
+    pub pressed: Option<Action>,
+    pub marker_started: Option<std::time::Instant>,
+    pub target: String,
+    pub targets: Vec<String>,
+    pub finding_sources: bool,
+    pub target_kind: SourceList,
+    pub source_list: SourceList,
+    pub current_target: Option<usize>,
+    pub target_offset: usize,
+    pub doc: Studio,
+    pub page: Page,
+    pub selected: Option<SourceId>,
+    pub capture_aspect: f32,
+    pub scene_offset: usize,
+    pub source_offset: usize,
+    pub rows: usize,
+    pub hits: Vec<Hit>,
+    pub hover: Option<Action>,
+    pub focus: Option<Action>,
+    pub stages: [Rect; 2],
+    pub(crate) popup: Option<Rect>,
+    pub side: usize,
+    pub layer_frames: [Vec<Frame>; 2],
+    pub drag: Option<Drag>,
+    pub message: String,
+    pub error: bool,
+    pub draft: Option<Studio>,
+    pub checking: bool,
+    pub repairing: Option<u8>,
+    pub listening: Option<usize>,
+    pub report: Option<crate::check::Report>,
+    images: Vec<(PathBuf, Option<Pixmap>)>,
+}
+pub fn picture(path: &Path) -> Option<Pixmap> {
+    use std::io::Read;
+    // Inspect IHDR before allocating pixels. Restrict decoded overlays as well as file size.
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    file.take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 8 * 1024 * 1024 || bytes.len() < 24 {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4_194_304 {
+        return None;
+    }
+    Pixmap::decode_png(&bytes).ok()
+}
+impl Editor {
+    pub fn preview_config(&self) -> Option<PreviewConfig> {
+        (self.doc.preview && self.live.is_none()).then(|| PreviewConfig {
+            fps: self.doc.editor_fps(),
+            lines: self.doc.preview_lines,
+            cursor: self.doc.cursor
+                && matches!(self.target_kind, SourceList::Displays | SourceList::Windows),
+        })
+    }
+
+    pub fn new(doc: Studio) -> Self {
+        let mut ui = Self {
+            obs: Default::default(),
+            preview_stats: Default::default(),
+            preview: Preview::Paused,
+            visibility: WindowVisibility::Visible,
+            live: None,
+            performance: Default::default(),
+            updates: Default::default(),
+            auto_updates: true,
+            microphones: Vec::new(),
+            outputs: Vec::new(),
+            audio_tab: 0,
+            audio_list: None,
+            audio_offset: 0,
+            peaks: [0, 0],
+            testing_audio: false,
+            audience: Default::default(),
+            pressed: None,
+            marker_started: None,
+            target: "Primary display".into(),
+            targets: vec![],
+            finding_sources: false,
+            target_kind: SourceList::Displays,
+            source_list: SourceList::Displays,
+            current_target: None,
+            target_offset: 0,
+            scene_offset: doc.active,
+            doc,
+            page: Page::Studio,
+            selected: None,
+            capture_aspect: 16. / 9.,
+            source_offset: 0,
+            rows: 4,
+            hits: Vec::with_capacity(64),
+            hover: None,
+            focus: None,
+            stages: [Rect::default(); 2],
+            popup: None,
+            side: 0,
+            layer_frames: Default::default(),
+            drag: None,
+            message: String::new(),
+            error: false,
+            draft: None,
+            checking: false,
+            repairing: None,
+            listening: None,
+            report: None,
+            images: vec![],
+        };
+        ui.load_images();
+        ui
+    }
+    /// Only the studio and an explicit, single-track test need their own
+    /// audio inputs. A live session supplies its peaks directly.
+    pub fn meter_settings(&self) -> Option<crate::sound::Settings> {
+        use crate::sound::Settings;
+        if self.live.is_some() {
+            return None;
+        }
+        let settings = match self.page {
+            Page::Studio => Settings::from_studio(&self.doc),
+            Page::Audio if self.testing_audio => {
+                let mut s = Settings::from_studio(self.draft.as_ref()?);
+                s.device &= self.audio_tab == 0;
+                s.mic &= self.audio_tab == 1;
+                s
+            }
+            _ => return None,
+        };
+        (settings.device || settings.mic).then_some(settings)
+    }
+
+    pub fn endpoints(&self, kind: AudioEndpoint) -> &[(String, String)] {
+        if kind == AudioEndpoint::Microphone {
+            &self.microphones
+        } else {
+            &self.outputs
+        }
+    }
+    pub fn endpoint_id(doc: &Studio, kind: AudioEndpoint) -> Option<&str> {
+        match kind {
+            AudioEndpoint::Desktop => Some(&doc.desktop_output),
+            AudioEndpoint::Microphone => Some(&doc.microphone),
+            AudioEndpoint::Listen => doc.listen_output.as_deref(),
+        }
+    }
+    pub fn endpoint_label(&self, doc: &Studio, kind: AudioEndpoint) -> &str {
+        let Some(id) = Self::endpoint_id(doc, kind) else {
+            return "Off";
+        };
+        if id.is_empty() {
+            return "Windows default";
+        }
+        self.endpoints(kind)
+            .iter()
+            .find(|(key, _)| key == id)
+            .map_or("Device unavailable", |(_, label)| label)
+    }
+    pub fn microphone_label(&self, doc: &Studio) -> &str {
+        self.endpoint_label(doc, AudioEndpoint::Microphone)
+    }
+    pub fn load_images(&mut self) {
+        self.images.clear();
+        // Keep only this scene in memory. Refuse unreasonable combined image budgets.
+        let mut used = 0;
+        for layer in &self.doc.scene().layers {
+            if let Source::Picture(path) = &layer.source {
+                if self.images.iter().any(|(p, _)| p == path) {
+                    continue;
+                }
+                let img =
+                    picture(path).filter(|image| image.data().len() + used <= 32 * 1024 * 1024);
+                if let Some(img) = &img {
+                    used += img.data().len();
+                }
+                self.images.push((path.clone(), img));
+            }
+        }
+    }
+    pub fn image(&self, path: &Path) -> Option<&Pixmap> {
+        self.images
+            .iter()
+            .find(|(p, _)| p == path)
+            .and_then(|(_, v)| v.as_ref())
+    }
+    pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(x, y))
+            .map(|h| h.action)
+    }
+    pub fn area(&self, action: Action) -> Option<Rect> {
+        self.hits
+            .iter()
+            .find(|h| h.action == action)
+            .map(|h| h.area)
+    }
+    pub fn next_focus(&mut self, back: bool) {
+        // The same source can have a row, two canvases and several outline
+        // segments. Visit each action only once and skip pointer-only handles.
+        let mut actions = Vec::with_capacity(self.hits.len());
+        for hit in &self.hits {
+            if !matches!(hit.action, Action::Resize(_)) && !actions.contains(&hit.action) {
+                actions.push(hit.action);
+            }
+        }
+        let n = actions.len();
+        if n == 0 {
+            return;
+        }
+        let i = actions.iter().position(|&a| Some(a) == self.focus);
+        let next = if back {
+            (i.unwrap_or(0) + n - 1) % n
+        } else {
+            i.map_or(0, |i| (i + 1) % n)
+        };
+        self.focus = Some(actions[next]);
+    }
+    pub fn notice(&mut self, text: &str, error: bool) {
+        self.message = text.to_owned();
+        self.error = error;
+    }
+    pub fn preview_doc(&self) -> &Studio {
+        self.draft.as_ref().unwrap_or(&self.doc)
+    }
+    pub fn appearance(&self) -> Appearance {
+        self.preview_doc().appearance
+    }
+    pub fn target_page(&self) -> std::ops::Range<usize> {
+        self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
+    }
+    pub fn select_target(&mut self, kind: SourceList, name: &str) {
+        self.target_kind = kind;
+        self.target = name.to_owned();
+        self.select_source(SourceId::Capture);
+        self.open(Page::Studio);
+    }
+    pub fn open(&mut self, page: Page) {
+        if page != Page::Targets {
+            self.finding_sources = false;
+            self.targets.clear();
+            self.target_offset = 0;
+            self.current_target = None;
+        }
+        self.audio_list = None;
+        self.page = page;
+        if let Page::Audience(tab) = page {
+            self.audience.offset = 0;
+            self.audience.view(tab == crate::audience::Tab::Alerts);
+        }
+        if page != Page::Obs(crate::obs::Tab::Scenes) {
+            self.obs.collection = None;
+        }
+        if page != Page::Obs(crate::obs::Tab::Profile) {
+            self.obs.profile = None;
+        }
+        self.listening = None;
+        self.focus = None;
+        self.hover = None;
+        self.drag = None;
+        self.notice("", false);
+        if matches!(
+            page,
+            Page::Output
+                | Page::Audio
+                | Page::View
+                | Page::Appearance
+                | Page::Replay
+                | Page::Profile(_)
+                | Page::Hardware
+                | Page::Keys
+                | Page::SceneKeys(_)
+        ) {
+            self.draft.get_or_insert_with(|| self.doc.clone());
+        } else {
+            self.draft = None;
+            self.report = None;
+        }
+    }
+    pub fn assign(&mut self, key: crate::keys::Binding) {
+        if let (Some(i), Some(doc)) = (self.listening, self.draft.as_mut()) {
+            match doc.bind(i, Some(key)) {
+                Ok(()) => {
+                    self.listening = None;
+                    self.notice("", false);
+                }
+                Err(e) => self.notice(&e, true),
+            }
+        }
+    }
+    pub fn slot(&self) -> Option<usize> {
+        if let Page::Profile(i @ 0..=2) = self.page {
+            Some(i)
+        } else {
+            None
+        }
+    }
+    pub fn edit_value(&self, field: Field) -> String {
+        match field {
+            Field::Server if self.page == Page::Audience(crate::audience::Tab::Accounts) => {
+                self.doc.audience.videos.join(" ")
+            }
+            Field::Server => self
+                .slot()
+                .map(|i| {
+                    self.draft.as_ref().unwrap_or(&self.doc).outputs.streams[i]
+                        .server
+                        .clone()
+                })
+                .unwrap_or_default(),
+            Field::Key => String::new(),
+            Field::Name => match self.page {
+                Page::Audience(crate::audience::Tab::Accounts) => {
+                    option_env!("CAPTURE_TWITCH_CLIENT_ID")
+                        .unwrap_or_default()
+                        .into()
+                }
+                Page::Audience(crate::audience::Tab::Overlay) => {
+                    self.doc.audience.rules[self.audience.kind].title.clone()
+                }
+                Page::Rename => self.doc.scene().name.clone(),
+                Page::EditText(i) => self.doc.scene().layers[i].name().to_owned(),
+                Page::AddScene => Self::next_name(&self.doc),
+                _ => String::new(),
+            },
+        }
+    }
+    fn next_name(doc: &Studio) -> String {
+        (1..=MAX_SCENES + 1)
+            .map(|i| format!("Scene {i}"))
+            .find(|name| !doc.scenes.iter().any(|s| &s.name == name))
+            .unwrap()
+    }
+    pub fn reset_scene(&mut self) {
+        self.select_scene(self.doc.active);
+    }
+    fn select_scene(&mut self, i: usize) {
+        self.drag = None;
+        self.doc.active = i;
+        self.selected = None;
+        self.source_offset = 0;
+        self.scene_offset = self
+            .scene_offset
+            .min(i)
+            .max((i + 1).saturating_sub(self.rows));
+        self.load_images();
+    }
+    pub fn add_picture(&mut self, path: PathBuf) -> Effect {
+        if picture(&path).is_none() {
+            self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
+            return Effect::Redraw;
+        }
+        self.doc.add_layer(Source::Picture(path.clone()));
+        self.load_images();
+        if self.image(&path).is_none() || self.images.iter().any(|p| p.1.is_none()) {
+            self.doc.scene_mut().layers.remove(0);
+            self.load_images();
+            self.notice("Check missing pictures or use smaller images.", true);
+            return Effect::Redraw;
+        }
+        self.source_offset = 0;
+        self.selected = Some(SourceId::Layer(0));
+        self.open(Page::Studio);
+        Effect::Persist
+    }
+    pub fn action(&mut self, action: Action, input: &str) -> Effect {
+        use Action::*;
+        let feed_toggle = matches!(action, Visible(i) if self.doc.scene().layers.get(i)
+            .is_some_and(|layer| matches!(layer.source, Source::Audience(_))));
+        if self.live.is_some()
+            && !feed_toggle
+            && !matches!(
+                action,
+                Stop | SaveReplay
+                    | Events
+                    | Chat
+                    | Mixer(_)
+                    | AudioTab(_)
+                    | Suppression(_)
+                    | SelectScene(_)
+                    | Open(
+                        Page::LiveAudio
+                            | Page::Performance
+                            | Page::Audience(
+                                crate::audience::Tab::Chat
+                                    | crate::audience::Tab::Alerts
+                                    | crate::audience::Tab::Overlay
+                            )
+                    )
+                    | Audience(_)
+                    | SaveReport
+                    | Close
+                    | Toggle(_)
+                    | Scroll(_, _)
+                    | Recordings
+            )
+        {
+            return Effect::None;
+        }
+        self.notice("", false);
+        let draft = self.draft.is_some();
+        if matches!(
+            action,
+            Action::Tier(_)
+                | Action::Site(_)
+                | Action::Follow(_)
+                | Action::RecordingSet(_)
+                | Action::Layout(_)
+                | Action::Example
+                | Action::MatchQuality
+                | Action::Automatic
+                | Action::Bitrate(_)
+                | Action::Resolution(_)
+                | Action::Fps(_)
+                | Action::Orientation(_)
+                | Action::Replay(_)
+                | Action::Toggle(crate::editor::Toggle::Full)
+        ) {
+            self.report = None;
+        }
+        let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
+        match action {
+            Obs(cmd) => {
+                return self.obs_command(cmd).unwrap_or_else(|e| {
+                    self.notice(&e, true);
+                    Effect::Redraw
+                })
+            }
+            Start(mode) => return Effect::Start(mode),
+            Stop => return Effect::Stop,
+            SaveReplay => return Effect::SaveReplay,
+            SaveReport => return Effect::SaveReport,
+            Update(cmd) => return Effect::Update(cmd),
+            Audience(cmd) => return self.audience_command(cmd),
+            Chat => return Effect::Chat,
+            Events => return Effect::Events,
+            Accent(i) if draft && i < ACCENTS.len() => doc.appearance.accent = i,
+            Typeface(i) if draft && i <= 2 => doc.appearance.font = i,
+            Rounded if draft => doc.appearance.rounded_controls = !doc.appearance.rounded_controls,
+            Frosted(value) if draft => doc.appearance.frosted = value,
+            ResetAppearance if draft => doc.appearance = Appearance::default(),
+            Accent(_) | Typeface(_) | Rounded | Frosted(_) | ResetAppearance | Style(_) => {
+                return Effect::None
+            }
+            PreviewRate(v) => doc.preview_fps = v,
+            PreviewSize(v) => doc.preview_lines = v,
+            Mixer(i) => {
+                self.audio_tab = i.min(1);
+                self.open(if self.live.is_some() {
+                    Page::LiveAudio
+                } else {
+                    Page::Audio
+                });
+                return Effect::Redraw;
+            }
+            AudioTab(i) => {
+                self.audio_tab = i.min(1);
+                return Effect::Redraw;
+            }
+            AudioList(kind) if self.page == Page::Audio => {
+                self.audio_list = Some(kind);
+                self.audio_offset = 0;
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioBack => {
+                self.audio_list = None;
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioMore(forward) => {
+                let Some(kind) = self.audio_list else {
+                    return Effect::None;
+                };
+                if forward && self.audio_offset + 6 < self.endpoints(kind).len() {
+                    self.audio_offset += 6;
+                } else if !forward {
+                    self.audio_offset = self.audio_offset.saturating_sub(6);
+                }
+                self.focus = None;
+                return Effect::Redraw;
+            }
+            AudioPick(i) if draft => {
+                let Some(kind) = self.audio_list else {
+                    return Effect::None;
+                };
+                let id = match i {
+                    0 => String::new(),
+                    1 if kind == AudioEndpoint::Listen => {
+                        doc.listen_output = None;
+                        self.audio_list = None;
+                        return Effect::Redraw;
+                    }
+                    _ => {
+                        let Some(index) = i.checked_sub(2) else {
+                            return Effect::None;
+                        };
+                        if !(self.audio_offset..self.audio_offset + 6).contains(&index) {
+                            return Effect::None;
+                        }
+                        let list = if kind == AudioEndpoint::Microphone {
+                            &self.microphones
+                        } else {
+                            &self.outputs
+                        };
+                        let Some((id, _)) = list.get(index) else {
+                            return Effect::None;
+                        };
+                        id.clone()
+                    }
+                };
+                match kind {
+                    AudioEndpoint::Desktop => doc.desktop_output = id,
+                    AudioEndpoint::Microphone => doc.microphone = id,
+                    AudioEndpoint::Listen => doc.listen_output = Some(id),
+                }
+                self.audio_list = None;
+                self.focus = None;
+            }
+            DesktopForWindow(on) if draft => doc.desktop_for_window = on,
+            Suppression(mode) if mode < 2 || (mode == 2 && doc.tier > 0) => {
+                doc.clean = mode != 0;
+                doc.strong = mode == 2;
+            }
+            TestLevels if self.page == Page::Audio => return Effect::TestLevels,
+            TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
+                return Effect::None
+            }
+            Targets | Browse(_) => {
+                let list = if let Browse(list) = action {
+                    list
+                } else {
+                    self.target_kind
+                };
+                if list == SourceList::Browser {
+                    self.open(Page::Browser);
+                    return Effect::Redraw;
+                }
+                return Effect::Targets(list);
+            }
+            Target(i) => {
+                return if self.page == Page::Targets && self.target_page().contains(&i) {
+                    Effect::Target(i)
+                } else {
+                    Effect::None
+                };
+            }
+            MoreTargets(forward) => {
+                if forward && self.target_page().end < self.targets.len() {
+                    self.target_offset += TARGET_PAGE_SIZE;
+                } else if !forward {
+                    self.target_offset = self.target_offset.saturating_sub(TARGET_PAGE_SIZE);
+                }
+                self.focus = None;
+                self.hover = None;
+                return Effect::Redraw;
+            }
+            Open(page) => {
+                self.open(page);
+                return Effect::Redraw;
+            }
+            Close => {
+                self.open(Page::Studio);
+                return Effect::Redraw;
+            }
+            Apply => {
+                if draft {
+                    return Effect::ApplySettings;
+                }
+                if self.page == Page::Browser {
+                    if self.finding_sources {
+                        return Effect::None;
+                    }
+                    if browser_url(input).is_none() {
+                        self.notice(
+                            "Enter an http:// or https:// address without credentials.",
+                            true,
+                        );
+                        return Effect::Redraw;
+                    }
+                    self.finding_sources = true;
+                    return Effect::OpenBrowser;
+                }
+                let name = input.trim();
+                if name.is_empty() {
+                    self.notice("Enter a name or some text.", true);
+                    return Effect::Redraw;
+                }
+                match self.page {
+                    Page::AddScene | Page::Rename => {
+                        if doc.scenes.iter().enumerate().any(|(i, s)| {
+                            s.name.eq_ignore_ascii_case(name)
+                                && (self.page == Page::AddScene || i != doc.active)
+                        }) {
+                            self.notice("That scene name is taken.", true);
+                            return Effect::Redraw;
+                        }
+                        if self.page == Page::Rename {
+                            doc.scene_mut().name = name.into();
+                        } else if doc.scenes.len() < MAX_SCENES {
+                            doc.scenes.push(Scene::new(name.into()));
+                            let i = doc.scenes.len() - 1;
+                            self.select_scene(i);
+                        }
+                    }
+                    Page::AddText => {
+                        doc.add_layer(Source::Text(name.to_string()));
+                        self.selected = Some(SourceId::Layer(0));
+                        self.source_offset = 0;
+                    }
+                    Page::EditText(i) => {
+                        doc.scene_mut().layers[i].source = Source::Text(name.to_owned())
+                    }
+                    _ => return Effect::None,
+                }
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            SelectScene(i) => {
+                self.select_scene(i);
+                return Effect::Persist;
+            }
+            Select(id) => {
+                self.select_source(id);
+                return Effect::Redraw;
+            }
+            ResetCapture => doc.scene_mut().capture[self.side] = None,
+            RetryPreview => {
+                self.preview = Preview::Paused;
+                return Effect::Redraw;
+            }
+            HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
+            ToggleCursor => doc.cursor = !doc.cursor,
+            TogglePreview => {
+                if !draft {
+                    self.preview = Preview::Paused;
+                }
+                doc.preview = !doc.preview;
+                if !draft && !doc.preview {
+                    self.message = "Editor preview off. Capture still uses this source.".into();
+                }
+            }
+            Layout(vertical) => {
+                if !vertical {
+                    doc.outputs.wide_only();
+                }
+                doc.vertical = vertical;
+                self.side = 0;
+            }
+            Site(i) => {
+                if let Page::Profile(slot @ 0..=2) = self.page {
+                    let d = &mut doc.outputs.streams[slot];
+                    d.site = i;
+                }
+            }
+            Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | Automatic => {
+                if let Page::Profile(i) = self.page {
+                    let p = doc.outputs.edit(i);
+                    if !matches!(action, Orientation(_)) {
+                        p.automatic = action == Automatic;
+                    }
+                    match action {
+                        Orientation(v) => p.vertical = v,
+                        Resolution(lines) => p.lines = lines,
+                        Fps(fps) => p.fps = fps,
+                        Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
+                        _ => {}
+                    }
+                }
+            }
+            Follow(i) => doc.outputs.follow = i,
+            RecordingSet(files) => doc.outputs.files = files,
+            Example => doc.outputs.example(),
+            MatchQuality if draft => doc.match_output_quality(),
+            MatchQuality => return Effect::None,
+            Listen(i) => {
+                self.listening = if self.listening == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+                return Effect::Redraw;
+            }
+            Clear(i) => {
+                let _ = doc.bind(i, None);
+                self.listening = None;
+            }
+            EnableKeys => {
+                doc.shortcuts.enabled = !doc.shortcuts.enabled;
+                self.listening = None;
+            }
+            SceneIcon(icon) => {
+                if let Page::SceneKeys(i) = self.page {
+                    doc.scenes[i].icon = icon;
+                }
+            }
+            CheckPc => {
+                if !self.checking {
+                    self.report = None;
+                    self.checking = true;
+                    self.open(Page::Hardware);
+                    return Effect::CheckPc;
+                }
+                return Effect::Redraw;
+            }
+            Recommend => {
+                if let Some(plan) = self.report.as_ref().and_then(|r| r.suggestion.as_ref()) {
+                    doc.tier = plan.tier;
+                    // Retain servers edited since this check. No credential touches the worker.
+                    for (dst, src) in doc.outputs.streams.iter_mut().zip(&plan.outputs.streams) {
+                        dst.profile = src.profile;
+                    }
+                    doc.outputs.follow = plan.outputs.follow;
+                    doc.outputs.record = plan.outputs.record;
+                    doc.normalise();
+                    self.open(Page::Output);
+                    self.notice("Suggestions applied to draft. Save to keep them.", false);
+                    return Effect::Redraw;
+                }
+            }
+            Tier(i) => {
+                if doc.tier != i {
+                    doc.tier = i;
+                    doc.clean = i != 0;
+                }
+            }
+            Replay(i) => doc.replay = i,
+            Toggle(t) => {
+                use crate::editor::Toggle::*;
+                let flag = match t {
+                    Full => &mut doc.full,
+                    Device => &mut doc.device,
+                    Mic => &mut doc.mic,
+                    Game => &mut doc.game,
+                    Strong => &mut doc.strong,
+                    Clean => &mut doc.clean,
+                };
+                *flag = !*flag;
+            }
+            Duplicate => {
+                if doc.scenes.len() >= MAX_SCENES {
+                    return Effect::None;
+                }
+                let mut copy = doc.scene().clone();
+                copy.name = Self::next_name(doc);
+                copy.shortcut = None;
+                doc.scenes.push(copy);
+                let i = doc.scenes.len() - 1;
+                self.select_scene(i);
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            Delete => {
+                match self.page {
+                    Page::RemoveScene if doc.scenes.len() > 1 => {
+                        doc.scenes.remove(doc.active);
+                        let i = doc.active.min(doc.scenes.len() - 1);
+                        self.select_scene(i);
+                    }
+                    Page::RemoveLayer(i) => {
+                        doc.scene_mut().layers.remove(i);
+                        self.selected = None;
+                        self.load_images();
+                    }
+                    _ => return Effect::None,
+                }
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            Visible(i) => {
+                let item = &mut doc.scene_mut().layers[i];
+                item.visible = !item.visible;
+            }
+            Lock(i) => {
+                let item = &mut doc.scene_mut().layers[i];
+                item.locked = !item.locked;
+            }
+            Move(i, up) => {
+                let other = if up {
+                    i.saturating_sub(1)
+                } else {
+                    (i + 1).min(doc.scene().layers.len() - 1)
+                };
+                doc.scene_mut().layers.swap(i, other);
+                self.selected = Some(SourceId::Layer(other));
+                self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            AddFeed(feed) => {
+                let anchor = if feed == Feed::Chat { 6 } else { 1 };
+                if self.page != Page::AddSource || !doc.scene_mut().add_feed(feed, anchor) {
+                    return Effect::None;
+                }
+                self.source_offset = 0;
+                self.selected = Some(SourceId::Layer(0));
+                self.open(Page::Studio);
+                if !self.doc.audience.configured() {
+                    self.notice("Open Chat → Accounts to connect your channels.", false);
+                }
+                return Effect::Persist;
+            }
+            Picture => return Effect::ChoosePicture,
+            Scroll(scenes, delta) => {
+                let offset = if scenes {
+                    &mut self.scene_offset
+                } else {
+                    &mut self.source_offset
+                };
+                let n = if scenes {
+                    doc.scenes.len()
+                } else {
+                    doc.scene().layers.len() + 1
+                };
+                *offset = offset
+                    .saturating_add_signed(delta as isize)
+                    .min(n.saturating_sub(self.rows));
+                return Effect::Redraw;
+            }
+            Recordings => return Effect::Recordings,
+            Repair => return Effect::Repair,
+            Gain(_) | Resize(_) | Field(_) => return Effect::None,
+        }
+        doc.normalise();
+        if draft {
+            Effect::Redraw
+        } else {
+            Effect::Persist
+        }
+    }
+    pub fn select_source(&mut self, id: SourceId) {
+        let row = match id {
+            SourceId::Capture => self.doc.scene().layers.len(),
+            SourceId::Layer(i) => i,
+        };
+        self.selected = Some(id);
+        self.source_offset = self
+            .source_offset
+            .min(row)
+            .max((row + 1).saturating_sub(self.rows));
+    }
+
+    pub fn capture_frame(&self, side: usize) -> Frame {
+        Frame::capture(
+            self.stages[side],
+            self.capture_aspect,
+            self.doc.scene().capture[side],
+        )
+    }
+
+    pub fn editable(&self, id: SourceId, side: usize) -> Option<(Frame, Option<Placement>)> {
+        let scene = self.doc.scene();
+        match id {
+            SourceId::Capture => Some((self.capture_frame(side), scene.capture[side])),
+            SourceId::Layer(i) => {
+                let layer = scene.layers.get(i)?;
+                if !layer.visible || layer.locked {
+                    return None;
+                }
+                Some((
+                    *self.layer_frames[side].get(i)?,
+                    Some(layer.positions[side]),
+                ))
+            }
+        }
+    }
+
+    pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
+        if matches!(a, Action::Gain(_) | Action::Style(_)) {
+            let Some(from) = self.area(a) else {
+                return false;
+            };
+            self.drag = Some(Drag::Control { action: a, from });
+            self.motion(x, y);
+            return true;
+        }
+        if self.page != Page::Studio || self.live.is_some() || !self.doc.preview {
+            return false;
+        }
+        let (id, handle) = match a {
+            Action::Select(id) => {
+                // A Sources row selects without starting a drag. A canvas hit
+                // also chooses the layout before we read its source bounds.
+                let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) else {
+                    return false;
+                };
+                self.side = side;
+                self.select_source(id);
+                (id, None)
+            }
+            Action::Resize(h) => {
+                let Some(id) = self.selected else {
+                    return false;
+                };
+                (id, Some(h))
+            }
+            _ => return false,
+        };
+        let side = self.side;
+        let stage = self.stages[side];
+        let Some((frame, original)) = self.editable(id, side) else {
+            return false;
+        };
+        if stage.w <= 0. || stage.h <= 0. || !frame.visible.inset(-9.).contains(x, y) {
+            return false;
+        }
+        let crop = original.map(|p| p.crop).unwrap_or_default();
+        let drag = SourceDrag {
+            id,
+            side,
+            stage,
+            frame,
+            crop,
+            handle,
+        };
+        self.drag = Some(Drag::Source {
+            drag,
+            original,
+            x,
+            y,
+            alt: false,
+        });
+        true
+    }
+
+    pub fn set_alt(&mut self, down: bool) {
+        if let Some(Drag::Source { alt, .. }) = &mut self.drag {
+            *alt = down;
+        }
+    }
+
+    pub fn motion(&mut self, x: f32, y: f32) {
+        match self.drag {
+            Some(Drag::Control {
+                action: Action::Style(slider),
+                from,
+            }) => {
+                let Some(doc) = self.draft.as_mut() else {
+                    return;
+                };
+                let ratio = ((x - from.x) / from.w).clamp(0., 1.);
+                let value = (ratio * 100.).round() as u8;
+                match slider {
+                    StyleSlider::Text => doc.appearance.scale = 80 + (ratio * 60.).round() as u8,
+                    StyleSlider::Darkness => doc.appearance.darkness = value,
+                    StyleSlider::Transparency => doc.appearance.transparency = value,
+                }
+            }
+            Some(Drag::Control {
+                action: Action::Gain(i),
+                from,
+            }) => {
+                self.draft.as_mut().unwrap_or(&mut self.doc).gains[i] =
+                    (((x - from.x) / from.w).clamp(0., 1.) * 100.).round() as u8;
+            }
+            Some(Drag::Source {
+                drag,
+                original,
+                x: start_x,
+                y: start_y,
+                alt,
+            }) => {
+                let placement = if x == start_x && y == start_y {
+                    original // A click must leave auto-fit intact.
+                } else {
+                    Some(drag.placement(x - start_x, y - start_y, alt))
+                };
+                let scene = self.doc.scene_mut();
+                match drag.id {
+                    SourceId::Capture => scene.capture[drag.side] = placement,
+                    SourceId::Layer(i) => {
+                        if let (Some(layer), Some(pos)) = (scene.layers.get_mut(i), placement) {
+                            if !layer.locked && layer.visible {
+                                layer.positions[drag.side] = pos;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
+    pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
+        // Studio typography and accent preferences must not alter a scene.
+        let style = std::mem::take(&mut c.style);
+        let layer = &self.doc.scene().layers[i];
+        if let Source::Audience(feed) = layer.source {
+            let frame = layer.positions[side].frame(stage, feed.aspect(), false);
+            let area = frame.visible;
+            if layer.visible {
+                let icon = if feed == Feed::Chat {
+                    Icon::Chat
+                } else {
+                    Icon::Heart
+                };
+                c.tint(area, 0x101210, 225);
+                let size = (area.h * 0.52).min(18.).min(area.w / 4.);
+                c.icon(icon, area.x + size, area.cy(), size, ACCENT);
+                c.fit_text(
+                    rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
+                    feed.label(),
+                    size.min(15.),
+                    true,
+                    WHITE,
+                );
+            }
+            c.style = style;
+            return frame;
+        }
+        let image = match &layer.source {
+            Source::Picture(path) => self.image(path),
+            _ => None,
+        };
+        let text = match &layer.source {
+            Source::Text(t) => t.as_str(),
+            _ => "Missing picture",
+        };
+        let aspect = image.map_or_else(
+            || c.measure(text, 36., true) / 48. + 0.5,
+            |p| p.width() as f32 / p.height() as f32,
+        );
+        let Frame { full, visible } = layer.positions[side].frame(stage, aspect, false);
+        if layer.visible {
+            if let Some(image) = image {
+                c.image_region(image, full, visible);
+            } else {
+                c.fill(visible, 0x101212);
+                c.layer_text(
+                    full,
+                    visible,
+                    text,
+                    if matches!(layer.source, Source::Text(_)) {
+                        WHITE
+                    } else {
+                        RED
+                    },
+                );
+            }
+        }
+        c.style = style;
+        Frame { full, visible }
+    }
+    pub fn overlay(&self, vertical: bool) -> Result<Option<Pixmap>, &'static str> {
+        let q = self.doc.quality();
+        let (short, long) = (q.width.min(q.height), q.width.max(q.height));
+        if vertical {
+            self.overlay_at(short, long)
+        } else {
+            self.overlay_at(long, short)
+        }
+    }
+    pub fn overlay_at(&self, width: u32, height: u32) -> Result<Option<Pixmap>, &'static str> {
+        Ok(match self.artwork(width, height, false)?.pop() {
+            Some(Artwork::Static(image)) => Some(image),
+            _ => None,
+        })
+    }
+
+    /// Back to front. Flatten adjacent static layers, leaving slots for the
+    /// small live textures. Editor labels never enter recordings or streams.
+    pub fn artwork(
+        &self,
+        width: u32,
+        height: u32,
+        streaming: bool,
+    ) -> Result<Vec<Artwork>, &'static str> {
+        if self.images.iter().any(|p| p.1.is_none()) {
+            return Err("A scene picture is missing. Remove it or restore the file.");
+        }
+        let side = (width < height) as usize;
+        let mut result = Vec::new();
+        let mut canvas: Option<Canvas> = None;
+        for (i, layer) in self.doc.scene().layers.iter().enumerate().rev() {
+            if !layer.visible {
+                continue;
+            }
+            if let Source::Audience(feed) = layer.source {
+                if streaming {
+                    if let Some(c) = canvas.take() {
+                        result.push(Artwork::Static(c.pixels));
+                    }
+                    result.push(Artwork::Live(feed, layer.positions[side]));
+                }
+            } else {
+                let c = canvas.get_or_insert_with(|| Canvas::new(width, height, 1.));
+                self.draw_layer(c, c.bounds(), i, side);
+            }
+        }
+        if let Some(c) = canvas {
+            result.push(Artwork::Static(c.pixels));
+        }
+        Ok(result)
+    }
+}
+
+pub enum Artwork {
+    Static(Pixmap),
+    Live(Feed, Placement),
+}
