@@ -39,7 +39,7 @@ impl View<'_> {
             let ink = if layer.linked() { DIM } else { WHITE };
             self.c.fit_text(
                 rect(r.x + 8., r.y, r.w - 102., r.h),
-                layer.name(),
+                &layer.label(),
                 14.,
                 true,
                 ink,
@@ -87,7 +87,7 @@ impl View<'_> {
         let layer = &ui.doc.scene().layers[i];
         let fx = layer.effects;
         self.c
-            .fit_text(mid(-12., 22.), layer.name(), 14., true, WHITE);
+            .fit_text(mid(-12., 22.), &layer.label(), 14., true, WHITE);
         self.c.fit_text(
             mid(12., 22.),
             if layer.linked() {

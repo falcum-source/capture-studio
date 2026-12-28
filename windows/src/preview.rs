@@ -709,8 +709,10 @@ impl Preview {
             ui.simulation_frame(),
             ui.audience.chat_frame(),
         );
+        let underlays = [0, 1].map(|side| ui.preview_underlays(side));
         if self.layout.as_ref().is_some_and(|s| {
-            s.areas == areas
+            (s.overlay_frame == overlay_frame || underlays == [0, 0])
+                && s.areas == areas
                 && s.overlays == overlays
                 && s.accent == accent
                 && s.selected == ui.selection()
@@ -763,9 +765,46 @@ impl Preview {
                     continue;
                 }
                 let stack = self.device.CreateVisual()?;
+                if layers.iter().any(|l| {
+                    l.shown(i) && l.video().is_some() && (1..100).contains(&l.effects.opacity)
+                }) {
+                    let black = self.sprite(1, 1, &[0, 0, 0, 255])?;
+                    let base = self.device.CreateVisual()?;
+                    base.SetContent(&black)?;
+                    base.SetBitmapInterpolationMode(
+                        DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    )?;
+                    let canvas = capture_studio::draw::rect(
+                        left as f32,
+                        top as f32,
+                        (right - left) as f32,
+                        (bottom - top) as f32,
+                    );
+                    base.SetTransform2(&image_matrix(Orientation::IDENTITY, 1., 1., canvas))?;
+                    stack.AddVisual(&base, false, None)?;
+                }
                 for index in ui.doc.scene().order(i).rev() {
                     let layer = &layers[index];
                     if !layer.shown(i) || layer.effects.opacity == 0 {
+                        continue;
+                    }
+                    if layer.video().is_none() {
+                        if underlays[i] & (1 << index) != 0 {
+                            if let Some((x, y, mut tile)) =
+                                ui.art_tile(c, ui.stages[i], index, i, ui.layer_frames[i][index])
+                            {
+                                for pixel in tile.data_mut().as_chunks_mut::<4>().0 {
+                                    pixel.swap(0, 2);
+                                }
+                                let surface =
+                                    self.sprite(tile.width(), tile.height(), tile.data())?;
+                                let visual = self.device.CreateVisual()?;
+                                visual.SetContent(&surface)?;
+                                visual.SetOffsetX2(x as f32)?;
+                                visual.SetOffsetY2(y as f32)?;
+                                stack.AddVisual(&visual, false, None)?;
+                            }
+                        }
                         continue;
                     }
                     let Some(track) = self.tracks.iter_mut().find(|t| t.layers.contains(&index))

@@ -311,8 +311,16 @@ impl View<'_> {
         let n = ui.doc.scene().layers.len();
         ui.layer_frames[side].resize(n, Default::default());
         ui.layer_frames[side].fill(Default::default());
+        let separate = ui.preview_underlays(side);
+        if separate != 0 {
+            self.c.erase(stage);
+        }
         for i in ui.doc.scene().order(side).rev() {
-            let frame = ui.draw_layer(self.c, stage, i, side);
+            let frame = if separate & (1 << i) != 0 {
+                ui.art_frame(self.c, stage, i, side)
+            } else {
+                ui.draw_layer(self.c, stage, i, side)
+            };
             ui.layer_frames[side][i] = frame;
             if ui.live.is_none() && ui.doc.scene().layers[i].shown(side) {
                 self.hit(
@@ -456,9 +464,9 @@ impl View<'_> {
                 }
             };
             let label = if scenes {
-                &doc.scenes[i].name
+                std::borrow::Cow::Borrowed(doc.scenes[i].name.as_str())
             } else {
-                layers[i].name()
+                layers[i].label()
             };
             self.c.icon(
                 icon,
@@ -490,7 +498,7 @@ impl View<'_> {
             }
             self.c.fit_text(
                 rect(start, row.y, row.r() - start - reserve, row.h),
-                label,
+                &label,
                 13.5,
                 selected,
                 colour,

@@ -40,7 +40,9 @@ impl Editor {
             scene.layers[index].keep_side(1 - side);
         } else {
             copy.group = None;
-            copy.visible = true;
+            copy.layout.copy_number = (1..=MAX_LAYERS as u8)
+                .find(|&n| !scene.layers.iter().any(|l| l.layout.copy_number == n))
+                .unwrap();
         }
         // Insert beside the original. Preserve both stacks, including the slot
         // occupied by the linked row when making it independent.
@@ -59,7 +61,9 @@ impl Editor {
         }
         let id = copy.id(index);
         scene.layers.insert(index, copy);
-        scene.set_vertical_order(order.into_iter());
+        if side == 1 {
+            scene.set_vertical_order(order.into_iter());
+        }
         self.video_status[index..].rotate_right(1);
         self.video_status[index] = self.video_status[index + 1];
         self.select_source(id);

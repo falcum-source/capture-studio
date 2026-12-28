@@ -102,7 +102,7 @@ impl Preview {
         }
     }
 
-    unsafe fn sprite(
+    pub(super) unsafe fn sprite(
         &self,
         width: u32,
         height: u32,

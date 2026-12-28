@@ -222,7 +222,7 @@ fn shift_click_toggles_rows_and_canvas_sources_and_groups_survive_reload() {
     ui.action(Select(first), "");
     assert_eq!(ui.selection(), 1);
     ui.action(Undo, "");
-    assert_eq!(ui.selection(), 5);
+    assert_eq!(ui.selection(), 3);
 }
 
 #[test]

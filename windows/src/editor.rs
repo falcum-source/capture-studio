@@ -2030,27 +2030,85 @@ impl Editor {
         if !layer.shown(side) {
             return Frame::default();
         }
+        if layer.effects.opacity == 0 {
+            let aspect = self.layer_aspect(i, c);
+            return if layer.video().is_some() {
+                pos.video_frame(stage, aspect)
+            } else {
+                pos.frame(stage, aspect, false)
+            };
+        }
         if layer.video().is_some() || layer.effects == Effects::default() {
             return self.draw_at(c, stage, i, pos);
         }
-        // Filter only the visible area of this artwork, before compositing it
-        // over other layers. Camera and capture frames never enter this path.
-        let frame = pos.frame(stage, self.layer_aspect(i, c), false);
-        let [x, y, r, b] = c.bounds_px(frame.clip(stage));
-        if x < r && y < b {
-            let mut tile = Canvas::new(r - x, b - y, c.scale);
-            let dx = x as f32 / c.scale;
-            let dy = y as f32 / c.scale;
-            self.draw_at(
-                &mut tile,
-                rect(stage.x - dx, stage.y - dy, stage.w, stage.h),
-                i,
-                pos,
+        let frame = self.art_frame(c, stage, i, side);
+        if let Some((x, y, tile)) = self.art_tile(c, stage, i, side, frame) {
+            let dest = rect(
+                x as f32 / c.scale,
+                y as f32 / c.scale,
+                tile.width() as f32 / c.scale,
+                tile.height() as f32 / c.scale,
             );
-            layer.effects.apply(&mut tile.pixels);
-            c.image(&tile.pixels, rect(dx, dy, tile.bounds().w, tile.bounds().h));
+            c.image(&tile, dest);
         }
         frame
+    }
+
+    /// The normal preview flattens artwork above video. Artwork under a
+    /// translucent video needs its own visual in the GPU stack instead.
+    pub fn preview_underlays(&self, side: usize) -> u16 {
+        if self.preview != Preview::Visible {
+            return 0;
+        }
+        let scene = self.doc.scene();
+        let mut translucent = false;
+        let mut separate = 0;
+        for i in scene.order(side) {
+            let layer = &scene.layers[i];
+            if !layer.shown(side) || layer.effects.opacity == 0 {
+                continue;
+            }
+            if layer.video().is_some() {
+                translucent |= layer.effects.opacity < 100;
+            } else if translucent {
+                separate |= 1 << i;
+            }
+        }
+        separate
+    }
+
+    pub(crate) fn art_frame(&self, c: &Canvas, stage: Rect, i: usize, side: usize) -> Frame {
+        self.doc.scene().layers[i].positions[side].frame(stage, self.layer_aspect(i, c), false)
+    }
+
+    /// Filter just this artwork's visible pixels before compositing. No video
+    /// frames or pixels belonging to another layer enter this path.
+    pub fn art_tile(
+        &self,
+        c: &Canvas,
+        stage: Rect,
+        i: usize,
+        side: usize,
+        frame: Frame,
+    ) -> Option<(u32, u32, Pixmap)> {
+        let layer = &self.doc.scene().layers[i];
+        let [x, y, r, b] = c.bounds_px(frame.clip(stage));
+        if x >= r || y >= b || layer.video().is_some() {
+            return None;
+        }
+        let mut tile = Canvas::new(r - x, b - y, c.scale);
+        let dx = x as f32 / c.scale;
+        let dy = y as f32 / c.scale;
+        self.draw_at(
+            &mut tile,
+            rect(stage.x - dx, stage.y - dy, stage.w, stage.h),
+            i,
+            layer.positions[side],
+        );
+        if layer.effects != Effects::default() {
+            layer.effects.apply(&mut tile.pixels);
+        }
+        Some((x, y, tile.pixels))
     }
 
     fn art_metrics<'a>(
@@ -2144,82 +2202,73 @@ impl Editor {
         if let Source::Audience(feed) = layer.source {
             let frame = pos.frame(stage, feed.aspect(), false);
             let area = frame.visible;
-            {
-                let tiles = if let Some(sim) = &self.simulation {
-                    Some(&sim.tiles)
-                } else if feed == Feed::Chat {
-                    self.audience.chat_tiles().or(self.live_tiles.as_deref())
-                } else {
-                    self.live_tiles.as_deref()
-                };
-                if self.live.is_some() || tiles.is_some() {
-                    if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
-                        let content = tile.content_frame(frame, feed, pos.orientation);
-                        c.oriented_image(
-                            &tile.bitmap,
-                            content.full,
-                            content.visible,
-                            pos.orientation,
-                        );
-                    }
-                    c.style = style;
-                    return frame;
+            let tiles = if let Some(sim) = &self.simulation {
+                Some(&sim.tiles)
+            } else if feed == Feed::Chat {
+                self.audience.chat_tiles().or(self.live_tiles.as_deref())
+            } else {
+                self.live_tiles.as_deref()
+            };
+            if self.live.is_some() || tiles.is_some() {
+                if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
+                    let content = tile.content_frame(frame, feed, pos.orientation);
+                    c.oriented_image(&tile.bitmap, content.full, content.visible, pos.orientation);
                 }
-                if feed == Feed::Alerts {
-                    c.oriented_image(
-                        crate::audience::glass::placeholder(),
-                        frame.full,
-                        area,
-                        pos.orientation,
-                    );
-                    c.style = style;
-                    return frame;
-                }
-                let size = (area.h * 0.52).min(18.).min(area.w / 4.);
-                c.icon(Icon::Chat, area.x + size, area.cy(), size, ACCENT);
-                c.fit_text(
-                    rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
-                    feed.label(),
-                    size.min(15.),
-                    true,
-                    WHITE,
-                );
+                c.style = style;
+                return frame;
             }
+            if feed == Feed::Alerts {
+                c.oriented_image(
+                    crate::audience::glass::placeholder(),
+                    frame.full,
+                    area,
+                    pos.orientation,
+                );
+                c.style = style;
+                return frame;
+            }
+            let size = (area.h * 0.52).min(18.).min(area.w / 4.);
+            c.icon(Icon::Chat, area.x + size, area.cy(), size, ACCENT);
+            c.fit_text(
+                rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
+                feed.label(),
+                size.min(15.),
+                true,
+                WHITE,
+            );
             c.style = style;
             return frame;
         }
         let (image, text, aspect) = self.art_metrics(c, &layer.source);
         let Frame { full, visible } = pos.frame(stage, aspect, false);
-        {
-            if let Some(image) = image {
-                c.oriented_image(image, full, visible, pos.orientation);
+        if let Some(image) = image {
+            c.oriented_image(image, full, visible, pos.orientation);
+        } else {
+            let colour = if matches!(layer.source, Source::Text(_)) {
+                WHITE
             } else {
-                let colour = if matches!(layer.source, Source::Text(_)) {
-                    WHITE
+                RED
+            };
+            if pos.height == 0.
+                && pos.orientation == crate::transform::Orientation::IDENTITY
+                && full.h <= stage.h
+            {
+                c.fill(visible, 0x101212);
+                c.layer_text(full, visible, text, colour);
+            } else {
+                // Rasterise at the text's own aspect before rotating or stretching.
+                // Bound allocation independently of the size of the cropped area.
+                let h = (if pos.orientation.swaps_axes() {
+                    full.w
                 } else {
-                    RED
-                };
-                if pos.height == 0.
-                    && pos.orientation == crate::transform::Orientation::IDENTITY
-                    && full.h <= stage.h
-                {
-                    c.fill(visible, 0x101212);
-                    c.layer_text(full, visible, text, colour);
-                } else {
-                    // Rasterise at the text's own aspect before rotating or stretching.
-                    // Bound allocation independently of the size of the cropped area.
-                    let h = (if pos.orientation.swaps_axes() {
-                        full.w
-                    } else {
-                        full.h
-                    } * c.scale)
-                        .clamp(48., 1024.)
-                        .min(4096. / aspect);
-                    let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
-                    tile.clear(0x101212);
-                    tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
-                    c.oriented_image(&tile.pixels, full, visible, pos.orientation);
-                }
+                    full.h
+                } * c.scale)
+                    .clamp(48., 1024.)
+                    .min(4096. / aspect);
+                let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
+                tile.clear(0x101212);
+                tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
+                c.oriented_image(&tile.pixels, full, visible, pos.orientation);
             }
         }
         c.style = style;

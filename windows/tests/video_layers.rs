@@ -86,12 +86,11 @@ fn dragging_chat_below_cam_link_changes_only_the_active_canvas() {
     );
     let action = ui.finish_source_drag(cam.cx(), cam.b()).unwrap();
     assert_eq!(ui.action(action, ""), Effect::Persist);
-    assert_eq!(ui.selected, Some(SourceId::Layer(1)));
+    assert_eq!(ui.selected, Some(SourceId::Layer(0)));
     assert_eq!(ui.side, 1);
     assert!(ui.simulation.is_some());
-    assert_eq!(ui.doc.scene().layers[0], before[1]);
-    assert_eq!(ui.doc.scene().layers[1], before[0]);
-    assert_eq!(ui.doc.scene().layers[2], before[2]);
+    assert_eq!(ui.doc.scene().order(1).collect::<Vec<_>>(), [1, 0, 2]);
+    assert_eq!(ui.doc.scene().order(0).collect::<Vec<_>>(), [0, 1, 2]);
     assert_eq!(reload(&ui.doc).scene().layers, ui.doc.scene().layers);
     ui.render(&mut canvas);
     for (side, (w, h)) in [(1280, 720), (720, 1280)].into_iter().enumerate() {

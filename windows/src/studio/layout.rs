@@ -33,6 +33,7 @@ pub struct Row {
 #[serde(default)]
 pub struct Layout {
     pub scope: Scope,
+    pub copy_number: u8,
     // Old scenes inherit the primary row until the first canvas-specific edit.
     vertical: Option<Row>,
     // Horizontal order is the vector order. Equal ranks preserve that order.
@@ -66,9 +67,9 @@ impl Effects {
     /// The editor and static artwork use premultiplied RGBA. Colour changes
     /// preserve coverage, then opacity scales all four channels together.
     pub fn apply(self, image: &mut tiny_skia::Pixmap) {
-        let opacity = u32::from(self.opacity);
-        let saturation = u32::from(self.saturation);
-        for pixel in image.data_mut().chunks_exact_mut(4) {
+        let opacity = u32::from(self.opacity.min(100));
+        let saturation = u32::from(self.saturation.min(100));
+        for pixel in image.data_mut().as_chunks_mut::<4>().0 {
             let grey = (54 * u32::from(pixel[0])
                 + 183 * u32::from(pixel[1])
                 + 19 * u32::from(pixel[2])
@@ -84,6 +85,13 @@ impl Effects {
 }
 
 impl Layer {
+    pub fn label(&self) -> std::borrow::Cow<'_, str> {
+        match self.layout.copy_number {
+            0 => self.name().into(),
+            n => format!("Copy {n} · {}", self.name()).into(),
+        }
+    }
+
     pub fn linked(&self) -> bool {
         self.layout.scope == Scope::Linked
     }
