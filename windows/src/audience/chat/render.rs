@@ -1,5 +1,5 @@
-use super::{ChatStyle, Line, LineRef, Motion, SIZES};
-use crate::draw::{mix, rect, Canvas, Icon};
+use super::{ChatStyle, Line, LineRef, Motion, Paint, PAINTS, SIZES};
+use crate::draw::{rect, Canvas, Icon};
 use ab_glyph::{point, Font, FontArc, FontRef, FontVec, ScaleFont, VariableFont};
 use std::{collections::HashMap, io::Read, path::Path, sync::OnceLock};
 use tiny_skia::Pixmap;
@@ -82,7 +82,7 @@ fn inter(bold: bool) -> FontArc {
 #[derive(Clone, Copy)]
 enum Ink {
     Solid(u32),
-    Shine,
+    Animated(Paint),
 }
 enum Item<'a> {
     Glyph(&'a FontArc, ab_glyph::GlyphId, f32, Ink),
@@ -202,8 +202,8 @@ impl<'a> Layout<'a> {
         };
         let mut gap = 0.;
         if s.names {
-            let ink = if s.animated_name(l) {
-                Ink::Shine
+            let ink = if let Some(paint) = s.name_paint(l) {
+                Ink::Animated(paint)
             } else {
                 Ink::Solid(s.name_colour(l))
             };
@@ -279,7 +279,7 @@ impl<'a> Layout<'a> {
         }
         let h = (height.ceil() as u32).min(HEIGHT);
         let mut c = Canvas::new(WIDTH, h, 1.);
-        let mut shine = Vec::new();
+        let mut animated = Vec::new();
         let mut top = PAD;
         for row in rows {
             let left = if self.style.centre {
@@ -288,6 +288,7 @@ impl<'a> Layout<'a> {
                 PAD
             };
             let y = top + row.height * 0.5;
+            let mut start = None;
             for (offset, item) in row.items {
                 let x = left + offset;
                 match item {
@@ -314,7 +315,10 @@ impl<'a> Layout<'a> {
                         let bounds = shape.px_bounds();
                         let colour = match ink {
                             Ink::Solid(rgb) => rgb,
-                            Ink::Shine => self.style.colours[2],
+                            Ink::Animated(_) => {
+                                start.get_or_insert(x);
+                                self.style.colours[2]
+                            }
                         };
                         let data = c.pixels.data_mut();
                         shape.draw(|dx, dy, coverage| {
@@ -338,15 +342,14 @@ impl<'a> Layout<'a> {
                             }
                             dst[3] =
                                 alpha + ((u32::from(dst[3]) * (255 - alpha as u32)) / 255) as u8;
-                            if matches!(ink, Ink::Shine) {
-                                let u = (px as f32 - x + offset) / self.size;
-                                let v = (py as f32 - y) / self.size;
-                                shine.push((
-                                    i,
-                                    dst[3],
-                                    ((u * 24.).round() as i32).rem_euclid(100) as u8,
-                                    ((v + 0.5) * 100.).clamp(0., 100.) as u8,
-                                ));
+                            if let Ink::Animated(paint) = ink {
+                                animated.push(AnimatedPixel {
+                                    index: i,
+                                    alpha: dst[3],
+                                    x: (px as f32 - start.unwrap()) / (4. * self.size),
+                                    y: (py as f32 - y) / self.size + 0.5,
+                                    paint,
+                                });
                             }
                         });
                     }
@@ -357,7 +360,7 @@ impl<'a> Layout<'a> {
         effects(&mut c.pixels, self.style);
         Layer {
             pixels: c.pixels,
-            shine,
+            animated,
             first_height: first_height.round() as u32,
         }
     }
@@ -427,9 +430,70 @@ fn blur(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
+// Keep the expensive font rasterization and shadow out of the animation loop.
+struct AnimatedPixel {
+    index: u32,
+    alpha: u8,
+    paint: Paint,
+    x: f32,
+    y: f32,
+}
+
+fn recolour(data: &mut [u8], pixels: &[AnimatedPixel], style: &ChatStyle, phase: u8) {
+    let time = f32::from(phase) / 100.;
+    for p in pixels {
+        let rgb = p.paint.colour(style, p.x, p.y, time).to_be_bytes();
+        for k in 0..3 {
+            data[p.index as usize + k] = ((rgb[k + 1] as u32 * p.alpha as u32 + 127) / 255) as u8;
+        }
+    }
+}
+
+// One transparent sheet of animated labels. Sample the same patterns as the
+// overlay even when a filter leaves no subscribers in the designer preview.
+pub(super) struct Gallery {
+    sheet: Pixmap,
+    animated: Vec<AnimatedPixel>,
+}
+
+impl Gallery {
+    pub(super) fn new() -> Self {
+        let mut c = Canvas::new(1680, 576, 2.);
+        let mut animated = Vec::new();
+        for (i, &(_, label)) in PAINTS.iter().enumerate() {
+            let x = (i % 4) as f32 * 210.;
+            let y = (i / 4) as f32 * 48.;
+            c.centre(rect(x + 24., y, 172., 42.), label, 19., true, 0xffffff);
+        }
+        for (i, rgba) in c.pixels.data().as_chunks::<4>().0.iter().enumerate() {
+            if rgba[3] == 0 {
+                continue;
+            }
+            let x = i % 1680;
+            let y = i / 1680;
+            animated.push(AnimatedPixel {
+                index: (i * 4) as u32,
+                alpha: rgba[3],
+                paint: PAINTS[(y / 96) * 4 + x / 420].0,
+                x: (x % 420) as f32 / (38. * 4.),
+                y: (y % 96) as f32 / 38. - 42. / 38. + 0.5,
+            });
+        }
+        Self {
+            sheet: c.pixels,
+            animated,
+        }
+    }
+
+    pub(super) fn draw(&mut self, style: &ChatStyle, phase: u8) -> &Pixmap {
+        recolour(self.sheet.data_mut(), &self.animated, style, phase);
+        &self.sheet
+    }
+}
+
 struct Layer {
     pixels: Pixmap,
-    shine: Vec<(u32, u8, u8, u8)>,
+    animated: Vec<AnimatedPixel>,
     first_height: u32,
 }
 
@@ -437,24 +501,7 @@ impl Layer {
     fn frame(&self, style: &ChatStyle, motion: Motion) -> Pixmap {
         let mut bitmap = self.pixels.clone();
         let data = bitmap.data_mut();
-        if !self.shine.is_empty() {
-            // A wavy moving transition from the light top to the base colour.
-            // Cache coverage and coordinates so the font only rasterizes on change.
-            let boundary: [_; 100] = std::array::from_fn(|i| {
-                let t = (i + motion.phase as usize) % 100;
-                49 + (14. * (t as f32 * std::f32::consts::TAU / 100.).sin()) as i32
-            });
-            let colours: [_; 101] = std::array::from_fn(|i| {
-                mix(style.colours[2], style.colours[3], i as u32).to_be_bytes()
-            });
-            for &(i, a, u, v) in &self.shine {
-                let light = (50 + 4 * (boundary[u as usize] - v as i32)).clamp(0, 100);
-                let rgb = colours[light as usize];
-                for k in 0..3 {
-                    data[i as usize + k] = ((rgb[k + 1] as u32 * a as u32 + 127) / 255) as u8;
-                }
-            }
-        }
+        recolour(data, &self.animated, style, motion.phase);
         if motion.entry < 4 {
             let stride = WIDTH as usize * 4;
             let h = self.first_height as usize;

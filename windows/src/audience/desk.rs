@@ -16,6 +16,9 @@ pub enum Command {
     ChatSection(usize),
     ChatAdjust(super::chat::Control, i8),
     ChatColour(usize),
+    ChatPaint(usize),
+    ChatAllPaints(bool),
+    ChatShuffle,
     ChatFont,
     ChatReset,
     ChatImport,
@@ -95,10 +98,20 @@ impl Editor {
         let rule = &mut self.doc.audience.rules[n];
         match cmd {
             ChatSection(i) => {
-                self.audience.chat_section = i.min(5);
+                self.audience.chat_section = i.min(6);
                 return Effect::Redraw;
             }
             ChatAdjust(field, delta) => self.doc.audience.chat_style.adjust(field, delta.signum()),
+            ChatPaint(i) if i < super::chat::PAINTS.len() => {
+                self.doc.audience.chat_style.paints ^= 1 << i
+            }
+            ChatAllPaints(all) => {
+                self.doc.audience.chat_style.paints = if all { super::chat::ALL_PAINTS } else { 0 }
+            }
+            ChatShuffle => {
+                let style = &mut self.doc.audience.chat_style;
+                style.shuffle = style.shuffle.wrapping_add(1);
+            }
             ChatReset => self.doc.audience.chat_style = Default::default(),
             ChatColour(_) | ChatFont | ChatImport | SaveFilters => return Effect::Audience(cmd),
             Simulcast => settings.simulcast = !settings.simulcast,

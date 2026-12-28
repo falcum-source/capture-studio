@@ -92,6 +92,13 @@ impl Window {
                         style.blocked = std::mem::take(&mut current.blocked);
                         style.allowed = std::mem::take(&mut current.allowed);
                         style.platform = current.platform;
+                        style.paints = current.paints;
+                        style.shuffle = current.shuffle;
+                        if style.effect != 0 {
+                            style.effect = current.effect;
+                        }
+                        style.speed = current.speed;
+                        style.colours[2..4].copy_from_slice(&current.colours[2..4]);
                         style.supporters_only = current.supporters_only;
                         *current = style;
                         self.set(Field::Name, "");

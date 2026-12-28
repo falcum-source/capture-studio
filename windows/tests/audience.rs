@@ -582,6 +582,7 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         Command::ChatFont,
         Command::ChatAdjust(chat::Control::Scale, -1),
         Command::ChatColour(3),
+        Command::ChatPaint(0),
         Command::ChatAdjust(chat::Control::Animate, 1),
         Command::SaveFilters,
         Command::ChatImport,
@@ -595,13 +596,27 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         ui.action(section, "");
         ui.render(&mut c);
         check(&ui, Action::Audience(cmd));
-        check(&ui, Action::Simulate);
-        if matches!(cmd, Command::ChatAdjust(..)) {
+        if i != 3 {
+            check(&ui, Action::Simulate);
+        } else {
+            for j in 0..chat::PAINTS.len() {
+                check(&ui, Action::Audience(Command::ChatPaint(j)));
+            }
+            check(&ui, Action::Audience(Command::ChatAllPaints(false)));
+            check(&ui, Action::Audience(Command::ChatShuffle));
+            assert_eq!(
+                ui.action(Action::Audience(Command::ChatShuffle), ""),
+                Effect::Persist
+            );
+        }
+        if matches!(cmd, Command::ChatAdjust(..) | Command::ChatPaint(_)) {
             assert_eq!(ui.action(Action::Audience(cmd), ""), Effect::Persist);
         }
     }
     let restored = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
     assert_eq!(restored.audience.chat_style.scale, 90);
+    assert_eq!(restored.audience.chat_style.paints, chat::ALL_PAINTS ^ 1);
+    assert_eq!(restored.audience.chat_style.shuffle, 1);
     assert!(!restored.audience.chat_style.animate);
     assert_eq!(restored.audience.design(0), alert);
     assert_eq!(
@@ -665,5 +680,96 @@ fn older_chat_scenes_keep_their_bottom_margin_on_both_canvases() {
     for (before, after) in expected.iter().zip(restored.scene().layers[0].positions) {
         assert!((before.y - after.y).abs() < 0.0001);
         assert_eq!(before.width, after.width);
+    }
+}
+
+#[test]
+fn assignments_follow_viewer_ids_across_messages_saves_and_both_youtube_inputs() {
+    use chat::{ChatStyle, Paint, PAINTS};
+    let style = ChatStyle::default();
+    let mut shuffled = style.clone();
+    shuffled.shuffle = 1;
+    let mut fewer = style.clone();
+    fewer.paints &= !1;
+    let saved: ChatStyle = serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap();
+    let mut seen = [false; PAINTS.len()];
+    let mut changed = 0;
+    for id in 0..512 {
+        let data = json!({"items":[{"id":"first", "authorDetails":{"displayName":"Guest", "channelId":format!("UC{id}"), "isChatSponsor":true}, "snippet":{"type":"textMessageEvent","displayMessage":"First post"}}]});
+        let Event::Message(mut l) = youtube(&data, 1, false).messages.remove(0) else {
+            panic!()
+        };
+        let paint = style.name_paint(&l).unwrap();
+        seen[PAINTS.iter().position(|&(p, _)| p == paint).unwrap()] = true;
+        l.source = 2;
+        l.name = "Renamed".into();
+        l.text = "Second post".into();
+        assert_eq!(saved.name_paint(&l), Some(paint));
+        if paint == Paint::Wave {
+            assert_ne!(fewer.name_paint(&l), Some(paint));
+        } else {
+            assert_eq!(fewer.name_paint(&l), Some(paint));
+        }
+        changed += usize::from(shuffled.name_paint(&l) != Some(paint));
+    }
+    assert!(seen.into_iter().all(|v| v));
+    assert!(changed > 400);
+
+    let Event::Message(original) = viewer("subscriber", "Hi") else {
+        panic!()
+    };
+    let mut renamed = original.clone();
+    renamed.name = "DifferentName".into();
+    renamed.text = "Hi again".into();
+    assert_eq!(style.name_paint(&original), saved.name_paint(&renamed));
+    renamed.author.supporter = false;
+    assert!(style.name_paint(&renamed).is_none());
+    shuffled.effect = 4;
+    assert!(shuffled.name_paint(&renamed).is_some());
+    shuffled.paints = 0;
+    assert!(shuffled.name_paint(&renamed).is_none());
+    assert!(!shuffled.animated_name(&renamed));
+}
+
+#[test]
+fn every_effect_animates_inside_the_name_with_no_outline_or_changes_to_message_pixels() {
+    use chat::{ChatRenderer, ChatStyle, Motion, PAINTS};
+    let Event::Message(line) = viewer("subscriber", "Hello world!") else {
+        panic!()
+    };
+    let lines = [std::sync::Arc::new(line)];
+    let mut renderer = ChatRenderer::default();
+    let mut samples = Vec::new();
+    for (i, &(paint, label)) in PAINTS.iter().enumerate() {
+        let style = ChatStyle {
+            paints: 1 << i,
+            shadow: 0,
+            ..Default::default()
+        };
+        assert_eq!(style.name_paint(&lines[0]), Some(paint));
+        let mut frame = |phase| renderer.paint(&style, &lines, Motion { phase, entry: 4 });
+        let first = frame(0);
+        let second = frame(37);
+        assert_ne!(first.data(), second.data(), "{label}");
+        let mut sample = Vec::new();
+        for (index, (a, b)) in first
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(second.data().as_chunks::<4>().0)
+            .enumerate()
+        {
+            assert_eq!(a[3], b[3]);
+            if (index % chat::WIDTH as usize) >= 200 {
+                assert_eq!(a, b, "{label}");
+            }
+            if a != b && a[3] == 255 {
+                sample.push(*a);
+            }
+        }
+        assert!(!sample.is_empty());
+        assert!(!samples.contains(&sample), "duplicate effect {label}");
+        samples.push(sample);
     }
 }

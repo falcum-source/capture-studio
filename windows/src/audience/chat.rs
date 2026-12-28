@@ -1,6 +1,8 @@
 //! Public chat styling. No chat text or account credentials are serialized.
+mod paints;
 mod render;
 use super::{plain, Line, LineRef};
+pub use paints::{Paint, ALL_PAINTS, PAINTS};
 pub use render::{font_file, ChatRenderer, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -50,6 +52,8 @@ pub struct ChatStyle {
     pub stroke: usize,
     pub indicator: usize,
     pub effect: usize,
+    pub paints: u32,
+    pub shuffle: u32,
     pub speed: u8,
     pub readable: bool,
     pub uniform: bool,
@@ -86,6 +90,8 @@ impl Default for ChatStyle {
             stroke: 0,
             indicator: 0,
             effect: 1,
+            paints: ALL_PAINTS,
+            shuffle: 0,
             speed: 2,
             readable: true,
             uniform: false,
@@ -125,6 +131,7 @@ impl ChatStyle {
         self.stroke = self.stroke.min(STROKES.len() - 1);
         self.indicator = self.indicator.min(INDICATORS.len() - 1);
         self.effect = self.effect.min(EFFECTS.len() - 1);
+        self.paints &= ALL_PAINTS;
         self.speed = self.speed.clamp(1, 4);
         self.opacity = self.opacity.min(100);
         self.messages = self.messages.clamp(1, MAX_MESSAGES);
@@ -139,6 +146,7 @@ impl ChatStyle {
 
     pub fn animated_name(&self, line: &Line) -> bool {
         self.names
+            && self.paints & ALL_PAINTS != 0
             && match self.effect {
                 1 => line.author.supporter,
                 2 => line.author.supporter && line.source == 0,
@@ -221,11 +229,14 @@ pub struct Motion {
 }
 
 impl Motion {
+    fn phase(elapsed: Duration, speed: u8) -> u8 {
+        ((elapsed.as_millis() / 50 * u128::from(speed)) % 100) as u8
+    }
     pub fn at(style: &ChatStyle, lines: &[LineRef], elapsed: Duration, entering: Duration) -> Self {
-        let shine = lines.iter().any(|l| style.animated_name(l));
+        let animated = lines.iter().any(|l| style.animated_name(l));
         Self {
-            phase: if shine {
-                ((elapsed.as_millis() / 50 * u128::from(style.speed)) % 100) as u8
+            phase: if animated {
+                Self::phase(elapsed, style.speed)
             } else {
                 0
             },
@@ -394,10 +405,18 @@ impl ChatStyle {
 #[derive(Default)]
 pub struct Preview {
     renderer: ChatRenderer,
+    gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
 }
 impl Preview {
+    pub fn gallery(&mut self, style: &ChatStyle) -> &tiny_skia::Pixmap {
+        let start = *self.started.get_or_insert_with(Instant::now);
+        self.gallery
+            .get_or_insert_with(render::Gallery::new)
+            .draw(style, Motion::phase(start.elapsed(), style.speed))
+    }
+
     pub fn draw(&mut self, style: &ChatStyle) -> tiny_skia::Pixmap {
         let start = *self.started.get_or_insert_with(Instant::now);
         if self.lines.is_empty() {

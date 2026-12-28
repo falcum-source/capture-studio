@@ -1617,7 +1617,7 @@ impl Window {
                     Action::Audience(Command::ChatSection(_) | Command::ChatReset)
                 )
             {
-                let filters = self.ui.audience.chat_section == 4;
+                let filters = self.ui.audience.chat_section == 5;
                 SendMessageW(
                     self.fields[Field::Name as usize],
                     EM_SETLIMITTEXT,
@@ -1909,8 +1909,11 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_TIMER if w.0==CHAT_TIMER=>with_window(|window|{
             if window.ui.page!=Page::Audience(Tab::ChatDesign) {
                 let _=KillTimer(h,CHAT_TIMER);
-            } else if window.ui.doc.audience.chat_style.effect!=0 && GetForegroundWindow()==h {
-                window.redraw();
+            } else if GetForegroundWindow()==h {
+                let style = &window.ui.doc.audience.chat_style;
+                if window.ui.audience.chat_section == 3 || (style.names && style.effect != 0 && style.paints != 0) {
+                    window.redraw();
+                }
             }
         }),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),

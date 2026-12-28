@@ -682,6 +682,87 @@ impl View<'_> {
 }
 
 impl View<'_> {
+    fn chat_effects(&mut self, ui: &Editor, r: Rect) {
+        use audience::chat;
+        let s = &ui.doc.audience.chat_style;
+        let x = r.x;
+        let y = r.y;
+        let count = s.paints.count_ones();
+        self.c.text(
+            x + 4.,
+            y + 65.,
+            &format!("{} of {} effects selected", count, chat::PAINTS.len()),
+            15.,
+            true,
+            WHITE,
+        );
+        self.c.right(
+            r.r() - 285.,
+            y + 65.,
+            &format!("Shuffle {}", s.shuffle),
+            13.,
+            false,
+            MUTED,
+        );
+        let all = count != chat::PAINTS.len() as u32;
+        self.button(
+            rect(r.r() - 268., y + 48., 113., 34.),
+            None,
+            if all { "Select all" } else { "Clear all" },
+            cmd(Cmd::ChatAllPaints(all)),
+            false,
+        );
+        self.button(
+            rect(r.r() - 147., y + 48., 147., 34.),
+            None,
+            "Shuffle viewers",
+            cmd(Cmd::ChatShuffle),
+            false,
+        );
+        let top = y + 92.;
+        for i in 0..chat::PAINTS.len() {
+            let b = rect(
+                x + (i % 4) as f32 * 210.,
+                top + (i / 4) as f32 * 48.,
+                202.,
+                42.,
+            );
+            let action = cmd(Cmd::ChatPaint(i));
+            let checked = s.paints & (1 << i) != 0;
+            self.c.round(
+                b,
+                if self.over(action) {
+                    LIGHT
+                } else if checked {
+                    RAIL
+                } else {
+                    CARD
+                },
+                7.,
+            );
+            let box_area = rect(b.x + 12., b.cy() - 8., 16., 16.);
+            self.c
+                .round(box_area, if checked { ACCENT } else { LIGHT }, 4.);
+            if checked {
+                self.c
+                    .icon(Icon::Check, box_area.cx(), box_area.cy(), 14., 0x121317);
+            }
+            self.hit(b, action);
+        }
+        let mut preview = ui.audience.chat_preview.borrow_mut();
+        let image = preview.gallery(s);
+        self.c.image(image, rect(x, top, 840., 288.));
+        let status = if !s.names || s.effect == 0 {
+            "Name effects are off. Enable names under Messages and choose who gets effects under Names."
+        } else if count == 0 {
+            "No effects selected. Click any effect to add it back."
+        } else {
+            "Each eligible viewer keeps one random effect. Choose who gets effects under Names."
+        };
+        self.c
+            .fit_text(rect(x, y + 380., r.w, 24.), status, 13., false, MUTED);
+    }
+
     fn chat_designer(&mut self, ui: &Editor, r: Rect) {
         use audience::chat::{self, Control::*};
         let s = &ui.doc.audience.chat_style;
@@ -694,6 +775,7 @@ impl View<'_> {
                 "Appearance",
                 "Layout",
                 "Names",
+                "Effects",
                 "Messages",
                 "Filtering",
                 "Import link",
@@ -701,6 +783,10 @@ impl View<'_> {
             section,
             |i| cmd(Cmd::ChatSection(i)),
         );
+        if section == 3 {
+            self.chat_effects(ui, r);
+            return;
+        }
         let row = |i: usize| rect(x, y + 47. + i as f32 * 40., 402., 35.);
         let choice = |v: &mut Self, i, label: &str, value: &str, field| {
             let b = row(i);
@@ -806,22 +892,24 @@ impl View<'_> {
                 choice(
                     self,
                     1,
-                    "Shine speed",
+                    "Effect speed",
                     ["Slow", "Normal", "Fast", "Fastest"][s.speed as usize - 1],
                     Speed,
                 );
-                colour(self, 2, "Name gradient", 2);
-                colour(self, 3, "Moving highlight", 3);
+                colour(self, 2, "Silk wave base", 2);
+                colour(self, 3, "Silk wave highlight", 3);
                 toggle(self, 4, "Brighten dark chat colours", s.readable, Readable);
                 toggle(self, 5, "One colour for regular names", s.uniform, Uniform);
                 colour(self, 6, "Regular name", 1);
-                hint(
-                    self,
-                    7,
-                    "Shine applies to the selected names and their colons.",
+                self.button(
+                    row(7),
+                    None,
+                    &format!("Choose effects · {} selected", s.paints.count_ones()),
+                    cmd(Cmd::ChatSection(3)),
+                    false,
                 );
             }
-            3 => {
+            4 => {
                 toggle(self, 0, "Animate incoming messages", s.animate, Animate);
                 let timeout = chat::LIFETIMES[s.lifetime];
                 choice(
@@ -848,7 +936,7 @@ impl View<'_> {
                 );
                 toggle(self, 7, "Show common chat bots", s.bots, Bots);
             }
-            4 => {
+            5 => {
                 choice(self, 0, "Platform", chat::PLATFORMS[s.platform], Platform);
                 toggle(
                     self,
