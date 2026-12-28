@@ -583,6 +583,29 @@ impl Preview {
         })
     }
 
+    // A cached dialog frame is valid only between full paints. Update its
+    // intersection with each video surface before erasing those HWND pixels.
+    pub unsafe fn chat_patch(&self, c: &mut Canvas, [l, t, r, b]: [u32; 4]) -> Result<()> {
+        let layout = self.layout.as_ref().ok_or(E_FAIL)?;
+        let mut changed = false;
+        for (area, surface) in layout.overlays.iter().zip(&self.overlays) {
+            let (Some(area), Some(surface)) = (area, surface) else {
+                continue;
+            };
+            let [x, y, right, bottom] = area.bounds;
+            let clip = [x.max(l), y.max(t), right.min(r), bottom.min(b)];
+            if clip[0] < clip[2] && clip[1] < clip[3] {
+                self.paint_overlay(c, surface, area.bounds, Some(clip))?;
+                c.erase_px(clip);
+                changed = true;
+            }
+        }
+        if changed {
+            self.device.Commit()?;
+        }
+        Ok(())
+    }
+
     /// Called only on an editor repaint, with premultiplied BGRA UI pixels.
     pub fn layout(&mut self, ui: &Editor, c: &mut Canvas) -> Result<()> {
         let overlays = ui.preview_overlays(c);
