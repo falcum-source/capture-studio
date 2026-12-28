@@ -40,6 +40,15 @@ impl Desk {
 }
 
 impl Editor {
+    /// Docks reuse available artwork without starting another emote worker.
+    pub(crate) fn feed_emote(&self, id: &str) -> Option<&tiny_skia::Pixmap> {
+        let renderer = match &self.simulation {
+            Some(sim) => &sim.renderer,
+            None => &self.audience.scene_chat.as_ref()?.renderer,
+        };
+        renderer.images.get(id)
+    }
+
     /// A visible private feed shares one connection with the connection test
     /// and local preview. A live stream already supplies its own board.
     pub fn sync_chat_preview(

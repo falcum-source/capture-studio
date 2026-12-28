@@ -125,7 +125,7 @@ const RAINBOW: [u32; 4] = [0xff6282, 0xffe44b, 0x35ffd0, 0x9c81ff];
 
 impl Paint {
     // x spans four ems per repeat, y one em. All animations loop at t = 1.
-    pub(super) fn colour(self, style: &ChatStyle, x: f32, y: f32, t: f32) -> u32 {
+    pub(crate) fn colour(self, style: &ChatStyle, x: f32, y: f32, t: f32) -> u32 {
         use Paint::*;
         match self {
             Wave => blend(

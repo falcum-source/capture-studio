@@ -95,9 +95,36 @@ pub struct Canvas {
     pub pixels: Pixmap,
     pub scale: f32,
     fonts: [FontArc; 2],
+    pub(crate) chat_type: bool,
     pub style: Appearance,
     pub backdrop: crate::studio::Backdrop,
 }
+
+// Keep wrapping and rasterisation in agreement for mixed-script messages.
+fn glyphs<'a>(
+    font: &'a FontArc,
+    text: &'a str,
+    size: f32,
+    chat: bool,
+) -> impl Iterator<Item = (ab_glyph::PxScaleFont<&'a FontArc>, ab_glyph::GlyphId)> {
+    let scaled = move |face: &'a FontArc| {
+        face.as_scaled(size * face.height_unscaled() / face.units_per_em().unwrap())
+    };
+    let primary = scaled(font);
+    text.chars().filter_map(move |ch| {
+        if chat && matches!(ch, '\u{fe0f}' | '\u{200d}') {
+            return None;
+        }
+        let id = font.glyph_id(ch);
+        if chat && id.0 == 0 {
+            if let Some(face) = crate::audience::chat::fallback_font(ch) {
+                return Some((scaled(face), face.glyph_id(ch)));
+            }
+        }
+        Some((primary, id))
+    })
+}
+
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
         Self {
@@ -106,6 +133,7 @@ impl Canvas {
             scale,
             style: Appearance::default(),
             backdrop: Default::default(),
+            chat_type: false,
             fonts: [
                 FontArc::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
                 FontArc::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
@@ -337,21 +365,35 @@ impl Canvas {
                 return &fonts[bold as usize];
             }
         }
-        &self.fonts[(bold || self.style.font == 1) as usize]
+        let weight = (bold || self.style.font == 1) as usize;
+        if self.chat_type {
+            static CHAT: std::sync::OnceLock<[FontArc; 2]> = std::sync::OnceLock::new();
+            return &CHAT.get_or_init(|| {
+                [
+                    FontArc::try_from_slice(include_bytes!("../assets/Poppins-Regular.ttf"))
+                        .unwrap(),
+                    FontArc::try_from_slice(include_bytes!("../assets/Poppins-SemiBold.ttf"))
+                        .unwrap(),
+                ]
+            })[weight];
+        }
+        &self.fonts[weight]
     }
     pub fn measure(&self, text: &str, size: f32, bold: bool) -> f32 {
-        let font = self.font(bold);
-        let f = font.as_scaled(size * font.height_unscaled() / font.units_per_em().unwrap());
-        text.chars().map(|ch| f.h_advance(f.glyph_id(ch))).sum()
+        glyphs(self.font(bold), text, size, self.chat_type)
+            .map(|(f, id)| f.h_advance(id))
+            .sum()
     }
     /// Baseline alignment around a common visual centre, independent of glyph descenders.
     pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, bold: bool, c: Ink) {
-        self.text_in((x, y), text, size, bold, c, self.bounds());
+        let c = self.ink(c);
+        self.text_in((x, y), text, size, bold, |_, _| c, self.bounds());
     }
     pub fn layer_text(&mut self, full: Rect, visible: Rect, text: &str, c: Ink) {
         let size = full.h * 0.75;
         let x = full.cx() - self.measure(text, size, true) / 2.;
-        self.text_in((x, full.cy()), text, size, true, c, visible);
+        let c = self.ink(c);
+        self.text_in((x, full.cy()), text, size, true, |_, _| c, visible);
     }
     fn text_in(
         &mut self,
@@ -359,13 +401,10 @@ impl Canvas {
         text: &str,
         size: f32,
         bold: bool,
-        c: Ink,
+        ink: impl Fn(f32, f32) -> Ink,
         clip: Rect,
     ) {
-        let c = self.ink(c);
         let font = self.font(bold).clone();
-        let f = font
-            .as_scaled(size * self.scale * font.height_unscaled() / font.units_per_em().unwrap());
         let mut pos = point(
             (x * self.scale).round(),
             ((y + size * 0.36) * self.scale).round(),
@@ -373,9 +412,9 @@ impl Canvas {
         let w = self.pixels.width() as i32;
         let [left, top, right, bottom] = self.bounds_px(clip).map(|p| p as i32);
         let dst = self.pixels.data_mut();
-        let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-        for ch in text.chars() {
-            let id = f.glyph_id(ch);
+        let origin = (pos.x, y * self.scale);
+        let em = size * self.scale;
+        for (f, id) in glyphs(&font, text, em, self.chat_type) {
             let glyph = id.with_scale_and_position(f.scale(), pos);
             pos.x += f.h_advance(id);
             if let Some(outline) = f.outline_glyph(glyph) {
@@ -388,18 +427,31 @@ impl Canvas {
                     }
                     let i = ((y * w + x) * 4) as usize;
                     let a = (coverage * 255. + 0.5).clamp(0., 255.) as u32;
+                    let c = ink((x as f32 - origin.0) / em, (y as f32 - origin.1) / em);
+                    let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
                     for k in 0..3 {
                         dst[i + k] =
                             ((dst[i + k] as u32 * (255 - a) + rgb[k] as u32 * a + 127) / 255) as u8;
                     }
-                    dst[i + 3] = (a + dst[i + 3] as u32 * (255 - a) / 255) as u8;
+                    dst[i + 3] = (a + (dst[i + 3] as u32 * (255 - a) + 127) / 255) as u8;
                 });
             }
         }
     }
     pub fn fit_text(&mut self, r: Rect, t: &str, size: f32, bold: bool, c: Ink) {
+        let c = self.ink(c);
+        self.fit_painted_text(r, t, size, bold, |_, _| c);
+    }
+    pub(crate) fn fit_painted_text(
+        &mut self,
+        r: Rect,
+        t: &str,
+        size: f32,
+        bold: bool,
+        ink: impl Fn(f32, f32) -> Ink,
+    ) {
         if self.measure(t, size, bold) <= r.w {
-            self.text(r.x, r.cy(), t, size, bold, c);
+            self.text_in((r.x, r.cy()), t, size, bold, ink, self.bounds());
             return;
         }
         let mut clipped = String::new();
@@ -412,7 +464,7 @@ impl Canvas {
             clipped.push(ch);
         }
         clipped.push('…');
-        self.text(r.x, r.cy(), &clipped, size, bold, c);
+        self.text_in((r.x, r.cy()), &clipped, size, bold, ink, self.bounds());
     }
     pub fn centre(&mut self, r: Rect, t: &str, size: f32, bold: bool, c: Ink) {
         let width = self.measure(t, size, bold);
@@ -437,6 +489,11 @@ pub enum Icon {
     Gamepad,
     Camera,
     Chat,
+    Twitch,
+    YouTube,
+    Crown,
+    Sword,
+    Star,
     Heart,
     Logo,
     Plus,
@@ -572,6 +629,62 @@ impl Canvas {
             }
             Chat => {
                 l!(2, 3, 22, 3, 22, 17, 9, 17, 3, 22, 3, 17, 2, 17, 2, 3);
+            }
+            Twitch => {
+                l!(5, 1, 23, 1, 23, 14, 17, 20, 12, 20, 8, 24, 8, 20, 2, 20, 2, 6);
+                self.path(p, c, 0.);
+                p = PathBuilder::new();
+                l!(6, 4, 20, 4, 20, 13, 16, 17, 12, 17, 9, 20, 9, 17, 6, 17);
+                self.path(
+                    p,
+                    if matches!(c, MUTED | WHITE) {
+                        CARD
+                    } else {
+                        0xffffff
+                    },
+                    0.,
+                );
+                p = PathBuilder::new();
+                l!(12, 7, 12, 12);
+                l!(16, 7, 16, 12);
+                stroke = 2.2 * s;
+            }
+            YouTube => {
+                p.move_to(cx, y + 4. * s);
+                for sign in [1., -1.] {
+                    let (dx, dy) = (sign * 12. * s, sign * 8. * s);
+                    p.cubic_to(cx + dx, cy - dy, cx + dx, cy - dy, cx + dx, cy);
+                    p.cubic_to(cx + dx, cy + dy, cx + dx, cy + dy, cx, cy + dy);
+                }
+                self.path(p, c, 0.);
+                p = PathBuilder::new();
+                l!(10, 8, 17, 12, 10, 16);
+                self.path(
+                    p,
+                    if matches!(c, MUTED | WHITE) {
+                        CARD
+                    } else {
+                        0xffffff
+                    },
+                    0.,
+                );
+                return;
+            }
+            Crown => {
+                l!(2, 6, 8, 11, 12, 4, 16, 11, 22, 6, 19, 19, 5, 19);
+                stroke = 0.;
+            }
+            Sword => {
+                l!(7, 13, 17, 3, 22, 2, 21, 7, 11, 17);
+                self.path(p, c, 0.);
+                p = PathBuilder::new();
+                l!(4, 12, 12, 20);
+                l!(8, 16, 3, 21);
+                stroke = 2.8 * s;
+            }
+            Star => {
+                l!(12, 1, 15, 8, 23, 9, 17, 15, 19, 23, 12, 19, 5, 23, 7, 15, 1, 9, 9, 8);
+                stroke = 0.;
             }
             Plus => {
                 l!(5, 12, 19, 12);
