@@ -1,4 +1,4 @@
-//! Windows account storage and a low-frequency, single-slot overlay producer.
+//! Windows account storage and a frame-paced, single-slot overlay producer.
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
@@ -120,6 +120,7 @@ pub fn produce(
     simulcast: bool,
     tx: Sender<Banner>,
     pending: Receiver<Banner>,
+    frames: Receiver<()>,
 ) {
     let _connection = listen(state.board.clone(), &settings);
     let mut previewing = false;
@@ -189,13 +190,15 @@ pub fn produce(
         let moving = last
             .as_ref()
             .is_some_and(|d| d.motion.active(&d.chat_style, &d.messages));
-        let delay = if moving {
-            50
-        } else if options.overlay.chat {
-            200
+        if moving {
+            // The capture loop asks for the next frame as it takes this one.
+            // A timeout also allows prompt shutdown if video has stopped.
+            let _ = frames.recv_timeout(Duration::from_millis(100));
         } else {
-            1000
-        };
-        std::thread::park_timeout(Duration::from_millis(delay).saturating_sub(now.elapsed()));
+            let idle = if options.overlay.chat { 100 } else { 1000 };
+            std::thread::park_timeout(Duration::from_millis(idle).saturating_sub(now.elapsed()));
+            // The queued request while idle belongs to an earlier video frame.
+            let _ = frames.try_recv();
+        }
     }
 }

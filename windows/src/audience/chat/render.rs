@@ -1,5 +1,5 @@
 mod lights;
-use super::{ChatStyle, Line, LineRef, Motion, Paint, PAINTS, SIZES};
+use super::{ChatStyle, Line, LineRef, Motion, Paint, ENTRY_MS, PAINTS, SIZES};
 use crate::draw::{rect, Canvas, Icon};
 use ab_glyph::{point, Font, FontArc, FontRef, FontVec, ScaleFont, VariableFont};
 use lights::Lights;
@@ -252,34 +252,17 @@ impl<'a> Layout<'a> {
         rows
     }
 
-    fn compose(&self, lines: &[LineRef]) -> Layer {
-        let mut height = PAD * 2.;
-        let mut rows = Vec::new();
-        let mut first_height = 0.;
-        for (i, line) in lines.iter().enumerate() {
-            let mut group = self.rows(line);
-            let h = group.iter().map(|r| r.height).sum::<f32>();
-            if height + h > HEIGHT as f32 && i != 0 {
-                break;
-            }
-            if i == 0 {
-                while group.len() > 1
-                    && height + group.iter().map(|r| r.height).sum::<f32>() > HEIGHT as f32
-                {
-                    group.pop();
-                }
-                first_height = group.iter().map(|r| r.height).sum::<f32>();
-            }
-            height += if i == 0 { first_height } else { h };
-            if !self.style.reverse {
-                group.reverse();
-            }
-            rows.extend(group);
+    fn compose(&self, line: &Line, space: f32, newest: bool) -> Option<Layer> {
+        let mut rows = self.rows(line);
+        let mut height = rows.iter().map(|r| r.height).sum::<f32>();
+        let required = height;
+        if !newest && height > space {
+            return None;
         }
-        if !self.style.reverse {
-            rows.reverse();
+        while rows.len() > 1 && height > space {
+            height -= rows.pop().unwrap().height;
         }
-        let h = (height.ceil() as u32).min(HEIGHT);
+        let h = (height + PAD * 2.).ceil() as u32;
         let mut c = Canvas::new(WIDTH, h, 1.);
         let mut animated = Vec::new();
         let mut lights = Vec::new();
@@ -344,8 +327,10 @@ impl<'a> Layout<'a> {
                                     + 127)
                                     / 255) as u8;
                             }
-                            dst[3] =
-                                alpha + ((u32::from(dst[3]) * (255 - alpha as u32)) / 255) as u8;
+                            // Round coverage the same way as the colour channels
+                            // so overlapping glyphs remain valid premultiplied pixels.
+                            dst[3] = alpha
+                                + ((u32::from(dst[3]) * (255 - alpha as u32) + 127) / 255) as u8;
                             if let Ink::Animated(paint) = ink {
                                 animated.push(AnimatedPixel {
                                     index: i,
@@ -376,12 +361,14 @@ impl<'a> Layout<'a> {
             top += row.height;
         }
         effects(&mut c.pixels, self.style);
-        Layer {
+        Some(Layer {
             pixels: c.pixels,
             animated,
             lights,
-            first_height: first_height.round() as u32,
-        }
+            height,
+            required,
+            offset: 0,
+        })
     }
 }
 
@@ -458,8 +445,7 @@ struct AnimatedPixel {
     y: f32,
 }
 
-fn recolour(data: &mut [u8], pixels: &[AnimatedPixel], style: &ChatStyle, phase: u8) {
-    let time = f32::from(phase) / 100.;
+fn recolour(data: &mut [u8], pixels: &[AnimatedPixel], style: &ChatStyle, time: f32) {
     for p in pixels {
         let rgb = p.paint.colour(style, p.x, p.y, time).to_be_bytes();
         for k in 0..3 {
@@ -522,17 +508,53 @@ impl Gallery {
         }
     }
 
-    pub(super) fn draw(&mut self, style: &ChatStyle, phase: u8) -> &Pixmap {
+    pub(super) fn draw(&mut self, style: &ChatStyle, time: f32) -> &Pixmap {
         let data = self.sheet.data_mut();
         data.fill(0);
         for p in &self.animated {
             data[p.index as usize + 3] = p.alpha;
         }
-        recolour(data, &self.animated, style, phase);
+        recolour(data, &self.animated, style, time);
         for light in &self.lights {
-            light.draw(data, style, f32::from(phase) / 100.);
+            light.draw(data, style, time);
         }
         &self.sheet
+    }
+}
+
+// Translate the chat as one layer to retain the shape of the letters. Sample
+// between adjacent rows for subpixel movement, easing to rest after 200 ms.
+// Read in the opposite direction to the slide so no scratch frame is needed.
+fn slide_in(data: &mut [u8], first_height: u32, reverse: bool, entry: u8) {
+    let remaining = (1. - f32::from(entry) / f32::from(ENTRY_MS)).powi(2);
+    let shift = first_height as f32 * 0.4 * remaining;
+    let whole = shift as usize;
+    let fraction = (shift.fract() * 256.).round() as u16;
+    let gain = (256. * (1. - 0.8 * remaining)).round() as u16;
+    let stride = WIDTH as usize * 4;
+    let height = data.len() / stride;
+    let line = |y: usize| if reverse { y } else { height - 1 - y };
+    for row in 0..height {
+        let dst = line(row) * stride;
+        let from = row + whole;
+        if from >= height {
+            data[dst..dst + stride].fill(0);
+            continue;
+        }
+        let src = line(from) * stride;
+        let fade = if from < PAD as usize + first_height as usize {
+            gain
+        } else {
+            256
+        };
+        // The last padding row remains transparent.
+        let other = line((from + 1).min(height - 1)) * stride;
+        for i in 0..stride {
+            let a = u16::from(data[src + i]);
+            let b = u16::from(data[other + i]);
+            let sample = (a * (256 - fraction) + b * fraction + 128) >> 8;
+            data[dst + i] = ((sample * fade + 128) >> 8) as u8;
+        }
     }
 }
 
@@ -540,47 +562,108 @@ struct Layer {
     pixels: Pixmap,
     animated: Vec<AnimatedPixel>,
     lights: Vec<Lights>,
-    first_height: u32,
+    height: f32,
+    required: f32,
+    offset: usize,
 }
 
-impl Layer {
-    fn frame(&self, style: &ChatStyle, motion: Motion) -> Pixmap {
+// Keep the rasterized text and masks of each visible message across arrivals,
+// removals and expiry. Nothing from a different style or emote set is reused.
+struct Page {
+    style: ChatStyle,
+    lines: Vec<LineRef>,
+    layers: Vec<(LineRef, Layer)>,
+    pixels: Pixmap,
+}
+
+impl Page {
+    fn build(layout: &Layout<'_>, lines: &[LineRef], mut old: Vec<(LineRef, Layer)>) -> Self {
+        let mut layers = Vec::new();
+        let mut total = 0.;
+        let limit = HEIGHT as f32 - 2. * PAD;
+        for (i, line) in lines.iter().enumerate() {
+            let space = limit - total;
+            let layer = if let Some(slot) = old.iter().position(|(key, _)| key == line) {
+                let (_, layer) = old.swap_remove(slot);
+                if i != 0 && layer.required > space {
+                    break;
+                }
+                layer
+            } else if let Some(layer) = layout.compose(line, space, i == 0) {
+                layer
+            } else {
+                break;
+            };
+            total += layer.height;
+            layers.push((line.clone(), layer));
+        }
+        let height = ((total + 2. * PAD).ceil() as u32).min(HEIGHT);
+        let mut pixels = Pixmap::new(WIDTH, height).unwrap();
+        let mut top = 0.;
+        for i in 0..layers.len() {
+            let index = if layout.style.reverse {
+                i
+            } else {
+                layers.len() - 1 - i
+            };
+            let layer = &mut layers[index].1;
+            // Keep the fractional line height for layout, snapping just the
+            // final placement so identical lines never need re-rasterization.
+            let y = (top as u32).min(height - layer.pixels.height());
+            layer.offset = (y * WIDTH * 4) as usize;
+            let src = layer.pixels.data();
+            let dst = &mut pixels.data_mut()[layer.offset..][..src.len()];
+            // Only the padding can contain pixels from the preceding message.
+            let overlap = if i == 0 {
+                0
+            } else {
+                ((2 * PAD as usize + 1) * WIDTH as usize * 4).min(src.len())
+            };
+            for (to, from) in dst[..overlap]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src[..overlap].as_chunks::<4>().0)
+            {
+                if from[3] == 0 {
+                    continue;
+                }
+                let stay = 255 - u16::from(from[3]);
+                for k in 0..4 {
+                    to[k] = from[k] + ((u16::from(to[k]) * stay + 127) / 255) as u8;
+                }
+            }
+            dst[overlap..].copy_from_slice(&src[overlap..]);
+            top += layer.height;
+        }
+        Self {
+            style: layout.style.clone(),
+            lines: lines.to_vec(),
+            layers,
+            pixels,
+        }
+    }
+
+    fn frame(&self, motion: Motion) -> Pixmap {
+        let style = &self.style;
         let mut bitmap = self.pixels.clone();
         let data = bitmap.data_mut();
-        recolour(data, &self.animated, style, motion.phase);
-        for light in &self.lights {
-            light.draw(data, style, f32::from(motion.phase) / 100.);
-        }
-        if motion.entry < 4 {
-            let stride = WIDTH as usize * 4;
-            let h = self.first_height as usize;
-            let start = if style.reverse {
-                PAD as usize
-            } else {
-                data.len() / stride - h - PAD as usize
-            };
-            let shown = h * (6 + motion.entry as usize) / 10;
-            // Scale and fade the newest message over 200 ms. Move older
-            // rows by the remaining distance so there is no jump on arrival.
-            let hidden = h - shown;
-            let row = start * stride;
-            let end = (start + h) * stride;
-            let new_line = data[row..end].to_vec();
-            if style.reverse {
-                data.copy_within(end.., end - hidden * stride);
-                let bottom = data.len() - hidden * stride;
-                data[bottom..].fill(0);
-            } else {
-                data.copy_within(..row, hidden * stride);
-                data[..hidden * stride].fill(0);
+        let time = motion.fraction();
+        for (_, layer) in &self.layers {
+            let local = &mut data[layer.offset..][..layer.pixels.data().len()];
+            recolour(local, &layer.animated, style, time);
+            for light in &layer.lights {
+                light.draw(local, style, time);
             }
-            let offset = if style.reverse { start } else { start + hidden };
-            for y in 0..shown {
-                let from = y * h / shown * stride;
-                let to = (offset + y) * stride;
-                for (b, src) in data[to..to + stride].iter_mut().zip(&new_line[from..]) {
-                    *b = (*src as u16 * (motion.entry + 1) as u16 / 5) as u8;
-                }
+        }
+        if motion.entry < ENTRY_MS {
+            if let Some((_, first)) = self.layers.first() {
+                slide_in(
+                    data,
+                    first.height.round() as u32,
+                    style.reverse,
+                    motion.entry,
+                );
             }
         }
         if style.opacity > 0 {
@@ -599,7 +682,7 @@ impl Layer {
 
 #[derive(Default)]
 pub struct ChatRenderer {
-    cache: Option<(ChatStyle, Vec<LineRef>, Layer)>,
+    cache: Option<Page>,
     pub(crate) images: HashMap<String, Pixmap>,
 }
 impl ChatRenderer {
@@ -627,7 +710,7 @@ impl ChatRenderer {
         if self
             .cache
             .as_ref()
-            .is_none_or(|(style, old, _)| style != s || old != lines)
+            .is_none_or(|page| &page.style != s || page.lines != lines)
         {
             let size = (SIZES[s.size] as f32 * s.scale as f32 / 100.).max(5.);
             let font = typeface(s);
@@ -641,8 +724,14 @@ impl ChatRenderer {
                 emote: size * 1.25 * s.emote_scale as f32 / 100.,
                 images: &self.images,
             };
-            self.cache = Some((s.clone(), lines.to_vec(), layout.compose(lines)));
+            let old = self
+                .cache
+                .take()
+                .filter(|page| &page.style == s)
+                .map(|p| p.layers)
+                .unwrap_or_default();
+            self.cache = Some(Page::build(&layout, lines, old));
         }
-        self.cache.as_ref().unwrap().2.frame(s, motion)
+        self.cache.as_ref().unwrap().frame(motion)
     }
 }
