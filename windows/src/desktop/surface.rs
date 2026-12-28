@@ -382,21 +382,25 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             lpfnWndProc: Some(procedure),
             ..Default::default()
         });
+        // A message-only window has no drawable children. Match the real
+        // Settings hierarchy and show each EDIT off-screen without activation
+        // so Windows lays out the text, including centred numeric fields.
         let owner = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class,
             w!(""),
-            WINDOW_STYLE::default(),
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
+            WS_POPUP | WS_CLIPCHILDREN,
+            GetSystemMetrics(SM_XVIRTUALSCREEN) - 1024,
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            200,
+            32,
+            None,
             None,
             instance,
             None,
         )?;
         let fields = Window::create_fields(owner)?;
+        let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
         let dc = CreateCompatibleDC(HDC::default());
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -418,17 +422,46 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             bottom: 32,
             ..Default::default()
         };
-        for edit in fields {
-            SetWindowPos(edit, None, 0, 0, 200, 32, SWP_NOZORDER | SWP_NOACTIVATE)?;
-            for text in [w!(""), w!("Test")] {
+        for (field, edit) in FIELDS.into_iter().zip(fields) {
+            SendMessageW(
+                edit,
+                WM_SETFONT,
+                WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as _),
+                LPARAM(0),
+            );
+            SetWindowPos(
+                edit,
+                None,
+                0,
+                0,
+                200,
+                32,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+            let value = if field == Field::Bitrate {
+                w!("24000")
+            } else {
+                w!("Test")
+            };
+            for text in [w!(""), value] {
                 SetWindowTextW(edit, text)?;
+                assert_eq!(
+                    GetWindowTextLengthW(edit) == 0,
+                    text.is_empty(),
+                    "{field:?}"
+                );
                 paint_edit(edit, dc, &bounds);
                 assert!(GdiFlush().as_bool());
                 let pixels = std::slice::from_raw_parts(dest.cast::<u32>(), 200 * 32);
                 assert!(pixels.iter().all(|p| p >> 24 == 255));
                 assert_eq!(pixels.last(), Some(&0xff14161b));
-                assert_eq!(pixels.iter().any(|&p| p != 0xff14161b), !text.is_empty());
+                assert_eq!(
+                    pixels.iter().any(|&p| p != 0xff14161b),
+                    !text.is_empty(),
+                    "{field:?}"
+                );
             }
+            let _ = ShowWindow(edit, SW_HIDE);
         }
         SelectObject(dc, previous);
         let _ = DeleteObject(image);
