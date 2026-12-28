@@ -5,6 +5,7 @@ mod selection;
 mod transforms;
 use crate::{
     draw::*,
+    live::Mode,
     panels::{self, Panel},
     studio::*,
     transform::{Frame, Handle, SourceDrag, SourceId},
@@ -98,6 +99,7 @@ pub enum Field {
     CropTop,
     CropRight,
     CropBottom,
+    Bitrate,
 }
 impl Field {
     pub const TRANSFORM: [Self; 8] = [
@@ -113,7 +115,6 @@ impl Field {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
-    Full,
     Device,
     Mic,
     Clean,
@@ -145,7 +146,8 @@ pub enum Action {
     Style(StyleSlider),
     ResetAppearance,
     Obs(crate::obs::Command),
-    Start(crate::live::Mode),
+    Start(Mode),
+    StopOutput(Mode),
     Stop,
     SaveReplay,
     SaveReport,
@@ -193,10 +195,12 @@ pub enum Action {
     ConfirmRemoval(Option<usize>),
     RemoveOutput(usize),
     Site(usize),
+    Codec(crate::codec::Codec),
     Orientation(bool),
     Resolution(u32),
     Fps(u32),
     Bitrate(i32),
+    SuggestedBitrate,
     Automatic,
     Follow(Option<usize>),
     RecordingSet(crate::outputs::RecordingSet),
@@ -229,7 +233,8 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
     PickObs(crate::obs::Pick),
-    Start(crate::live::Mode),
+    Start(Mode),
+    StopOutput(Mode),
     Stop,
     SaveReplay,
     SaveReport,
@@ -746,17 +751,12 @@ impl Editor {
                 | Page::Keys
                 | Page::SceneKeys(_)
         ) {
-            // Start on the canvas selected in the editor. Browsing destinations
-            // within this draft never changes the editor's selection.
+            // The editor's selected canvas is the default for new outputs.
+            // Browsing existing channels does not change that selection.
             if self.draft.is_none() {
                 self.stream_vertical = self.doc.vertical && self.side == 1;
             }
-            let draft = self.draft.get_or_insert_with(|| self.doc.clone());
-            if let Page::Profile(i) = page {
-                if let Some(d) = draft.outputs.streams.get(i) {
-                    self.stream_vertical = d.profile.vertical;
-                }
-            }
+            self.draft.get_or_insert_with(|| self.doc.clone());
         } else {
             self.draft = None;
             self.report = None;
@@ -780,6 +780,37 @@ impl Editor {
             None
         }
     }
+    pub fn multistream(&self) -> bool {
+        self.page == Page::Output || self.slot().is_some()
+    }
+
+    /// Commit the native edit control to the draft before navigating or
+    /// adjusting quality. Merely visiting the page keeps automatic presets.
+    pub fn set_stream_bitrate(&mut self, input: &str) -> Result<(), &'static str> {
+        let Some(slot) = self.slot() else {
+            return Ok(());
+        };
+        let Some(doc) = self.draft.as_mut() else {
+            return Ok(());
+        };
+        let d = &mut doc.outputs.streams[slot];
+        let (limit, message) = if d.site == 1 {
+            (6000, "Enter 500 to 6,000 kbps.")
+        } else {
+            (50000, "Enter 500 to 50,000 kbps.")
+        };
+        let value = input
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (500..=limit).contains(n))
+            .ok_or(message)?;
+        if d.profile.kbps != value {
+            d.profile.kbps = value;
+            d.profile.automatic = false;
+        }
+        Ok(())
+    }
     pub fn edit_value(&self, field: Field) -> String {
         match field {
             Field::Server if self.page == Page::Audience(crate::audience::Tab::Accounts) => {
@@ -802,6 +833,15 @@ impl Editor {
                 })
                 .unwrap_or_default(),
             Field::Key => String::new(),
+            Field::Bitrate => self
+                .slot()
+                .map(|i| {
+                    self.preview_doc().outputs.streams[i]
+                        .profile
+                        .kbps
+                        .to_string()
+                })
+                .unwrap_or_default(),
             Field::BrowserWidth => self.browser.width.clone(),
             Field::BrowserHeight => self.browser.height.clone(),
             Field::BrowserFps => self.browser.fps.clone(),
@@ -875,6 +915,22 @@ impl Editor {
         self.open(Page::Studio);
         Effect::Persist
     }
+    /// Keep buttons and global recording shortcuts on the same path. A
+    /// separately started replay buffer outlives both optional outputs.
+    pub fn output_action(&self, mode: Mode) -> Action {
+        let Some(live) = self.live.as_ref().filter(|l| l.active(mode)) else {
+            return Action::Start(mode);
+        };
+        if [Mode::Record, Mode::Stream, Mode::Buffer]
+            .into_iter()
+            .any(|other| other != mode && live.active(other))
+        {
+            Action::StopOutput(mode)
+        } else {
+            Action::Stop
+        }
+    }
+
     fn apply_action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
         if let Page::PreviewMenu(menu) = &mut self.page {
@@ -894,11 +950,34 @@ impl Editor {
             }
         }
         let visibility = matches!(action, Visible(i) if i < self.doc.scene().layers.len());
+        if let Some(live) = &self.live {
+            if (live.changing || live.stopping)
+                && matches!(
+                    action,
+                    Start(_) | StopOutput(_) | SelectScene(_) | Visible(_)
+                )
+            {
+                return Effect::None;
+            }
+            if let Start(mode) | StopOutput(mode) = action {
+                if mode == Mode::Buffer
+                    || self.output_action(mode) != action
+                    || (action == Start(Mode::Stream) && self.doc.outputs.active().next().is_none())
+                {
+                    return Effect::None;
+                }
+            }
+        } else if matches!(action, StopOutput(_)) {
+            return Effect::None;
+        }
         if self.live.is_some()
             && !visibility
             && !matches!(
                 action,
-                Stop | SaveReplay
+                Start(_)
+                    | StopOutput(_)
+                    | Stop
+                    | SaveReplay
                     | TogglePreview
                     | RetryPreview
                     | Events
@@ -943,6 +1022,7 @@ impl Editor {
                 | Action::ToggleOutput(_)
                 | Action::RemoveOutput(_)
                 | Action::Site(_)
+                | Action::Codec(_)
                 | Action::Follow(_)
                 | Action::RecordingSet(_)
                 | Action::Layout(_)
@@ -950,11 +1030,11 @@ impl Editor {
                 | Action::MatchQuality
                 | Action::Automatic
                 | Action::Bitrate(_)
+                | Action::SuggestedBitrate
                 | Action::Resolution(_)
                 | Action::Fps(_)
                 | Action::Orientation(_)
                 | Action::Replay(_)
-                | Action::Toggle(crate::editor::Toggle::Full)
         ) {
             self.report = None;
         }
@@ -982,6 +1062,7 @@ impl Editor {
                 self.open(Page::Studio);
                 return Effect::Redraw;
             }
+            StopOutput(mode) => return Effect::StopOutput(mode),
             Stop => return Effect::Stop,
             SaveReplay => return Effect::SaveReplay,
             SaveReport => return Effect::SaveReport,
@@ -1304,12 +1385,7 @@ impl Editor {
                 return Effect::Redraw;
             }
             ToggleOutput(i) if self.page == Page::Output && draft => {
-                let Some(d) = doc
-                    .outputs
-                    .streams
-                    .get_mut(i)
-                    .filter(|d| d.site != 0 && d.profile.vertical == self.stream_vertical)
-                else {
+                let Some(d) = doc.outputs.streams.get_mut(i).filter(|d| d.site != 0) else {
                     return Effect::None;
                 };
                 d.paused = !d.paused;
@@ -1321,12 +1397,7 @@ impl Editor {
             RemoveOutput(i)
                 if self.page == Page::Output && draft && self.removing_output == Some(i) =>
             {
-                let Some(d) = doc
-                    .outputs
-                    .streams
-                    .get_mut(i)
-                    .filter(|d| d.site != 0 && d.profile.vertical == self.stream_vertical)
-                else {
+                let Some(d) = doc.outputs.streams.get_mut(i).filter(|d| d.site != 0) else {
                     return Effect::None;
                 };
                 *d = Default::default();
@@ -1348,19 +1419,41 @@ impl Editor {
                     }
                 }
             }
-            Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | Automatic => {
+            Codec(codec) => {
+                let Page::Profile(slot) = self.page else {
+                    return Effect::None;
+                };
+                let Some(output) = doc
+                    .outputs
+                    .streams
+                    .get_mut(slot)
+                    .filter(|d| draft && d.site == 2)
+                else {
+                    return Effect::None;
+                };
+                output.codec = codec;
+            }
+            Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | SuggestedBitrate | Automatic => {
                 if let Page::Profile(i) = self.page {
+                    let (site, codec) = doc
+                        .outputs
+                        .streams
+                        .get(i)
+                        .map_or((0, crate::codec::Codec::H264), |d| (d.site, d.codec));
                     let p = doc.outputs.edit(i);
+                    // A resolution change may outgrow a 720p or 1080p preset.
+                    // Keep custom budgets unless the user asks for the new rate.
+                    if matches!(site, 0 | 2)
+                        && ((action == Resolution(1440) && p.automatic)
+                            || (action == SuggestedBitrate && p.lines == 1440))
+                    {
+                        p.kbps = crate::outputs::recommended_1440_kbps(site, codec);
+                    }
                     if !matches!(action, Orientation(_)) {
                         p.automatic = action == Automatic;
                     }
                     match action {
-                        Orientation(v) => {
-                            p.vertical = v;
-                            if i < crate::outputs::SLOTS {
-                                self.stream_vertical = v;
-                            }
-                        }
+                        Orientation(v) => p.vertical = v,
                         Resolution(lines) => p.lines = lines,
                         Fps(fps) => p.fps = fps,
                         Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
@@ -1419,6 +1512,7 @@ impl Editor {
                     // Retain servers edited since this check. No credential touches the worker.
                     for (dst, src) in doc.outputs.streams.iter_mut().zip(&plan.outputs.streams) {
                         dst.profile = src.profile;
+                        dst.codec = src.codec;
                     }
                     doc.outputs.follow = plan.outputs.follow;
                     doc.outputs.record = plan.outputs.record;
@@ -1438,7 +1532,6 @@ impl Editor {
             Toggle(t) => {
                 use crate::editor::Toggle::*;
                 let flag = match t {
-                    Full => &mut doc.full,
                     Device => &mut doc.device,
                     Mic => &mut doc.mic,
                     Game => &mut doc.game,

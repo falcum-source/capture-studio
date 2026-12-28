@@ -2,6 +2,7 @@ use crate::transform::{Handle, SourceId};
 mod audience;
 mod multistream;
 mod obs;
+mod output_profile;
 mod performance;
 mod updater;
 use crate::{draw::*, editor::*, live::Mode, studio::*};
@@ -62,7 +63,10 @@ impl View<'_> {
         self.hover == Some(a)
     }
     fn button(&mut self, r: Rect, icon: Option<Icon>, label: &str, action: Action, primary: bool) {
-        let stop = matches!(action, Action::Stop | Action::Delete);
+        let stop = matches!(
+            action,
+            Action::Stop | Action::StopOutput(_) | Action::Delete
+        );
         let mut bg = if stop {
             RED
         } else if primary {
@@ -159,7 +163,15 @@ impl View<'_> {
         let bar = rect(b.x, b.y, b.w, MENU_HEIGHT);
         self.c.fill(bar, RAIL);
         let y = bar.cy();
-        self.c.icon(Icon::Record, 99., y, 14., RED);
+        let recording = live.active(Mode::Record);
+        let icon = if recording {
+            Icon::Record
+        } else if live.active(Mode::Stream) {
+            Icon::Stream
+        } else {
+            Icon::Replay
+        };
+        self.c.icon(icon, 99., y, 14., RED);
         let state = format!("{}   {}", live.label(), live.elapsed());
         self.c.text(114., y, &state, 13., true, WHITE);
         let rate = if live.outputs > 0 { "Upload" } else { "Video" };
@@ -170,27 +182,40 @@ impl View<'_> {
                 live.connected, live.outputs
             ));
         }
-        if live.mode == Mode::Stream {
+        if live.active(Mode::Stream) {
             if let Some(total) = ui.audience.snapshot.viewers() {
                 info.push_str(&format!("    ·    {total} watching"));
             }
         }
-        if live.file_count() > 1 {
-            info.push_str(&format!("    ·    {} MP4 files", live.file_count()));
+        if recording {
+            if live.file_count() > 1 {
+                info.push_str(&format!("    ·    {} MP4 files", live.file_count()));
+            } else if live.active(Mode::Stream) {
+                info.push_str("    ·    Recording");
+            }
         }
-        if ui.doc.replay > 0 && !live.replay_failed && !live.disk_failed {
+        if ui.doc.replay > 0 && !live.replay_failed {
             info.push_str(&format!("    ·    Replay  {} s", live.buffered));
         }
-        self.c.right(bar.r() - 12., y, &info, 12.5, false, MUTED);
         let x = 140. + self.c.measure(&state, 13., true);
-        let w = bar.r() - self.c.measure(&info, 12.5, false) - x - 30.;
+        let info_width = self.c.measure(&info, 12.5, false).min(bar.r() - x - 12.);
         self.c.fit_text(
-            rect(x, bar.y, w, bar.h),
-            &ui.doc.scene().name,
-            13.,
-            true,
-            ACCENT,
+            rect(bar.r() - info_width - 12., bar.y, info_width, bar.h),
+            &info,
+            12.5,
+            false,
+            MUTED,
         );
+        let w = bar.r() - info_width - x - 30.;
+        if w > 20. {
+            self.c.fit_text(
+                rect(x, bar.y, w, bar.h),
+                &ui.doc.scene().name,
+                13.,
+                true,
+                ACCENT,
+            );
+        }
     }
 
     fn stage(&mut self, ui: &mut Editor, r: Rect) {
@@ -648,28 +673,61 @@ impl View<'_> {
         let doc = &ui.doc;
         let h = ((r.h - 37.) / 4.).min(36.);
         let row = |i: f32| rect(r.x + 6., r.y + 35. + i * h, r.w - 12., h - 3.);
-        if let Some(live) = &ui.live {
-            if live.stopping {
-                self.c.centre(row(0.), "Finishing files…", 14., true, MUTED);
-                return;
-            }
-            let label = match live.mode {
-                Mode::Record => "Stop recording",
-                Mode::Stream => "End stream",
-                Mode::Buffer => "Stop replay buffer",
-            };
-            self.button(row(0.), Some(Icon::Record), label, Action::Stop, true);
-            if doc.replay == 0
-                || live.replay_failed
-                || live.disk_failed
-                || live.saving
-                || live.buffered == 0
-            {
-                self.c.centre(
+        let live = ui.live.as_ref();
+        if live.is_some_and(|l| l.stopping) {
+            self.c.centre(row(0.), "Finishing…", 14., true, MUTED);
+            return;
+        }
+        let changing = live.is_some_and(|l| l.changing);
+        let record = ui.output_action(Mode::Record);
+        let stream = ui.output_action(Mode::Stream);
+        if changing {
+            self.c
+                .centre(row(0.), "Updating outputs…", 14., true, MUTED);
+        } else {
+            self.button(
+                row(0.),
+                Some(Icon::Record),
+                if matches!(record, Action::Start(_)) {
+                    "Start recording"
+                } else {
+                    "Stop recording"
+                },
+                record,
+                live.is_none(),
+            );
+            if doc.outputs.active().next().is_some() || !matches!(stream, Action::Start(_)) {
+                self.button(
                     row(1.),
+                    Some(Icon::Stream),
+                    if matches!(stream, Action::Start(_)) {
+                        "Start streaming"
+                    } else {
+                        "End stream"
+                    },
+                    stream,
+                    false,
+                );
+            } else if live.is_none() {
+                self.button(
+                    row(1.),
+                    Some(Icon::Stream),
+                    "Multistream",
+                    Action::Open(Page::Output),
+                    false,
+                );
+            } else {
+                self.c
+                    .centre(row(1.), "No stream configured", 13., false, MUTED);
+            }
+        }
+        if let Some(live) = live {
+            if doc.replay == 0 || live.replay_failed || live.saving || live.buffered == 0 {
+                self.c.centre(
+                    row(2.),
                     if doc.replay == 0 {
                         "Replay off"
-                    } else if live.replay_failed || live.disk_failed {
+                    } else if live.replay_failed {
                         "Replay unavailable"
                     } else if live.saving {
                         "Saving replay…"
@@ -682,76 +740,46 @@ impl View<'_> {
                 );
             } else {
                 self.button(
-                    row(1.),
+                    row(2.),
                     Some(Icon::Replay),
                     "Save replay",
                     Action::SaveReplay,
                     false,
                 );
             }
+        } else if doc.replay == 0 {
             self.button(
                 row(2.),
-                Some(Icon::Sliders),
-                "Audio settings",
-                Action::Open(Page::LiveAudio),
+                Some(Icon::Replay),
+                "Set up replay",
+                Action::Open(Page::Replay),
                 false,
             );
         } else {
             self.button(
-                row(0.),
-                Some(Icon::Record),
-                "Start recording",
-                Action::Start(Mode::Record),
-                true,
-            );
-            if doc.outputs.active().next().is_some() {
-                self.button(
-                    row(1.),
-                    Some(Icon::Stream),
-                    "Start streaming",
-                    Action::Start(Mode::Stream),
-                    false,
-                );
-            } else {
-                self.button(
-                    row(1.),
-                    Some(Icon::Stream),
-                    "Multistream",
-                    Action::Open(Page::Output),
-                    false,
-                );
-            }
-            if doc.replay == 0 {
-                self.button(
-                    row(2.),
-                    Some(Icon::Replay),
-                    "Set up replay",
-                    Action::Open(Page::Replay),
-                    false,
-                );
-            } else {
-                self.button(
-                    row(2.),
-                    Some(Icon::Replay),
-                    &format!("Start replay  ·  {}", TIMES[doc.replay]),
-                    Action::Start(Mode::Buffer),
-                    false,
-                );
-            }
-        }
-        let last = row(3.);
-        let mut x = last.x;
-        if ui.live.is_none() {
-            let width = last.w * 0.38;
-            self.button(
-                rect(x, last.y, width, last.h),
-                None,
-                "Settings",
-                Action::Open(Page::View),
+                row(2.),
+                Some(Icon::Replay),
+                &format!("Start replay  ·  {}", TIMES[doc.replay]),
+                Action::Start(Mode::Buffer),
                 false,
             );
-            x += width + 4.;
         }
+        let last = row(3.);
+        let (label, action) = if live.is_none() {
+            ("Settings", Action::Open(Page::View))
+        } else if changing
+            || matches!(record, Action::StopOutput(_))
+            || matches!(stream, Action::StopOutput(_))
+        {
+            ("Stop all", Action::Stop)
+        } else if live.is_some_and(|l| l.active(Mode::Buffer)) {
+            ("Stop replay", Action::Stop)
+        } else {
+            ("Audio", Action::Open(Page::LiveAudio))
+        };
+        let first = rect(last.x, last.y, last.w * 0.38, last.h);
+        self.button(first, None, label, action, false);
+        let x = first.r() + 4.;
         let width = (last.r() - x - 4.) / 2.;
         self.button(
             rect(x, last.y, width, last.h),
@@ -770,7 +798,11 @@ impl View<'_> {
     }
     fn status(&mut self, b: Rect, ui: &Editor) {
         let y = b.b() - 18.;
-        let q = ui.doc.quality();
+        let q = ui
+            .live
+            .as_ref()
+            .and_then(|live| live.groups.first())
+            .map_or_else(|| ui.doc.quality(), |g| g.quality);
         self.c.icon(Icon::Display, 24., y, 16., MUTED);
         self.c.text(
             41.,
@@ -1068,8 +1100,9 @@ impl View<'_> {
     fn dialog(&mut self, ui: &Editor, b: Rect) {
         use Page::*;
         let (title, height) = match ui.page {
-            Output => ("Settings", (b.h - 48.).clamp(512., 636.)),
-            Audio
+            Output | Profile(_) if ui.multistream() => ("Settings", b.h.clamp(512., 648.)),
+            Output
+            | Audio
             | Replay
             | Profile(_)
             | Hardware
@@ -1109,8 +1142,8 @@ impl View<'_> {
         };
         let settings = ui.draft.as_ref();
         let rail = if settings.is_some() { 190. } else { 0. };
-        let w = if ui.page == Output {
-            (b.w - 56.).clamp(756., 920.)
+        let w = if ui.multistream() {
+            b.w.clamp(756., 960.)
         } else if ui.page == Browser {
             600.
         } else if settings.is_some() || ui.page == LiveAudio {
@@ -1207,36 +1240,25 @@ impl View<'_> {
             }
             self.c
                 .fill(rect(dialog.x + 20., y + 291., rail - 40., 1.), BORDER);
-            if let Profile(slot) = ui.page {
-                let out = &doc.outputs;
-                let local = slot == crate::outputs::RECORDING;
-                let site = if local { 0 } else { out.streams[slot].site };
-                let p = out.get(slot);
-                if local {
-                    self.c
-                        .text(x, y + 18., "Recording & replays", 16., true, WHITE);
-                } else {
-                    self.button(
-                        rect(x, y, 116., 37.),
-                        Some(Icon::Back),
-                        "Outputs",
-                        Action::Open(Output),
-                        false,
-                    );
-                    let label = if site == 0 {
-                        "Add output".to_owned()
-                    } else {
-                        format!("Output {}", slot + 1)
-                    };
-                    self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
-                }
-                if !local && site == 0 {
-                    self.choose_service(mid(54., 324.), p.vertical);
+            if let Some(slot) = ui.slot() {
+                if !self.output_profile(ui, doc, slot, rect(x, y, width, bottom - y)) {
                     return;
                 }
+            } else if let Profile(slot) = ui.page {
+                let out = &doc.outputs;
+                let codec = crate::codec::Codec::H264;
+                let p = out.get(slot);
+                self.c.text(
+                    x,
+                    y + 18.,
+                    "Recording & replays  ·  H.264",
+                    16.,
+                    true,
+                    WHITE,
+                );
                 self.c.right(right, y + 18., &p.label(), 13., false, ACCENT);
-                let mut editable = true;
-                if local {
+                let editable = out.followed().is_none();
+                {
                     use crate::outputs::RecordingSet::*;
                     self.c.text(x, y + 64., "Main file", 13., true, WHITE);
                     let mut labels = vec!["Custom".to_owned()];
@@ -1255,7 +1277,6 @@ impl View<'_> {
                             .unwrap_or(0),
                         |i| Action::Follow(values[i]),
                     );
-                    editable = out.followed().is_none();
                     self.c.text(x, y + 110., "Save", 13., true, WHITE);
                     self.segments(
                         rect(x + 95., y + 90., width - 95., 40.),
@@ -1268,9 +1289,15 @@ impl View<'_> {
                     let info = if limited {
                         "Multiple formats need Normal or Strong mode. See PC check.".to_owned()
                     } else {
+                        let shared = out.active().any(|(_, d)| {
+                            d.codec == codec && p.quality(doc.tier) == d.profile.quality(doc.tier)
+                        });
                         let description = match out.files {
-                            Single if editable => "Replay uses the main file quality",
-                            Single => "Shares the selected stream encoder",
+                            Single if shared => "Shares the matching stream encoder",
+                            Single if out.active().next().is_some() => {
+                                "Separate H.264 encoder when live"
+                            }
+                            Single => "Replay uses the main file quality",
                             BothCanvases => "One MP4 per canvas",
                             EachFormat => "Main plus distinct stream formats",
                         };
@@ -1300,44 +1327,21 @@ impl View<'_> {
                             self.c
                                 .right(right, y + dy, &profile.label(), 13., false, ACCENT);
                         }
-                    }
-                    if out.streams.iter().any(|d| d.site != 0) {
-                        self.switch(
-                            rect(x, bottom, 238., 42.),
-                            "Record while streaming",
-                            doc.full,
-                            Action::Toggle(Toggle::Full),
-                            true,
+                        self.c.fit_text(
+                            mid(327., 24.),
+                            "Choose Custom to set a different bitrate, resolution or frame rate.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        self.c.fit_text(
+                            mid(352., 24.),
+                            "Start and stop recording separately in Controls.",
+                            13.,
+                            false,
+                            MUTED,
                         );
                     }
-                } else {
-                    self.segments(
-                        small(53.),
-                        &["Twitch", "YouTube", "Custom RTMP"],
-                        site - 1,
-                        |i| Action::Site(i + 1),
-                    );
-                    let space = if site == 3 { width / 2. + 8. } else { 0. };
-                    if site == 3 {
-                        self.c
-                            .text(x, y + 117., "Server URL without key", 13., false, MUTED);
-                        self.field(rect(x, y + 132., width / 2. - 8., 38.), Field::Server);
-                    }
-                    self.c.text(
-                        x + space,
-                        y + 117.,
-                        if ui.doc.outputs.streams[slot].credential(slot)
-                            == out.streams[slot].credential(slot)
-                        {
-                            "Stream key · leave blank to keep"
-                        } else {
-                            "Stream key"
-                        },
-                        13.,
-                        false,
-                        MUTED,
-                    );
-                    self.field(rect(x + space, y + 132., width - space, 38.), Field::Key);
                 }
                 if editable {
                     self.c.text(x, y + 196., "Canvas", 13., false, MUTED);
@@ -1351,7 +1355,7 @@ impl View<'_> {
                     let res = ["720p", "1080p", "1440p"];
                     self.segments(
                         rect(x + 122., y + 221., width - 122., 36.),
-                        &res[..if site == 1 { 2 } else { 3 }],
+                        &res,
                         (p.lines / 360 - 2) as usize,
                         |i| Action::Resolution(720 + 360 * i as u32),
                     );
@@ -1379,20 +1383,34 @@ impl View<'_> {
                         true,
                         ACCENT,
                     );
-                    self.c.text(
-                        x,
-                        y + 361.,
-                        if site == 1 {
-                            "Twitch limit · 1080p at 6,000 kbps"
-                        } else if p.automatic {
-                            "Using device defaults"
-                        } else {
-                            "Custom quality"
-                        },
-                        13.,
-                        false,
-                        MUTED,
-                    );
+                    let suggested =
+                        (p.lines == 1440).then(|| crate::outputs::recommended_1440_kbps(0, codec));
+                    if let Some(rate) = suggested.filter(|&rate| rate != p.kbps) {
+                        self.c
+                            .text(x, y + 364., "Suggested for 1440p", 13., false, MUTED);
+                        self.button(
+                            rect(right - 296., y + 348., 144., 32.),
+                            None,
+                            &format!("Use {} Mbps", rate / 1000),
+                            Action::SuggestedBitrate,
+                            false,
+                        );
+                    } else {
+                        self.c.text(
+                            x,
+                            y + 364.,
+                            if suggested.is_some() {
+                                "Using the suggested bitrate for 1440p"
+                            } else if p.automatic {
+                                "Using device defaults"
+                            } else {
+                                "Custom quality"
+                            },
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                    }
                     self.button(
                         rect(right - 144., y + 348., 144., 32.),
                         None,
@@ -1692,7 +1710,12 @@ impl View<'_> {
                                     self.c.text(
                                         x,
                                         y + dy,
-                                        &format!("{} · {}", i + 1, SITES[d.site]),
+                                        &format!(
+                                            "{} · {} · {}",
+                                            i + 1,
+                                            SITES[d.site],
+                                            d.codec.label()
+                                        ),
                                         13.,
                                         true,
                                         WHITE,
@@ -1858,7 +1881,7 @@ impl View<'_> {
             if ui.audio_list.is_some() {
                 return;
             }
-            if ui.page == Output {
+            if ui.multistream() {
                 self.c.fill(rect(x, bottom - 5., width, 1.), BORDER);
             }
             self.button(
@@ -2387,14 +2410,14 @@ impl View<'_> {
             self.c.fit_text(
                 rect(
                     x,
-                    if ui.page == Output {
+                    if ui.multistream() {
                         bottom + 11.
                     } else if ui.draft.is_some() || ui.page == EditTransform {
                         bottom - 19.
                     } else {
                         dialog.b() - 34.
                     },
-                    if ui.page == Output {
+                    if ui.multistream() {
                         width - 268.
                     } else {
                         width
