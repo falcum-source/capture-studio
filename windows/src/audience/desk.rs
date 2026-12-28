@@ -1,5 +1,5 @@
-use super::{chat::NameSetting, network::Shared, Snapshot, ROWS};
-use crate::editor::{Action, Editor, Effect, Page};
+use super::{network::Shared, Snapshot, ROWS};
+use crate::editor::{Editor, Effect, Page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -16,10 +16,7 @@ pub enum Tab {
 pub enum Command {
     Permissions,
     ChatSection(usize),
-    NameMenu(NameSetting),
-    NamePick(NameSetting, usize),
-    NameDismiss,
-    ChatAdjust(super::chat::Control, i8),
+    ChatAdjust(super::chat::Control),
     ChatColour(usize),
     ChatPaint(usize),
     ChatAllPaints(bool),
@@ -44,10 +41,8 @@ pub enum Command {
     RemoveImage,
     Sound(bool),
     Wave,
-    Volume(i8),
     Play,
     Colour(usize),
-    Duration(i8),
     SaveStreamerBot,
     ForgetStreamerBot,
     SaveYouTube,
@@ -69,7 +64,6 @@ pub struct Desk {
     pub(super) listener: Option<super::network::Connection>,
     pub(super) scene_chat: Option<Box<super::preview::SceneChat>>,
     pub chat_section: usize,
-    pub name_menu: Option<NameSetting>,
     pub chat_preview: std::cell::RefCell<super::chat::Preview>,
     pub snapshot: Snapshot,
     pub offset: usize,
@@ -104,75 +98,17 @@ impl Desk {
     }
 }
 impl Editor {
-    pub fn dismiss_name_menu(&mut self) {
-        if let Some(field) = self.audience.name_menu.take() {
-            self.focus = Some(Action::Audience(Command::NameMenu(field)));
-            self.hover = None;
-        }
-    }
-
-    // Arrow keys only move the highlight. Enter/Space activate the focused row.
-    pub fn name_menu_arrow(&mut self, down: bool) -> bool {
-        use Command::{NameMenu, NamePick};
-        if let Some(field) = self.audience.name_menu {
-            let current = match self.focus {
-                Some(Action::Audience(NamePick(f, i))) if f == field => i,
-                _ => field.selected(&self.doc.audience.chat_style),
-            };
-            let next = if down {
-                (current + 1).min(field.choices().len() - 1)
-            } else {
-                current.saturating_sub(1)
-            };
-            self.hover = None;
-            self.focus = Some(Action::Audience(NamePick(field, next)));
-            return true;
-        }
-        if let Some(Action::Audience(NameMenu(field))) = self.focus {
-            self.audience_command(NameMenu(field));
-            return true;
-        }
-        false
-    }
-
     pub fn audience_command(&mut self, cmd: Command) -> Effect {
         use Command::*;
-        let open = self.audience.name_menu;
-        self.dismiss_name_menu();
+        self.dismiss_dropdown();
+        let n = self.audience.kind;
+        let settings = &mut self.doc.audience.overlay;
+        let rule = &mut self.doc.audience.rules[n];
         match cmd {
             Permissions => {
                 self.audience.permissions = !self.audience.permissions;
                 return Effect::Redraw;
             }
-            NameMenu(field) => {
-                if self.page == Page::Audience(Tab::ChatDesign)
-                    && self.audience.chat_section == 2
-                    && open != Some(field)
-                {
-                    self.audience.name_menu = Some(field);
-                    let index = field.selected(&self.doc.audience.chat_style);
-                    self.focus = Some(Action::Audience(NamePick(field, index)));
-                }
-                return Effect::Redraw;
-            }
-            NamePick(field, index) => {
-                return if open == Some(field)
-                    && field.select(&mut self.doc.audience.chat_style, index)
-                {
-                    Effect::Persist
-                } else {
-                    Effect::Redraw
-                };
-            }
-            NameDismiss => return Effect::Redraw,
-            _ => {}
-        }
-        let n = self.audience.kind;
-        let current = self.doc.audience.resolve(n);
-        let settings = &mut self.doc.audience.overlay;
-        let volume = self.doc.audience.rules[0].volume.unwrap_or(70);
-        let rule = &mut self.doc.audience.rules[n];
-        match cmd {
             ChatSection(i) => {
                 self.audience.chat_section = i.min(7);
                 return Effect::Redraw;
@@ -184,7 +120,7 @@ impl Editor {
                     .replay(&self.doc.audience.chat_style);
                 return Effect::Redraw;
             }
-            ChatAdjust(field, delta) => self.doc.audience.chat_style.adjust(field, delta.signum()),
+            ChatAdjust(field) => self.doc.audience.chat_style.adjust(field),
             ChatPaint(i) if i < super::chat::PAINTS.len() => {
                 self.doc.audience.chat_style.paints ^= 1 << i
             }
@@ -221,14 +157,6 @@ impl Editor {
                     super::Sound::Off
                 })
             }
-            Volume(dx) => {
-                rule.volume = Some(
-                    rule.volume
-                        .unwrap_or(volume)
-                        .saturating_add_signed(dx)
-                        .min(100),
-                )
-            }
             RemoveImage => rule.image = None,
             Style(i) if n == 0 => settings.style = i,
             Style(i) => rule.style = Some(i.min(3)),
@@ -239,10 +167,6 @@ impl Editor {
                 } else {
                     rule.colours[0] = Some(super::COLOURS[i]);
                 }
-            }
-            Duration(dx) if n == 0 => settings.seconds = settings.seconds.saturating_add_signed(dx),
-            Duration(dx) => {
-                rule.seconds = Some(current.seconds.saturating_add_signed(dx).clamp(2, 15))
             }
             PickColour(_) | SaveTitle | Image | Wave => return Effect::Audience(cmd),
             Newer | Older => {

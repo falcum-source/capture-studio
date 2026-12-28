@@ -2133,11 +2133,17 @@ impl Window {
             VK_RIGHT if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.source.is_some() && !menu.expanded) => {
                 self.act(Action::TransformMenu)
             }
-            VK_ESCAPE if self.ui.audience.name_menu.is_some() => {
-                self.ui.dismiss_name_menu();
+            VK_ESCAPE if self.ui.dropdown.is_some() => {
+                self.ui.dismiss_dropdown();
                 self.redraw();
             }
-            VK_UP | VK_DOWN if !in_edit && self.ui.name_menu_arrow(key == VK_DOWN) => {
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT
+                if !in_edit
+                    && self.ui.dropdown_key(
+                        matches!(key, VK_DOWN | VK_RIGHT),
+                        matches!(key, VK_LEFT | VK_RIGHT),
+                    ) =>
+            {
                 self.redraw();
             }
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
@@ -2461,13 +2467,24 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return DefWindowProcW(h,msg,w,l);
         }
         feeds::COMPLETE=>with_window(|window|window.complete_chat()),
-        WM_MOUSEWHEEL=>with_window(|window|window.feed_wheel(h,w,l)),
+        WM_MOUSEWHEEL=>with_window(|window| {
+            if window.ui.dropdown.is_some() {
+                window.ui.scroll_dropdown(if (w.0 >> 16) as i16 > 0 { -3 } else { 3 });
+                window.redraw();
+            } else {
+                window.feed_wheel(h,w,l);
+            }
+        }),
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(h,msg,l)),
         WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
         WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
             with_window(|window| {
                 if msg == WM_KILLFOCUS || window.nudge_key == Some(VIRTUAL_KEY(w.0 as u16)) {
                     window.finish_nudge();
+                }
+                if msg == WM_KILLFOCUS && window.ui.dropdown.is_some() {
+                    window.ui.dismiss_dropdown();
+                    window.redraw();
                 }
             });
             return DefWindowProcW(h,msg,w,l);
@@ -2477,7 +2494,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
             with_window(|window| {
                 if !active {
-                    window.ui.dismiss_name_menu();
+                    window.ui.dismiss_dropdown();
                 }
                 if !active && matches!(window.ui.page, Page::PreviewMenu(..)) {
                     window.ui.action(Action::Close, "");

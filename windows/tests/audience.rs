@@ -580,7 +580,7 @@ fn wrapping_is_bounded_and_filtering_never_deletes_the_private_feed() {
 fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts() {
     use capture_studio::{
         draw::Canvas,
-        editor::{Action, Editor, Effect, Page as Screen},
+        editor::{Action, Dropdown, Editor, Effect, Page as Screen},
         studio::{Feed, Studio},
     };
     let mut ui = Editor::new(Studio::default());
@@ -597,15 +597,16 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
     check(&ui, open);
     ui.action(open, "");
     let alert = ui.doc.audience.design(0);
-    for (i, cmd) in [
-        Command::ChatFont,
-        Command::ChatAdjust(chat::Control::Scale, -1),
-        Command::ChatColour(3),
-        Command::ChatPaint(0),
-        Command::ChatAdjust(chat::Control::Animate, 1),
-        Command::ChatAdjust(chat::Control::Glass, 1),
-        Command::SaveFilters,
-        Command::ChatImport,
+    use Action::{Audience, Choose, ShowChoices};
+    for (i, action) in [
+        Audience(Command::ChatFont),
+        ShowChoices(Dropdown::Scale),
+        Audience(Command::ChatColour(3)),
+        Audience(Command::ChatPaint(0)),
+        Audience(Command::ChatAdjust(chat::Control::Animate)),
+        Audience(Command::ChatAdjust(chat::Control::Glass)),
+        Audience(Command::SaveFilters),
+        Audience(Command::ChatImport),
     ]
     .into_iter()
     .enumerate()
@@ -615,15 +616,18 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         check(&ui, section);
         ui.action(section, "");
         ui.render(&mut c);
-        check(&ui, Action::Audience(cmd));
-        if i == 2 {
-            let glow = Action::Audience(Command::NameMenu(chat::NameSetting::Glow));
-            check(&ui, glow);
-            assert_eq!(ui.action(glow, ""), Effect::Redraw);
+        check(&ui, action);
+        if i == 1 || i == 2 {
+            let (field, value) = if i == 1 {
+                (Dropdown::Scale, 90)
+            } else {
+                (Dropdown::Glow, 2)
+            };
+            check(&ui, ShowChoices(field));
+            assert_eq!(ui.action(ShowChoices(field), ""), Effect::Redraw);
             ui.render(&mut c);
-            let bright = Action::Audience(Command::NamePick(chat::NameSetting::Glow, 2));
-            check(&ui, bright);
-            assert_eq!(ui.action(bright, ""), Effect::Persist);
+            check(&ui, Choose(field, value));
+            assert_eq!(ui.action(Choose(field, value), ""), Effect::Persist);
             ui.render(&mut c);
         }
         if i != 3 {
@@ -639,8 +643,11 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
                 Effect::Persist
             );
         }
-        if matches!(cmd, Command::ChatAdjust(..) | Command::ChatPaint(_)) {
-            assert_eq!(ui.action(Action::Audience(cmd), ""), Effect::Persist);
+        if matches!(
+            action,
+            Audience(Command::ChatAdjust(_) | Command::ChatPaint(_))
+        ) {
+            assert_eq!(ui.action(action, ""), Effect::Persist);
         }
     }
     let restored = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
@@ -660,21 +667,23 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
 fn name_dropdowns_pick_every_option_directly_and_save_during_capture() {
     use capture_studio::{
         draw::Canvas,
-        editor::{Action::Audience, Editor, Effect, Page as Screen},
+        editor::{
+            Action::{Audience, Choose, ShowChoices},
+            Dropdown::{Glow, NameEffect, Speed},
+            Editor, Effect, Page as Screen,
+        },
         live::{Live, Mode},
         studio::Studio,
     };
-    use chat::NameSetting::{Effect as Names, Glow, Speed};
-    use Command::{ChatSection, NameMenu, NamePick};
+    use Command::ChatSection;
 
     let mut ui = Editor::new(Studio::default());
     ui.live = Some(Live::new(Mode::Stream, &ui.doc));
     ui.open(Screen::Audience(Tab::ChatDesign));
     ui.action(Audience(ChatSection(2)), "");
     let mut c = Canvas::new(920, 560, 1.);
-    for (field, count) in [(Names, 5), (Speed, 4), (Glow, 5)] {
-        let open = Audience(NameMenu(field));
-        assert_eq!(field.choices().len(), count);
+    for (field, count) in [(NameEffect, 5), (Speed, 4), (Glow, 5)] {
+        let open = ShowChoices(field);
         for i in (0..count).rev() {
             ui.render(&mut c);
             let area = ui.area(open).unwrap();
@@ -685,21 +694,19 @@ fn name_dropdowns_pick_every_option_directly_and_save_during_capture() {
             assert_eq!(ui.action(open, ""), Effect::Redraw);
             ui.render(&mut c);
             assert_eq!(ui.doc.audience.chat_style, expected);
-            assert_eq!(
-                ui.focus,
-                Some(Audience(NamePick(field, field.selected(&expected))))
-            );
-            let pick = Audience(NamePick(field, i));
+            assert_eq!(ui.focus, Some(Choose(field, field.selected(&ui))));
+            let pick = Choose(field, i);
             let option = ui.area(pick).unwrap();
             assert!(option.y > area.b() && option.b() < 560.);
             assert_eq!(ui.hit(option.cx(), option.cy()), Some(pick));
             assert_eq!(ui.action(pick, ""), Effect::Persist);
-            assert_eq!(ui.audience.name_menu, None);
+            assert!(ui.dropdown.is_none());
             assert_eq!(ui.focus, Some(open));
             match field {
-                Names => expected.effect = i,
+                NameEffect => expected.effect = i,
                 Speed => expected.speed = i as u8 + 1,
                 Glow => expected.glow = i,
+                _ => unreachable!(),
             }
             assert_eq!(ui.doc.audience.chat_style, expected);
             let saved = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
@@ -710,13 +717,17 @@ fn name_dropdowns_pick_every_option_directly_and_save_during_capture() {
 
 #[test]
 fn name_dropdowns_support_keyboard_and_cancel_without_changing_the_style() {
+    use capture_studio::editor::Action::DismissChoices;
     use capture_studio::{
         draw::Canvas,
-        editor::{Action::Audience, Editor, Effect, Page as Screen},
+        editor::{
+            Action::{Audience, Choose, ShowChoices},
+            Dropdown::{Glow, NameEffect, Speed},
+            Editor, Effect, Page as Screen,
+        },
         studio::Studio,
     };
-    use chat::NameSetting::{Effect as Names, Glow, Speed};
-    use Command::{ChatColour, ChatReset, ChatSection, NameDismiss, NameMenu, NamePick};
+    use Command::{ChatColour, ChatReset, ChatSection};
 
     let mut ui = Editor::new(Studio::default());
     let mut c = Canvas::new(1380, 840, 1.5);
@@ -724,42 +735,39 @@ fn name_dropdowns_support_keyboard_and_cancel_without_changing_the_style() {
     ui.action(Audience(ChatSection(2)), "");
     let original = ui.doc.audience.chat_style.clone();
     ui.render(&mut c);
-    ui.focus = Some(Audience(NameMenu(Names)));
-    assert!(ui.name_menu_arrow(true));
+    ui.focus = Some(ShowChoices(NameEffect));
+    assert!(ui.dropdown_key(true, false));
     ui.render(&mut c);
-    assert!(ui.name_menu_arrow(false));
-    assert_eq!(ui.focus, Some(Audience(NamePick(Names, 0))));
-    ui.dismiss_name_menu();
-    assert_eq!(ui.focus, Some(Audience(NameMenu(Names))));
+    assert!(ui.dropdown_key(false, false));
+    assert_eq!(ui.focus, Some(Choose(NameEffect, 0)));
+    ui.dismiss_dropdown();
+    assert_eq!(ui.focus, Some(ShowChoices(NameEffect)));
     ui.next_focus(false);
-    assert_eq!(ui.focus, Some(Audience(NameMenu(Speed))));
+    assert_eq!(ui.focus, Some(ShowChoices(Speed)));
     ui.action(ui.focus.unwrap(), "");
     ui.render(&mut c);
     ui.next_focus(false);
-    assert_eq!(ui.audience.name_menu, None);
-    assert_eq!(ui.focus, Some(Audience(NameMenu(Glow))));
+    assert!(ui.dropdown.is_none());
+    assert_eq!(ui.focus, Some(ShowChoices(Glow)));
     ui.action(ui.focus.unwrap(), "");
     ui.render(&mut c);
     let reset = ui.area(Audience(ChatReset)).unwrap();
-    assert_eq!(ui.hit(reset.cx(), reset.cy()), Some(Audience(NameDismiss)));
-    ui.action(Audience(NameDismiss), "");
-    assert_eq!(ui.audience.name_menu, None);
+    assert_eq!(ui.hit(reset.cx(), reset.cy()), Some(DismissChoices));
+    ui.action(DismissChoices, "");
+    assert!(ui.dropdown.is_none());
     ui.next_focus(false);
     assert_eq!(ui.focus, Some(Audience(ChatColour(2))));
-    ui.action(Audience(NameMenu(Glow)), "");
-    assert_eq!(
-        ui.action(Audience(NamePick(Glow, usize::MAX)), ""),
-        Effect::Redraw
-    );
+    ui.action(ShowChoices(Glow), "");
+    assert_eq!(ui.action(Choose(Glow, usize::MAX), ""), Effect::Redraw);
     assert_eq!(ui.doc.audience.chat_style, original);
-    ui.action(Audience(NameMenu(Speed)), "");
+    ui.action(ShowChoices(Speed), "");
     ui.render(&mut c);
-    assert!(ui.name_menu_arrow(true));
+    assert!(ui.dropdown_key(true, false));
     assert_eq!(ui.action(ui.focus.unwrap(), ""), Effect::Persist);
     assert_eq!(ui.doc.audience.chat_style.speed, 3);
-    ui.action(Audience(NameMenu(Glow)), "");
+    ui.action(ShowChoices(Glow), "");
     ui.open(Screen::Studio);
-    assert_eq!(ui.audience.name_menu, None);
+    assert!(ui.dropdown.is_none());
 }
 
 #[test]
@@ -1367,39 +1375,33 @@ fn glass_and_motion_choices_survive_reload_and_replay_stays_local() {
     let mut c = Canvas::new(920, 560, 1.);
     ui.open(Page::Audience(Tab::ChatDesign));
     ui.doc.audience.chat_style.effect = 0;
-    let click = |ui: &mut Editor, cmd| {
-        let a = Audience(cmd);
-        let b = ui.area(a).unwrap_or_else(|| panic!("{cmd:?}"));
+    use capture_studio::editor::{
+        Action::{Choose, ShowChoices},
+        Dropdown::GlassOpacity,
+    };
+    let mut click = |ui: &mut Editor, a| {
+        ui.render(&mut c);
+        let b = ui.area(a).unwrap_or_else(|| panic!("{a:?}"));
         assert_eq!(ui.hit(b.cx(), b.cy()), Some(a));
         ui.action(a, "")
     };
-    for (section, changes) in [
-        (1, vec![(Glass, 1), (GlassOpacity, -1)]),
-        (
-            5,
-            vec![
-                (Entrance(Slide), 1),
-                (From(Right), 1),
-                (To(Top), 1),
-                (Exit(Fade), 1),
-            ],
-        ),
+    for (action, effect) in [
+        (Audience(Command::ChatSection(1)), Effect::Redraw),
+        (Audience(Command::ChatAdjust(Glass)), Effect::Persist),
+        (ShowChoices(GlassOpacity), Effect::Redraw),
+        (Choose(GlassOpacity, 90), Effect::Persist),
+        (Audience(Command::ChatSection(5)), Effect::Redraw),
     ] {
-        ui.render(&mut c);
+        assert_eq!(click(&mut ui, action), effect);
+    }
+    for field in [Entrance(Slide), From(Right), To(Top), Exit(Fade)] {
         assert_eq!(
-            click(&mut ui, Command::ChatSection(section)),
-            Effect::Redraw
+            click(&mut ui, Audience(Command::ChatAdjust(field))),
+            Effect::Persist
         );
-        for (field, delta) in changes {
-            ui.render(&mut c);
-            assert_eq!(
-                click(&mut ui, Command::ChatAdjust(field, delta)),
-                Effect::Persist
-            );
-        }
     }
     ui.render(&mut c);
-    assert!(ui.area(Audience(Command::ChatAdjust(To(Top), 1))).is_none());
+    assert!(ui.area(Audience(Command::ChatAdjust(To(Top)))).is_none());
     let saved = serde_json::to_string(&ui.doc).unwrap();
     let s = Studio::read(&saved, || panic!()).audience.chat_style;
     assert!(s.glass);
@@ -1409,7 +1411,7 @@ fn glass_and_motion_choices_survive_reload_and_replay_stays_local() {
         (Slide, Right, Fade, Top)
     );
     assert!(!ui.audience.chat_preview.borrow().animated());
-    assert_eq!(click(&mut ui, Command::ChatReplay), Effect::Redraw);
+    assert_eq!(ui.action(Audience(Command::ChatReplay), ""), Effect::Redraw);
     ui.render(&mut c);
     assert!(ui.audience.chat_preview.borrow().animated());
     assert_eq!(serde_json::to_string(&ui.doc).unwrap(), saved);
