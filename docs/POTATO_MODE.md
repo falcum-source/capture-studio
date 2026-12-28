@@ -17,7 +17,7 @@ devices the defaults are simply lower.
    a second decode or a GPU copy.
 6. **Pause editor animation when minimized.** On Windows the visible preview and active mixer meters
    share a 60 Hz timer on every tier, even when another app has focus. Video stays on the GPU. A meter
-   change redraws just its bar and dB reading. Hide the preview to reduce GPU work. Status, Chat and Events
+   change redraws just its bar. The dB label follows the volume slider. Hide the preview to reduce GPU work. Status, Chat and Events
    check for changes at most once per second in the background. Capture uses its own clock.
 7. **Bounded queues everywhere.** If the network falls behind, drop non-key frames and lower the bitrate. Never let
    memory grow.

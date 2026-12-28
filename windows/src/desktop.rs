@@ -632,7 +632,7 @@ impl Window {
             self.ui.notice("Could not start the audio meters.", true);
         }
     }
-    unsafe fn meters(&mut self) {
+    unsafe fn meters(&mut self, missed: u64) {
         let peaks = if let Some(meter) = &mut self.meter {
             if let Some(ok) = meter.result() {
                 if self.ui.testing_audio {
@@ -660,10 +660,9 @@ impl Window {
         } else {
             return;
         };
-        if peaks == self.ui.peaks {
+        if !self.ui.update_meters(peaks, missed) {
             return;
         }
-        self.ui.peaks = peaks;
         if !matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
             return;
         }
@@ -678,7 +677,7 @@ impl Window {
         };
         let Some(c) = canvas else { return };
         let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
-        if !surface::meters(hwnd, c, peaks, &mut self.meter_pixels, composed) {
+        if !surface::meters(hwnd, c, self.ui.peaks, &mut self.meter_pixels, composed) {
             self.redraw();
         }
     }
@@ -2018,11 +2017,12 @@ pub fn run() -> Result<()> {
                 if let Some(missed) =
                     frames.take(now, window.preview.is_some(), window.meters_active)
                 {
+                    // Submit the bars before polling potentially slow video sources.
+                    if window.meters_active {
+                        window.meters(missed);
+                    }
                     if window.preview.is_some() {
                         window.preview_tick(missed);
-                    }
-                    if window.meters_active {
-                        window.meters();
                     }
                 }
             });
