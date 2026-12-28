@@ -136,7 +136,7 @@ impl View<'_> {
         let on = if mic { doc.mic } else { doc.device };
         let row = |dy| rect(x, y + dy, w, 36.);
         let field = |dy| rect(x + 164., y + dy, w - 164., 36.);
-        let window = ui.target_kind.app_audio();
+        let window = doc.scene().app_audio().is_some();
         self.segments(
             row(0.),
             &["Desktop / app", "Microphone"],
@@ -232,7 +232,13 @@ impl View<'_> {
                 WHITE,
             );
             if app {
-                self.c.fit_text(field(135.), &ui.target, 14., true, WHITE);
+                self.c.fit_text(
+                    field(135.),
+                    doc.scene().app_audio().map_or("", |v| v.label()),
+                    14.,
+                    true,
+                    WHITE,
+                );
             } else {
                 self.dropdown(ui, doc, field(135.), AudioEndpoint::Desktop);
             }

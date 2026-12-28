@@ -3,7 +3,10 @@ mod browser;
 mod events;
 mod settings;
 mod surface;
-use crate::{capture::Capture, screen::Target};
+use crate::{
+    capture::Capture,
+    screen::{Plan, Target},
+};
 use capture_studio::audience::Tab;
 use capture_studio::studio::Backdrop;
 use capture_studio::{
@@ -16,7 +19,7 @@ use capture_studio::{
     obs::Pick,
     outputs::{Destination, SLOTS},
     record::{Repair, Repaired},
-    studio::{valid_server, Feed, Studio},
+    studio::{valid_server, Feed, Studio, VideoSource},
     transform::Handle,
     updates::{Command as Update, State as UpdateState},
 };
@@ -192,9 +195,9 @@ struct RepairJob {
 struct Window {
     h: HWND,
     settings: Option<settings::Dialog>,
-    target: Target,
+    sessions: std::collections::HashMap<usize, (Target, Option<browser::Browser>)>,
+    preview_sources: Vec<(usize, VideoSource)>,
     targets: Vec<Target>,
-    browser: Option<browser::Browser>,
     browser_load: Option<std::rc::Rc<browser::Load>>,
     browser_queue: Option<windows::System::DispatcherQueueController>,
     source_picker: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
@@ -259,9 +262,9 @@ impl Window {
         let mut window = Self {
             h,
             settings: None,
-            target: Target::default(),
+            sessions: Default::default(),
+            preview_sources: vec![],
             targets: vec![],
-            browser: None,
             browser_load: None,
             browser_queue: None,
             source_picker: None,
@@ -541,7 +544,7 @@ impl Window {
             FINISHED,
             &self.ui,
             mode,
-            self.target.clone(),
+            self.plan(),
             dir,
             config.with_file_name("noise.bin"),
         ) {
@@ -606,7 +609,7 @@ impl Window {
         self.meter = path()
             .and_then(|dest| {
                 crate::audio::Meter::start(
-                    capture_studio::sound::Routes::from_studio(doc, self.target.pid),
+                    capture_studio::sound::Routes::from_studio(doc, self.plan().pid()),
                     settings,
                     self.ui.testing_audio,
                     dest.with_file_name("noise.bin"),
@@ -906,6 +909,8 @@ impl Window {
         self.preview = None;
         self.preview_request = None;
         self.ui.preview = Preview::Paused;
+        self.preview_sources.clear();
+        self.ui.video_status.fill(Default::default());
         self.retries = 0;
     }
     unsafe fn failed_preview(&mut self) {
@@ -935,10 +940,9 @@ impl Window {
         let Some(preview) = &mut self.preview else {
             return;
         };
-        match preview.tick(&mut self.ui.preview_stats, focused, missed) {
+        match preview.tick(&mut self.ui, focused, missed) {
             Ok(false) => return,
             Ok(true) => {
-                self.ui.capture_aspect = preview.aspect();
                 self.ui.preview = Preview::Visible;
             }
             Err(_) => self.failed_preview(),
@@ -954,15 +958,37 @@ impl Window {
         let Some(PreviewConfig { fps, lines, cursor }) = request else {
             return;
         };
+        let changed = !self
+            .ui
+            .doc
+            .scene()
+            .visible_videos()
+            .eq(self.preview_sources.iter().map(|(i, v)| (*i, v)));
+        if changed {
+            self.preview_sources = self
+                .ui
+                .doc
+                .scene()
+                .visible_videos()
+                .map(|(i, v)| (i, v.clone()))
+                .collect();
+            let plan = self.plan();
+            if let Some(preview) = &mut self.preview {
+                preview.sync(plan, &mut self.ui);
+                return;
+            }
+            self.ui.preview = Preview::Paused;
+        }
         if self.preview.is_some() || self.ui.preview == Preview::Failed {
             return;
         }
-        if let Ok(preview) = crate::preview::Preview::open(self.h, &self.target, fps, cursor, lines)
-        {
+        let plan = self.plan();
+        if let Ok(mut preview) = crate::preview::Preview::open(self.h, &plan, fps, cursor, lines) {
+            preview.sync(plan, &mut self.ui);
             self.ui.preview_stats = Default::default();
             self.ui.preview_stats.target = fps;
             self.preview = Some(preview);
-            self.ui.preview = Preview::Starting;
+            self.ui.preview = Preview::Visible;
             return;
         }
         self.failed_preview();
@@ -1103,6 +1129,14 @@ impl Window {
         }
     }
     unsafe fn persist(&mut self) {
+        self.sessions.retain(|key, _| {
+            self.ui.doc.scenes.iter().any(|scene| {
+                scene
+                    .videos()
+                    .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key))
+            })
+        });
+
         if let Some(c) = &self.capture {
             c.audio(&self.ui.doc);
             if let Ok(mut options) = c.state.display.lock() {
@@ -1165,17 +1199,62 @@ impl Window {
             self.model();
         }
     }
+    fn resolve(&self, input: &VideoSource) -> Option<Target> {
+        if let Some((id, _)) = &input.session {
+            return self.sessions.get(id).map(|(target, _)| target.clone());
+        }
+        Target::restore(input)
+    }
+
+    fn plan(&self) -> Plan {
+        let mut plan = Plan::default();
+        for (index, input) in self.ui.doc.scene().visible_videos() {
+            if let Some(target) = self.resolve(input) {
+                plan.targets.push((index, target));
+            } else {
+                plan.missing.push(index);
+            }
+        }
+        plan
+    }
+
+    fn editing(&self) -> Option<&VideoSource> {
+        self.ui
+            .doc
+            .scene()
+            .layers
+            .get(self.ui.editing_video?)?
+            .video()
+    }
+
     fn set_choices(&mut self, choices: Vec<Target>) {
         self.ui.finding_sources = false;
-        self.ui.current_target = choices.iter().position(|t| t.same_source(&self.target));
+        self.ui.current_target = self
+            .editing()
+            .and_then(|v| self.resolve(v))
+            .and_then(|current| choices.iter().position(|t| t.same_source(&current)));
         self.ui.targets = choices.iter().map(|t| t.name.clone()).collect();
         self.targets = choices;
     }
     unsafe fn select_target(&mut self, target: Target, browser: Option<browser::Browser>) {
-        self.close_preview();
-        self.ui.select_target(target.kind(), &target.name);
-        self.target = target;
-        self.browser = browser;
+        let id = (1..).find(|key| !self.sessions.contains_key(key)).unwrap();
+        let Some(input) = target.description(id) else {
+            self.ui
+                .notice("Source unavailable. Refresh and try again.", true);
+            return;
+        };
+        let temporary = input.session.is_some();
+        if self.ui.select_target(input) {
+            if temporary {
+                self.sessions.insert(id, (target, browser));
+            }
+            // Re-selecting a failed device must retry even when its ID is unchanged.
+            if let Some(preview) = &mut self.preview {
+                preview.retry_failed();
+            }
+            self.preview_sources.clear();
+            self.persist();
+        }
     }
     unsafe fn browse(&mut self, list: SourceList) {
         self.ui.open(Page::Targets);
@@ -1234,7 +1313,12 @@ impl Window {
 
     unsafe fn act(&mut self, a: Action) {
         if a == Action::RetryPreview {
-            self.close_preview();
+            if let Some(preview) = &mut self.preview {
+                preview.retry_failed();
+                self.preview_sources.clear();
+            } else {
+                self.close_preview();
+            }
         }
         if self.ui.testing_audio && a != Action::TestLevels {
             self.stop_meter();
@@ -1339,9 +1423,15 @@ impl Window {
             }
             Effect::None => return,
             Effect::Persist => {
+                if self.meter.is_some()
+                    && (old_scene != self.ui.doc.active
+                        || matches!(a, Action::Visible(_) | Action::Move(..)))
+                {
+                    self.stop_meter();
+                }
                 if old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)) {
                     if let Some(c) = &self.capture {
-                        if let Err(msg) = c.scene(&self.ui) {
+                        if let Err(msg) = c.scene(&self.ui, self.plan()) {
                             if matches!(a, Action::Visible(_)) {
                                 self.ui.action(a, "");
                             } else {
@@ -1475,7 +1565,13 @@ impl Window {
                 LPARAM(0),
             );
             if browser {
-                self.set(Field::Name, self.browser.as_ref().map_or("", |b| &b.url));
+                let url = self
+                    .editing()
+                    .and_then(|v| v.session.as_ref())
+                    .and_then(|(id, _)| self.sessions.get(id))
+                    .and_then(|(_, b)| b.as_ref())
+                    .map_or("", |b| &b.url);
+                self.set(Field::Name, url);
             } else {
                 self.set(Field::Name, &self.ui.edit_value(Field::Name));
             }

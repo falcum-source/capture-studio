@@ -257,36 +257,19 @@ impl View<'_> {
         }
     }
     fn draw_stage(&mut self, ui: &mut Editor, stage: Rect, side: usize) {
-        let frame = ui.capture_frame(side);
-        let clip = frame.clip(stage);
-        self.hit(clip, Action::Select(SourceId::Capture));
         let c = &mut self.c;
         if ui.preview == Preview::Visible && ui.preview_config().is_some() {
-            if ui.doc.scene().capture[side].is_some() {
-                // Exposed canvas is black in the recording, even with a transparent editor.
-                c.fill(stage, 0);
-                c.erase(clip);
-            } else {
-                c.erase(stage);
-            }
+            // Exposed canvas is black even with a transparent editor.
+            c.fill(stage, 0);
         } else {
             c.fill(stage, 0x0d0e10);
             let name = match ui.preview {
                 _ if !ui.doc.preview => "Preview off",
                 Preview::Starting => "Opening preview…",
-                Preview::Failed if ui.target_kind.video_device() => {
-                    "Check device and camera access"
-                }
                 Preview::Failed => "Preview unavailable",
                 _ => "Preview paused",
             };
-            c.icon(
-                ui.target_kind.icon(),
-                stage.cx(),
-                stage.cy() - 28.,
-                34.,
-                DIM,
-            );
+            c.icon(Icon::Layers, stage.cx(), stage.cy() - 28., 34., DIM);
             c.centre(
                 rect(stage.x + 4., stage.cy() - 5., stage.w - 8., 28.),
                 name,
@@ -298,22 +281,17 @@ impl View<'_> {
             let (action, label) = if ui.preview == Preview::Failed {
                 (Action::RetryPreview, "Retry preview")
             } else if ui.doc.preview {
-                (
-                    Action::Targets,
-                    match ui.target_kind {
-                        SourceList::Displays => "Change display",
-                        SourceList::Windows => "Change window",
-                        SourceList::Devices => "Change device",
-                        SourceList::Webcams => "Change webcam",
-                        SourceList::Browser => "Change URL",
-                    },
-                )
+                (Action::Open(Page::AddSource), "Add source")
             } else {
                 (Action::TogglePreview, "Show preview")
             };
             let colour = if self.over(action) { WHITE } else { ACCENT };
             self.c.centre(area, label, 13., true, colour);
             self.hit(area, action);
+            if ui.preview == Preview::Failed {
+                ui.layer_frames[side].clear();
+                return;
+            }
         }
         let n = ui.doc.scene().layers.len();
         ui.layer_frames[side].resize(n, Default::default());
@@ -321,7 +299,10 @@ impl View<'_> {
             let frame = ui.draw_layer(self.c, stage, i, side);
             ui.layer_frames[side][i] = frame;
             if ui.doc.scene().layers[i].visible {
-                self.hit(frame.visible, Action::Select(SourceId::Layer(i)));
+                self.hit(
+                    frame.clip(stage),
+                    Action::Select(ui.doc.scene().layers[i].id(i)),
+                );
             }
         }
         if side != ui.side {
@@ -380,7 +361,7 @@ impl View<'_> {
         let n = if scenes {
             doc.scenes.len()
         } else {
-            layers.len() + 1
+            layers.len()
         };
         let offset = if scenes {
             &mut ui.scene_offset
@@ -430,11 +411,10 @@ impl View<'_> {
                 r.w - 6.,
                 LIST_ROW,
             );
-            let base = !scenes && i == layers.len();
-            let id = if base {
-                SourceId::Capture
-            } else {
+            let id = if scenes {
                 SourceId::Layer(i)
+            } else {
+                layers[i].id(i)
             };
             let selected = if scenes {
                 i == doc.active
@@ -450,13 +430,22 @@ impl View<'_> {
                 self.c
                     .round(row, if selected { SELECTED } else { LIGHT }, 8.);
             }
-            let colour = if selected { ACCENT } else { WHITE };
+            let failed = !scenes
+                && layers[i].visible
+                && layers[i].video().is_some()
+                && matches!(ui.video_status[i], VideoStatus::Failed(_));
+            let colour = if failed {
+                RED
+            } else if selected {
+                ACCENT
+            } else {
+                WHITE
+            };
             let icon = if scenes {
                 crate::keys::ICONS[doc.scenes[i].icon].0
-            } else if base {
-                ui.target_kind.icon()
             } else {
                 match layers[i].source {
+                    Source::Video(ref input) => input.kind.icon(),
                     Source::Text(_) => Icon::Text,
                     Source::Audience(Feed::Chat) => Icon::Chat,
                     Source::Audience(Feed::Alerts) => Icon::Heart,
@@ -465,8 +454,6 @@ impl View<'_> {
             };
             let label = if scenes {
                 &doc.scenes[i].name
-            } else if base {
-                &ui.target
             } else {
                 layers[i].name()
             };
@@ -477,16 +464,8 @@ impl View<'_> {
                 17.,
                 if selected { ACCENT } else { MUTED },
             );
-            let live_feed = ui.live.is_some()
-                && !scenes
-                && !base
-                && matches!(layers[i].source, Source::Audience(_));
-            let reserve = if ui.live.is_some() && !live_feed {
-                9.
-            } else if scenes || live_feed {
+            let reserve = if scenes || ui.live.is_some() {
                 35.
-            } else if base {
-                72.
             } else {
                 95.
             };
@@ -500,7 +479,7 @@ impl View<'_> {
             if ui.live.is_some() {
                 if scenes {
                     self.hit(row, action);
-                } else if live_feed {
+                } else {
                     self.small(
                         row.r() - 17.,
                         row.cy(),
@@ -524,19 +503,6 @@ impl View<'_> {
                     Action::Open(Page::SceneOptions),
                     ACCENT,
                 );
-            } else if base {
-                self.small(
-                    row.r() - 49.,
-                    row.cy(),
-                    if ui.doc.preview {
-                        Icon::Eye
-                    } else {
-                        Icon::Hidden
-                    },
-                    Action::TogglePreview,
-                    if ui.doc.preview { ACCENT } else { MUTED },
-                );
-                self.small(row.r() - 17., row.cy(), Icon::More, Action::Targets, ACCENT);
             } else if !scenes {
                 self.small(
                     row.r() - 77.,
@@ -569,10 +535,7 @@ impl View<'_> {
                 );
             }
         }
-        if ui.live.is_none()
-            && n < ui.rows
-            && n < if scenes { MAX_SCENES } else { MAX_OVERLAYS + 1 }
-        {
+        if ui.live.is_none() && n < ui.rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
             let area = rect(
                 r.x + 3.,
                 r.y + LIST_TOP + n as f32 * LIST_ROW,
@@ -626,7 +589,7 @@ impl View<'_> {
             self.c.fit_text(
                 rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
-                    if ui.target_kind.app_audio() && !doc.desktop_for_window {
+                    if doc.scene().app_audio().is_some() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
                         "Desktop audio"
@@ -857,8 +820,7 @@ impl View<'_> {
                 .and_then(|id| ui.editable(id, ui.side))
                 .is_some()
         {
-            let reset =
-                ui.selected == Some(SourceId::Capture) && ui.doc.scene().capture[ui.side].is_some();
+            let reset = matches!(ui.selected, Some(SourceId::Video(i)) if ui.doc.scene().layers[i].positions[ui.side] != Placement::FIT);
             if reset {
                 self.button(
                     rect(b.r() - 268., y - 14., 110., 28.),
@@ -919,13 +881,16 @@ impl Editor {
             return [None; 2];
         }
         let dimmed = self.draft.is_none() && self.page.dims_preview();
-        let has_art = self.doc.scene().layers.iter().any(|l| l.visible);
+        let has_art = self.selected.is_some()
+            || self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
+                l.visible
+                    && (l.video().is_none()
+                        || !matches!(self.video_status[i], VideoStatus::Ready(_)))
+            });
         // Include antialiased edges when a popup falls between physical pixels.
         let panel = self.popup.map(|r| c.bounds_px(r.inset(-2.)));
         std::array::from_fn(|side| {
             let stage = self.stages[side];
-            let has_art =
-                has_art || (side == self.side && self.selected == Some(SourceId::Capture));
             let bounds @ [x, y, right, bottom] = c.bounds_px(stage);
             if x >= right || y >= bottom {
                 return None;
@@ -1092,6 +1057,12 @@ impl View<'_> {
             SceneOptions => ("Scene options", 358.),
             RemoveScene => ("Delete scene?", 196.),
             RemoveLayer(_) => ("Remove source?", 196.),
+            LayerOptions(i)
+                if ui.doc.scene().layers[i].video().is_some()
+                    && matches!(ui.video_status[i], VideoStatus::Failed(_)) =>
+            {
+                ("Source options", 416.)
+            }
             LayerOptions(_) => ("Source options", 362.),
             EditText(_) => ("Edit text", 220.),
             AddText => ("Add text", 220.),
@@ -2024,7 +1995,7 @@ impl View<'_> {
                     self.c.text(
                         x,
                         y + 95.,
-                        "Loads a live web page as the main picture.",
+                        "Loads a live web page into this layer.",
                         13.,
                         false,
                         MUTED,
@@ -2144,9 +2115,10 @@ impl View<'_> {
                 }
                 LiveAudio => self.audio_properties(ui, &ui.doc, x, y, width),
                 AddSource => {
-                    let room = ui.doc.scene().layers.len() < MAX_OVERLAYS;
+                    let room = ui.doc.scene().overlay_room();
+                    let video_room = ui.doc.scene().videos().count() < MAX_VIDEOS;
                     let inputs = [
-                        (SourceList::Displays, "Choose a monitor as the main picture"),
+                        (SourceList::Displays, "Add a monitor to this scene"),
                         (SourceList::Windows, "Choose a game or another open app"),
                         (SourceList::Devices, "Choose a capture card or video input"),
                         (
@@ -2189,7 +2161,12 @@ impl View<'_> {
                         let row = mid(0. + i as f32 * 47., 46.);
                         let added =
                             matches!(a, Action::AddFeed(feed) if ui.doc.scene().has_feed(feed));
-                        let room = !added && (room || matches!(a, Action::Browse(_)));
+                        let room = !added
+                            && if matches!(a, Action::Browse(_)) {
+                                video_room
+                            } else {
+                                room
+                            };
                         if room {
                             self.hit(row, a);
                             if self.over(a) {
@@ -2221,11 +2198,15 @@ impl View<'_> {
                             if added { ACCENT } else { MUTED },
                         );
                     }
-                    if !room {
+                    if !room || !video_room {
                         self.c.text(
                             x,
                             bottom + 45.,
-                            "Remove a layer before adding another.",
+                            if video_room {
+                                "Overlay limit reached."
+                            } else {
+                                "Video input limit reached."
+                            },
                             13.,
                             false,
                             MUTED,
@@ -2262,21 +2243,40 @@ impl View<'_> {
                 LayerOptions(i) => {
                     let layer = &ui.doc.scene().layers[i];
                     use crate::audience::Tab;
-                    let (icon, label, page) = match layer.source {
-                        Source::Audience(Feed::Chat) => {
-                            (Icon::Chat, "Chat & accounts", Audience(Tab::Chat))
+                    if layer.video().is_some() {
+                        if let VideoStatus::Failed(code) = ui.video_status[i] {
+                            option(
+                                self,
+                                4.,
+                                Icon::Display,
+                                &format!("Retry preview  ·  0x{code:08X}"),
+                                Action::RetryPreview,
+                                true,
+                            );
                         }
-                        Source::Audience(Feed::Alerts) => {
-                            (Icon::Heart, "Alert designer", Audience(Tab::Overlay))
+                    }
+                    let (icon, label, action) = match &layer.source {
+                        Source::Video(v) => {
+                            (v.kind.icon(), "Change source", Action::ChangeSource(i))
                         }
-                        _ => (Icon::Edit, "Edit text", EditText(i)),
+                        Source::Audience(Feed::Chat) => (
+                            Icon::Chat,
+                            "Chat & accounts",
+                            Action::Open(Audience(Tab::Chat)),
+                        ),
+                        Source::Audience(Feed::Alerts) => (
+                            Icon::Heart,
+                            "Alert designer",
+                            Action::Open(Audience(Tab::Overlay)),
+                        ),
+                        _ => (Icon::Edit, "Edit text", Action::Open(EditText(i))),
                     };
                     option(
                         self,
                         0.,
                         icon,
                         label,
-                        Action::Open(page),
+                        action,
                         !matches!(layer.source, Source::Picture(_)) && !layer.locked,
                     );
                     option(

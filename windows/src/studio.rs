@@ -1,4 +1,4 @@
-use crate::outputs::Outputs;
+use crate::{editor::SourceList, outputs::Outputs};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -11,9 +11,66 @@ pub const TIMES: [&str; 8] = [
 pub const LIMIT: [usize; 3] = [3, 5, 7];
 pub const MAX_SCENES: usize = 48;
 pub const MAX_OVERLAYS: usize = 8;
+pub const MAX_VIDEOS: usize = 8;
+pub const MAX_LAYERS: usize = MAX_OVERLAYS + MAX_VIDEOS;
+
+/// Monitor device names and camera symbolic links are stable across launches.
+/// Window handles, titles and browser addresses stay in the current session.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VideoSource {
+    pub kind: SourceList,
+    pub device: String,
+    pub name: String,
+    #[serde(skip)]
+    pub session: Option<(usize, String)>,
+}
+
+impl VideoSource {
+    pub fn label(&self) -> &str {
+        if let Some((_, name)) = &self.session {
+            name
+        } else if self.name.is_empty() {
+            self.kind.label()
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn layer(self, count: usize) -> Layer {
+        // Leave the previous picture visible and stagger additional inputs.
+        let positions = if count == 0 {
+            [Placement::FIT; 2]
+        } else {
+            let slot = (count - 1) % 4;
+            [0.30, 0.48].map(|width| Placement {
+                x: if slot % 2 == 0 { 0.98 - width } else { 0.02 },
+                y: if slot < 2 { 0.66 } else { 0.03 },
+                width,
+                crop: Crop::default(),
+            })
+        };
+        Layer {
+            source: Source::Video(self),
+            visible: true,
+            locked: false,
+            positions,
+        }
+    }
+}
+
+fn primary_display() -> Layer {
+    VideoSource {
+        kind: SourceList::Displays,
+        name: "Primary display".into(),
+        device: String::new(),
+        session: None,
+    }
+    .layer(0)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Source {
+    Video(VideoSource),
     Text(String),
     Picture(PathBuf),
     Audience(Feed),
@@ -94,8 +151,25 @@ pub struct Crop {
     pub bottom: f32,
 }
 impl Layer {
+    pub fn id(&self, index: usize) -> crate::transform::SourceId {
+        use crate::transform::SourceId;
+        if self.video().is_some() {
+            SourceId::Video(index)
+        } else {
+            SourceId::Layer(index)
+        }
+    }
+    pub fn video(&self) -> Option<&VideoSource> {
+        if let Source::Video(input) = &self.source {
+            Some(input)
+        } else {
+            None
+        }
+    }
+
     pub fn name(&self) -> &str {
         match &self.source {
+            Source::Video(input) => input.label(),
             Source::Text(text) => text,
             Source::Audience(feed) => feed.label(),
             Source::Picture(path) => path
@@ -115,20 +189,37 @@ pub struct Scene {
     #[serde(default)]
     pub icon: usize,
     pub name: String,
-    /// None keeps the original centred fit as the captured window changes size.
-    #[serde(default)]
-    pub capture: [Option<Placement>; 2],
-    /// Frontmost first. The selected video source is always the base layer.
+    // Read the old, implicit display transform only during migration.
+    #[serde(default, rename = "capture", skip_serializing)]
+    legacy_capture: [Option<Placement>; 2],
+    /// Frontmost first, including live video inputs.
     pub layers: Vec<Layer>,
 }
 impl Scene {
+    pub fn videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
+        self.layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.video().map(|v| (i, v)))
+    }
+    pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
+        self.videos().filter(|(i, _)| self.layers[*i].visible)
+    }
+    pub fn app_audio(&self) -> Option<&VideoSource> {
+        self.visible_videos()
+            .map(|(_, v)| v)
+            .find(|v| v.kind.app_audio())
+    }
+    pub fn overlay_room(&self) -> bool {
+        self.layers.len() - self.videos().count() < MAX_OVERLAYS
+    }
     pub fn has_feed(&self, feed: Feed) -> bool {
         self.layers
             .iter()
             .any(|layer| layer.source == Source::Audience(feed))
     }
     pub fn add_feed(&mut self, feed: Feed, anchor: usize) -> bool {
-        if self.layers.len() >= MAX_OVERLAYS || self.has_feed(feed) {
+        if !self.overlay_room() || self.has_feed(feed) {
             return false;
         }
         self.layers.insert(0, feed.layer(anchor));
@@ -140,7 +231,7 @@ impl Scene {
             obs: None,
             shortcut: None,
             icon: 0,
-            capture: [None; 2],
+            legacy_capture: [None; 2],
             layers: vec![],
         }
     }
@@ -254,6 +345,9 @@ pub struct Studio {
     pub cursor: bool,
     #[serde(skip_serializing)]
     server: String,
+    // Distinguish legacy overlay-only saves from intentionally empty scenes.
+    #[serde(default)]
+    layered_video: bool,
     pub scenes: Vec<Scene>,
     pub active: usize,
 }
@@ -286,7 +380,11 @@ impl Default for Studio {
             hide_on_primary: false,
             cursor: true,
             server: String::new(),
-            scenes: vec![Scene::new("Scene 1".into())],
+            layered_video: true,
+            scenes: vec![Scene {
+                layers: vec![primary_display()],
+                ..Scene::new("Scene 1".into())
+            }],
             active: 0,
         }
     }
@@ -328,6 +426,16 @@ impl Studio {
             s.outputs.streams[0].site = s.site;
             s.outputs.streams[0].server = std::mem::take(&mut s.server);
             s.site = 0;
+        }
+        if !s.layered_video {
+            for scene in &mut s.scenes {
+                if scene.videos().next().is_none() {
+                    let mut display = primary_display();
+                    display.positions = scene.legacy_capture.map(|p| p.unwrap_or(Placement::FIT));
+                    scene.layers.push(display);
+                }
+            }
+            s.layered_video = true;
         }
         s.normalise();
         // Earlier versions enabled overlays for every scene. Convert once, never
@@ -413,12 +521,23 @@ impl Studio {
         self.active = self.active.min(self.scenes.len() - 1);
         for scene in &mut self.scenes {
             scene.icon = scene.icon.min(crate::keys::ICONS.len() - 1);
-            scene.layers.truncate(MAX_OVERLAYS);
-            for item in scene.layers.iter_mut().flat_map(|l| &mut l.positions) {
-                item.normalise(false);
-            }
-            for item in scene.capture.iter_mut().flatten() {
-                item.normalise(true);
+            let (mut video, mut overlays) = (0, 0);
+            scene.layers.retain(|l| {
+                if l.video().is_some() {
+                    video += 1;
+                    video <= MAX_VIDEOS
+                } else {
+                    overlays += 1;
+                    overlays <= MAX_OVERLAYS
+                }
+            });
+            for layer in &mut scene.layers {
+                let video = layer.video().is_some();
+                for item in &mut layer.positions {
+                    if !video || *item != Placement::FIT {
+                        item.normalise(video);
+                    }
+                }
             }
         }
     }
@@ -430,10 +549,17 @@ impl Studio {
     }
     pub fn add_layer(&mut self, source: Source) {
         let scene = self.scene_mut();
-        if scene.layers.len() >= MAX_OVERLAYS {
+        if let Source::Video(v) = source {
+            let count = scene.videos().count();
+            if count < MAX_VIDEOS {
+                scene.layers.insert(0, v.layer(count));
+            }
             return;
         }
-        let y = 0.07 + scene.layers.len() as f32 * 0.06;
+        if !scene.overlay_room() {
+            return;
+        }
+        let y = 0.07 + (scene.layers.len() - scene.videos().count()) as f32 * 0.06;
         scene.layers.insert(
             0,
             Layer {
