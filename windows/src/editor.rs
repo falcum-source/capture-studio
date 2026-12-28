@@ -703,7 +703,19 @@ impl Editor {
             .iter()
             .rev()
             .find(|h| h.area.contains(x, y))
-            .map(|h| h.action);
+            .map(|h| {
+                use crate::audience::controls::Control::Inspect;
+                // One hit region, independent of the number of readings.
+                if let Action::FeedControl(Panel::Stats, Inspect(_)) = h.action {
+                    let fraction = (x - h.area.x) / h.area.w;
+                    Action::FeedControl(
+                        Panel::Stats,
+                        Inspect((fraction * u16::MAX as f32).round() as u16),
+                    )
+                } else {
+                    h.action
+                }
+            });
         // Consume outside clicks before they reach a colour picker or Reset.
         if panel.is_none()
             && self.dropdown.is_some()
@@ -739,6 +751,10 @@ impl Editor {
                 hit.action,
                 Action::Resize(_)
                     | Action::Divider(_)
+                    | Action::FeedControl(
+                        Panel::Stats,
+                        crate::audience::controls::Control::Inspect(_)
+                    )
                     | Action::PanelCommand(panels::Command::Drag(_))
                     | Action::Choose(..)
                     | Action::DismissChoices

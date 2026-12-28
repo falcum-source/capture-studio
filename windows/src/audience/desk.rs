@@ -58,7 +58,7 @@ pub enum Command {
 #[derive(Default)]
 pub struct Desk {
     pub permissions: bool,
-    pub feeds: [super::controls::FeedView; 4],
+    pub feeds: [super::controls::FeedView; crate::panels::FEEDS.len()],
     pub feed_revision: u64,
     pub board: Shared,
     pub(super) listener: Option<super::network::Connection>,

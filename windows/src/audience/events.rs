@@ -1,5 +1,5 @@
 pub(super) mod streamerbot;
-use super::{plain, Channel, Event, Line};
+use super::{plain, stats::Payment, Channel, Event, Line};
 use serde_json::{json, Value};
 
 fn s(value: &Value) -> &str {
@@ -8,6 +8,47 @@ fn s(value: &Value) -> &str {
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| s(value).parse().ok())
 }
+fn super_payment(data: &Value) -> Option<Payment> {
+    let details = if data["superChat"].is_object() {
+        &data["superChat"]
+    } else if data["superSticker"].is_object() {
+        &data["superSticker"]
+    } else {
+        data
+    };
+    let mut code = s(&details["currency"]);
+    if code.is_empty() {
+        code = s(&details["currencyCode"]);
+    }
+    let amount = number(&details["amountMicros"]).or_else(|| {
+        let value = &details["amount"];
+        let mut text = s(value).trim();
+        if text.is_empty() {
+            text = s(&details["amountDisplayString"]).trim()
+        };
+        if code.is_empty() {
+            for (symbol, currency) in [("$", "USD"), ("€", "EUR"), ("£", "GBP")] {
+                if text.starts_with(symbol) {
+                    code = currency;
+                    break;
+                }
+            }
+            if let Some((prefix, _)) = text.split_once(' ') {
+                if prefix.len() == 3 && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    code = prefix;
+                }
+            }
+        }
+        text = text
+            .trim_start_matches(code)
+            .trim_start_matches(['$', '€', '£'])
+            .trim();
+        let units = value.as_f64().or_else(|| text.parse().ok())?;
+        (units.is_finite() && units > 0.).then(|| (units * 1_000_000.).round() as u64)
+    })?;
+    Payment::youtube(code, amount)
+}
+
 fn who(value: &Value) -> String {
     let n = plain(s(value), 60);
     if n.is_empty() {
@@ -31,6 +72,7 @@ fn event(
     }
     Some(Event::Message(Line {
         kind: 0,
+        payment: None,
         author: Default::default(),
         emotes: Vec::new(),
         received: std::time::Instant::now(),
@@ -54,6 +96,7 @@ fn ban(source: usize, val: &Value) -> Option<Event> {
 
 #[derive(Default, Debug)]
 pub struct Video {
+    pub views: Option<u64>,
     pub owner: String,
     pub channel: Channel,
     pub chat: String,
@@ -101,6 +144,7 @@ pub fn youtube_streams(body: &Value, ids: &[String]) -> Vec<Video> {
                 String::new()
             };
             Video {
+                views: number(&video["statistics"]["viewCount"]),
                 owner: s(&video["snippet"]["channelId"]).into(),
                 channel: Channel { count, status },
                 chat,
@@ -199,6 +243,11 @@ pub fn youtube(body: &Value, source: usize, history: bool) -> Page {
                     || s(&snippet["type"]) == "memberMilestoneChatEvent";
                 line.author.moderator = author["isChatModerator"] == true;
                 line.author.owner = author["isChatOwner"] == true;
+                line.payment = match s(&snippet["type"]) {
+                    "superChatEvent" => super_payment(&snippet["superChatDetails"]),
+                    "superStickerEvent" => super_payment(&snippet["superStickerDetails"]),
+                    _ => None,
+                };
                 line.kind = match s(&snippet["type"]) {
                     "newSponsorEvent" | "memberMilestoneChatEvent" => 7,
                     "membershipGiftingEvent" | "giftMembershipReceivedEvent" | "giftEvent" => 8,
@@ -350,6 +399,12 @@ pub fn twitch(msg: &Value) -> Option<Event> {
             let id = s(&fragment["emote"]["id"]);
             add_emote(line, code, id);
         }
+        line.payment = match tag {
+            "channel.cheer" => number(&e["bits"]).and_then(Payment::bits),
+            "channel.subscribe" | "channel.subscription.message" => Payment::subs(s(&e["tier"]), 1),
+            "channel.subscription.gift" => Payment::subs(s(&e["tier"]), count("total")),
+            _ => None,
+        };
         line.kind = match tag {
             "channel.follow" => 1,
             "channel.subscribe" | "channel.subscription.message" => 2,

@@ -56,7 +56,12 @@ impl Worker {
     fn with(&self, edit: impl FnOnce(&mut Board)) {
         if let Ok(mut b) = self.board.lock() {
             if !self.cancel.stopped() {
-                edit(&mut b)
+                let previous = (b.channels, b.history.views);
+                edit(&mut b);
+                if (b.channels, b.history.views) != previous {
+                    b.revision = b.revision.wrapping_add(1);
+                }
+                b.sample_viewers(Instant::now());
             }
         }
     }
