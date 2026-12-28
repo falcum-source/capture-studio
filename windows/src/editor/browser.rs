@@ -138,9 +138,7 @@ pub fn browser_url(input: &str) -> Option<Url> {
     let url = if drive_path(input) {
         // A path chosen by the Windows dialog is literal, including # and %.
         let mut url = Url::parse("file:///").ok()?;
-        url.path_segments_mut()
-            .ok()?
-            .extend(input.split(['/', '\\']));
+        url.set_path(&input.replace('%', "%25"));
         url
     } else {
         Url::parse(input).ok()?

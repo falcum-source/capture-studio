@@ -453,14 +453,13 @@ fn webview2_opens_a_file_url_with_relative_assets_and_css() -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         let mut version = PWSTR::null();
-        if GetAvailableCoreWebView2BrowserVersionString(None, &mut version).is_err()
-            || !GraphicsCaptureSession::IsSupported().unwrap_or(false)
-        {
+        let runtime = GetAvailableCoreWebView2BrowserVersionString(None, &mut version).is_ok();
+        drop(CoTaskMemPWSTR::from(version));
+        if !runtime || !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             println!("Skipped local overlay runtime check: WebView2 or Windows Graphics Capture unavailable");
             RoUninitialize();
             return Ok(());
         }
-        let _version = CoTaskMemPWSTR::from(version);
         let h = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),

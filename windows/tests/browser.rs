@@ -40,6 +40,12 @@ fn obs_file_urls_work_in_the_url_box_and_local_mode() {
     assert_eq!(page.label(), "scene.HTM");
     assert!(page.allows_navigation(page.url.as_str()));
     assert_eq!(
+        browser_url(r"C:\Overlays\sub\..\title.html")
+            .unwrap()
+            .as_str(),
+        "file:///C:/Overlays/title.html"
+    );
+    assert_eq!(
         browser_url("C:/Overlays/Title 1.html").unwrap().as_str(),
         "file:///C:/Overlays/Title%201.html"
     );
@@ -184,6 +190,22 @@ fn refresh_targets_only_the_selected_session_without_replacing_the_layer() {
     );
     assert_eq!(ui.page, Page::Studio);
     assert_eq!(ui.doc.scene().layers, before);
+    let menu = capture_studio::editor::ContextMenu {
+        x: 120,
+        y: 120,
+        source: Some(0),
+        preview: true,
+        expanded: false,
+    };
+    assert!(menu
+        .rows(&ui)
+        .iter()
+        .any(|(_, action, enabled)| *action == Action::RefreshBrowser(0) && *enabled));
+    ui.open(Page::PreviewMenu(menu));
+    assert_eq!(
+        ui.action(Action::RefreshBrowser(0), ""),
+        Effect::RefreshBrowser(7)
+    );
 }
 
 #[test]

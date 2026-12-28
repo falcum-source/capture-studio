@@ -1096,7 +1096,7 @@ impl Editor {
                 return Effect::Redraw;
             }
             RefreshBrowser(i) => {
-                if self.page != Page::LayerOptions(i) {
+                if self.page != Page::LayerOptions(i) && self.page != Page::Studio {
                     return Effect::None;
                 }
                 let Some((id, _)) = doc
