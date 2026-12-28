@@ -91,7 +91,7 @@ fn system_fonts() -> Option<&'static [ab_glyph::FontArc; 2]> {
 }
 
 pub struct Canvas {
-    meters: [meters::Strip; 2],
+    meters: [meters::Strip; 2 + crate::sound::routing::MAX_APPS],
     pub pixels: Pixmap,
     pub scale: f32,
     fonts: [FontArc; 2],

@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::APP_MIXER;
 use crate::sound::routing::{app_name, Input, MAX_APPS, TRACKS};
 
 // The mixer multiplies PCM amplitudes by the slider percentage.
@@ -475,6 +476,210 @@ impl View<'_> {
         }
     }
 
+    fn app_mixer(&mut self, ui: &Editor, doc: &Studio, r: Rect) {
+        let live = ui.live.is_some();
+        let apps = &doc.routing.apps;
+        if !doc.routing.apps_only || apps.is_empty() {
+            let cx = r.cx();
+            self.c.icon(Icon::Sliders, cx, r.y + 127., 32., ACCENT);
+            self.c.centre(
+                rect(r.x, r.y + 153., r.w, 31.),
+                "Mix individual apps",
+                18.,
+                true,
+                WHITE,
+            );
+            self.c.centre(
+                rect(r.x, r.y + 187., r.w, 26.),
+                "Adjust stream and recording levels without changing what you hear.",
+                13.,
+                false,
+                MUTED,
+            );
+            if live {
+                self.c.centre(
+                    rect(r.x, r.y + 232., r.w, 30.),
+                    "Stop capture to choose apps.",
+                    14.,
+                    true,
+                    WHITE,
+                );
+            } else {
+                self.button(
+                    rect(cx - 85., r.y + 230., 170., 36.),
+                    Some(Icon::Plus),
+                    "Choose apps",
+                    Action::AudioList(AudioEndpoint::Apps),
+                    true,
+                );
+                self.c.centre(
+                    rect(r.x, r.y + 278., r.w, 25.),
+                    "Selected apps replace desktop sound. Your mic stays separate.",
+                    13.,
+                    false,
+                    MUTED,
+                );
+            }
+            return;
+        }
+        let on = doc.device;
+        self.c.fit_text(
+            rect(r.x + 5., r.y + 42., r.w - 148., 32.),
+            if !on {
+                "App audio is off. Unmute All apps below."
+            } else if live {
+                "Live changes affect capture only."
+            } else {
+                "Stream & recording only  ·  Playback unchanged"
+            },
+            13.,
+            false,
+            if on { MUTED } else { RED },
+        );
+        if !live {
+            self.button(
+                rect(r.r() - 136., r.y + 42., 136., 32.),
+                Some(Icon::Plus),
+                "Choose apps",
+                Action::AudioList(AudioEndpoint::Apps),
+                false,
+            );
+        }
+        let step = (249. / apps.len() as f32).min(60.);
+        let track_x = r.x + (r.w * 0.39).min(227.);
+        let track_width = r.r() - 83. - track_x;
+        for (i, app) in apps.iter().enumerate() {
+            let area = rect(r.x, r.y + 80. + step * i as f32, r.w, step - 3.);
+            let cy = area.cy();
+            let active = on && !app.muted;
+            let name = app_name(&app.path);
+            let tracks = (0..TRACKS)
+                .filter(|t| app.tracks & (1 << t) != 0)
+                .map(|t| (t + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let subtitle = if app.muted {
+                "Muted".to_owned()
+            } else if tracks.is_empty() {
+                "No tracks".to_owned()
+            } else {
+                let label = if app.tracks.count_ones() == 1 {
+                    "Track"
+                } else {
+                    "Tracks"
+                };
+                format!("{label}  {tracks}")
+            };
+            self.c.round(area, RAIL, 7.);
+            self.small(
+                r.x + 19.,
+                cy,
+                if app.muted {
+                    Icon::Silent
+                } else {
+                    Icon::Speaker
+                },
+                Action::AppMute(i),
+                if app.muted {
+                    RED
+                } else if on {
+                    ACCENT
+                } else {
+                    DIM
+                },
+            );
+            self.c.fit_text(
+                rect(r.x + 40., cy - 18., track_x - r.x - 53., 20.),
+                name,
+                13.5,
+                true,
+                if active { WHITE } else { MUTED },
+            );
+            self.c.fit_text(
+                rect(r.x + 40., cy, track_x - r.x - 53., 17.),
+                &subtitle,
+                11.,
+                false,
+                if app.muted || tracks.is_empty() {
+                    RED
+                } else {
+                    MUTED
+                },
+            );
+            self.slider(
+                rect(track_x, cy - 7., track_width, 4.),
+                f32::from(app.gain) / 100.,
+                active,
+                Action::AppGain(i),
+            );
+            self.c.meter(
+                i + 2,
+                rect(track_x, cy + 8., track_width, 5.),
+                if active { ui.app_peaks[i] } else { 0 },
+                active,
+            );
+            self.c.right(
+                r.r() - 10.,
+                cy - 7.,
+                &format!("{}%", app.gain),
+                13.,
+                true,
+                if active { WHITE } else { MUTED },
+            );
+            self.c.right(
+                r.r() - 10.,
+                cy + 9.,
+                &gain_label(app.gain),
+                11.,
+                false,
+                MUTED,
+            );
+        }
+        if apps.len() <= 3 {
+            self.c.fit_text(
+                rect(r.x + 6., r.y + 275., r.w - 12., 25.),
+                if live {
+                    "Use the speaker icons to mute apps without losing their levels."
+                } else {
+                    "Use Tracks and Outputs to send different apps to your stream and recording."
+                },
+                12.5,
+                false,
+                MUTED,
+            );
+        }
+        self.c.fill(rect(r.x, r.y + 333., r.w, 1.), BORDER);
+        let cy = r.y + 357.;
+        self.small(
+            r.x + 19.,
+            cy,
+            if on { Icon::Speaker } else { Icon::Silent },
+            Action::Toggle(Toggle::Device),
+            if on { ACCENT } else { RED },
+        );
+        self.c.text(r.x + 40., cy, "All apps", 14., true, WHITE);
+        self.slider(
+            rect(track_x, cy - 7., track_width, 4.),
+            f32::from(doc.gains[0]) / 100.,
+            on,
+            Action::Gain(0),
+        );
+        self.c.meter(
+            0,
+            rect(track_x, cy + 8., track_width, 5.),
+            if on { ui.peaks[0] } else { 0 },
+            on,
+        );
+        self.c.right(
+            r.r() - 10.,
+            cy,
+            &format!("{}%", doc.gains[0]),
+            14.,
+            true,
+            if on { ACCENT } else { MUTED },
+        );
+    }
+
     pub(super) fn audio_properties(&mut self, ui: &Editor, doc: &Studio, x: f32, y: f32, w: f32) {
         if let Some(kind) = ui.audio_list {
             self.choices(ui, doc, x, y, w, kind);
@@ -487,13 +692,15 @@ impl View<'_> {
         let row = |dy| rect(x, y + dy, w, 36.);
         let field = |dy| rect(x + 164., y + dy, w - 164., 36.);
         let window = doc.app_audio().is_some();
+        let tabs = [0, APP_MIXER, 1, 2, 3];
         self.segments(
             row(0.),
-            &["Sound", "Microphone", "Tracks", "Outputs"][..if live { 2 } else { 4 }],
-            i,
-            Action::AudioTab,
+            &["Sound", "App mixer", "Microphone", "Tracks", "Outputs"][..if live { 3 } else { 5 }],
+            tabs.iter().position(|&n| n == i).unwrap_or(0),
+            |index| Action::AudioTab(tabs[index]),
         );
         match i {
+            APP_MIXER => return self.app_mixer(ui, doc, row(0.)),
             2 => return self.track_grid(doc, row(0.)),
             3 => return self.track_outputs(doc, row(0.)),
             _ => {}

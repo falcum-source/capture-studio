@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
 pub use transforms::{ContextMenu, TransformCommand};
 
+pub const APP_MIXER: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Studio,
@@ -205,6 +207,8 @@ pub enum Action {
     RetryPreview,
     ToggleCursor,
     Gain(usize),
+    AppGain(usize),
+    AppMute(usize),
     StreamCanvas(bool),
     AddOutput,
     ToggleOutput(usize),
@@ -404,6 +408,7 @@ pub struct Editor {
     pub audio_list: Option<AudioEndpoint>,
     pub audio_offset: usize,
     pub peaks: [u16; 2],
+    pub app_peaks: [u16; MAX_APPS],
     pub testing_audio: bool,
     pub performance: crate::performance::Performance,
     pub live: Option<crate::live::Live>,
@@ -499,6 +504,7 @@ impl Editor {
             audio_list: None,
             audio_offset: 0,
             peaks: [0, 0],
+            app_peaks: [0; MAX_APPS],
             testing_audio: false,
             audience: Default::default(),
             simulation: None,
@@ -552,21 +558,29 @@ impl Editor {
     /// to 6 dB per tick, without replaying missed frames. Silence
     /// and noise below the bar's −60 dB floor always clear immediately.
     pub fn update_meters(&mut self, peaks: [u16; 2], missed: u64) -> bool {
+        Self::update_bank(&mut self.peaks, peaks, missed)
+    }
+
+    pub fn update_app_meters(&mut self, peaks: [u16; MAX_APPS], missed: u64) -> bool {
+        Self::update_bank(&mut self.app_peaks, peaks, missed)
+    }
+
+    fn update_bank<const N: usize>(current: &mut [u16; N], peaks: [u16; N], missed: u64) -> bool {
         let next = std::array::from_fn(|i| {
             match peaks[i] {
                 0..=32 => 0,
                 // Ten halvings put even a full-scale peak below the floor.
                 peak if missed >= 9 => peak,
-                peak => peak.max(self.peaks[i] >> (1 + missed)),
+                peak => peak.max(current[i] >> (1 + missed)),
             }
         });
-        let changed = next != self.peaks;
-        self.peaks = next;
+        let changed = next != *current;
+        *current = next;
         changed
     }
 
-    /// Only the studio and an explicit, single-track test need their own
-    /// audio inputs. A live session supplies its peaks directly.
+    /// Studio, the app mixer and explicit input tests can meter before
+    /// capture. Live meters always read the existing session's peaks.
     pub fn meter_settings(&self) -> Option<crate::sound::Settings> {
         use crate::sound::Settings;
         if self.live.is_some() {
@@ -577,6 +591,15 @@ impl Editor {
                 if self.doc.panels.position(Panel::Mixer) != panels::Position::Hidden =>
             {
                 Settings::from_studio(&self.doc)
+            }
+            Page::Audio if self.audio_tab == APP_MIXER && self.audio_list.is_none() => {
+                let doc = self.draft.as_ref()?;
+                if !doc.routing.apps_only || doc.routing.apps.is_empty() {
+                    return None;
+                }
+                let mut s = Settings::from_studio(doc);
+                s.mic = false;
+                s
             }
             Page::Audio if self.testing_audio => {
                 let mut s = Settings::from_studio(self.draft.as_ref()?);
@@ -798,7 +821,7 @@ impl Editor {
         }
         self.audio_list = None;
         self.audio_apps.clear();
-        if page == Page::LiveAudio {
+        if page == Page::LiveAudio && self.audio_tab != APP_MIXER {
             self.audio_tab = self.audio_tab.min(1);
         }
         self.dropdown = None;
@@ -1072,6 +1095,7 @@ impl Editor {
                     | Events
                     | Chat
                     | Mixer(_)
+                    | AppMute(_)
                     | AudioTab(_)
                     | Suppression(_)
                     | SelectScene(_)
@@ -1222,7 +1246,7 @@ impl Editor {
             }
             PreviewSize(v) => doc.preview_lines = v,
             Mixer(i) => {
-                self.audio_tab = i.min(1);
+                self.audio_tab = if i == APP_MIXER { i } else { i.min(1) };
                 self.open(if self.live.is_some() {
                     Page::LiveAudio
                 } else {
@@ -1231,12 +1255,24 @@ impl Editor {
                 return Effect::Redraw;
             }
             AudioTab(i) => {
-                if i > 3 || (self.live.is_some() && i > 1) {
+                if i != APP_MIXER && (i > 3 || (self.live.is_some() && i > 1)) {
                     return Effect::None;
                 }
                 self.audio_tab = i;
                 self.audio_list = None;
                 return Effect::Redraw;
+            }
+            AppMute(i) => {
+                if !doc.routing.apps_only
+                    || self.audio_tab != APP_MIXER
+                    || !matches!(self.page, Page::Audio | Page::LiveAudio)
+                {
+                    return Effect::None;
+                }
+                let Some(app) = doc.routing.apps.get_mut(i) else {
+                    return Effect::None;
+                };
+                app.muted = !app.muted;
             }
             InputTrack(source, track) if draft && self.page == Page::Audio => {
                 doc.routing.toggle(source, track);
@@ -1268,6 +1304,9 @@ impl Editor {
                 return Effect::Redraw;
             }
             AudioBack => {
+                if self.audio_list == Some(AudioEndpoint::Apps) && !doc.routing.apps.is_empty() {
+                    self.audio_tab = APP_MIXER;
+                }
                 self.audio_list = None;
                 self.focus = None;
                 return Effect::Redraw;
@@ -1299,10 +1338,7 @@ impl Editor {
                     if let Some(pos) = apps.iter().position(|a| a.path == *path) {
                         apps.remove(pos);
                     } else if apps.len() < MAX_APPS {
-                        apps.push(Application {
-                            path: path.clone(),
-                            tracks: 1,
-                        });
+                        apps.push(Application::new(path.clone()));
                     }
                     return Effect::Redraw;
                 }
@@ -1871,7 +1907,7 @@ impl Editor {
             }
             Recordings => return Effect::Recordings,
             Repair => return Effect::Repair,
-            Gain(_) | Resize(_) | Field(_) => return Effect::None,
+            Gain(_) | AppGain(_) | Resize(_) | Field(_) => return Effect::None,
         }
         doc.normalise();
         if draft {
@@ -1963,7 +1999,7 @@ impl Editor {
         }
         if matches!(
             a,
-            Action::Gain(_) | Action::Style(_) | Action::ChoiceScrollbar
+            Action::Gain(_) | Action::AppGain(_) | Action::Style(_) | Action::ChoiceScrollbar
         ) {
             let Some(mut from) = self.area_in(panel, a) else {
                 return false;
@@ -2119,6 +2155,15 @@ impl Editor {
                     StyleSlider::Text => doc.appearance.scale = 80 + (ratio * 60.).round() as u8,
                     StyleSlider::Darkness => doc.appearance.darkness = value,
                     StyleSlider::Transparency => doc.appearance.transparency = value,
+                }
+            }
+            Some(Drag::Control {
+                action: Action::AppGain(i),
+                from,
+            }) => {
+                let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
+                if let Some(app) = doc.routing.apps.get_mut(*i) {
+                    app.gain = (((x - from.x) / from.w).clamp(0., 1.) * 100.).round() as u8;
                 }
             }
             Some(Drag::Control {

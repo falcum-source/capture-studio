@@ -131,7 +131,7 @@ impl Editor {
             || self.selected.is_none()
             || matches!(
                 self.focus,
-                Some(Action::Gain(_) | Action::Style(_) | Action::Field(_))
+                Some(Action::Gain(_) | Action::AppGain(_) | Action::Style(_) | Action::Field(_))
             )
         {
             return false;

@@ -69,16 +69,16 @@ fn legacy_defaults_and_invalid_track_numbers() {
     doc.routing.apps_only = true;
     doc.routing.apps = vec![
         Application {
-            path: "game.exe".into(),
             tracks: 255,
+            ..Application::new("game.exe".into())
         },
         Application {
-            path: "GAME.exe".into(),
             tracks: 0,
+            ..Application::new("GAME.exe".into())
         },
         Application {
-            path: "".into(),
             tracks: 255,
+            ..Application::new("".into())
         },
     ];
     doc.outputs.streams[0].track = TRACKS;
@@ -228,6 +228,8 @@ fn app_picker_track_grid_twitch_and_disk_survive_restart_and_cancel() {
     click(&mut ui, &mut c, AudioPick(0));
     assert_eq!(ui.draft.as_ref().unwrap().routing.apps.len(), 5);
     click(&mut ui, &mut c, AudioBack);
+    assert_eq!(ui.audio_tab, capture_studio::editor::APP_MIXER);
+    click(&mut ui, &mut c, AudioTab(0));
     click(&mut ui, &mut c, DesktopForWindow(true));
     assert!(!ui.draft.as_ref().unwrap().routing.apps_only);
     ui.action(Close, "");
@@ -243,4 +245,116 @@ fn app_picker_track_grid_twitch_and_disk_survive_restart_and_cancel() {
     ] {
         assert_eq!(ui.action(action, ""), Effect::None);
     }
+}
+
+#[test]
+fn capture_faders_scale_only_assigned_apps_and_keep_monitor_and_alerts_separate() {
+    use capture_studio::sound::{routing::AppLevels, AppPeaks, Pcm, Peaks};
+    let mut doc = Studio::read(
+        r#"{"device":true,"mic":true,"routing":{"apps_only":true,"apps":[{"path":"game.exe","tracks":3},{"path":"music.exe","tracks":1}]}}"#,
+        || panic!(),
+    );
+    let levels = AppLevels::default();
+    levels.store(&doc.routing);
+    assert_eq!(levels.load(), [100, 100, 0, 0, 0, 0]);
+    doc.gains = [75, 50];
+    doc.routing.apps[0].gain = 33;
+    doc.routing.apps[1].gain = 60;
+    let s = Settings::from_studio(&doc);
+    let mut mixes = Mixes::new(&[0, 1, 2]);
+    let mut mixer = Mixer::default();
+    let apps = AppPeaks::default();
+    let master = Peaks::default();
+    for mute in [false, true, false] {
+        doc.routing.apps[1].muted = mute;
+        levels.store(&doc.routing);
+        let trim = levels.load();
+        let mut queue = Pcm::default();
+        for (i, wave) in [10000, 20000].into_iter().enumerate() {
+            let block = [wave; SAMPLES];
+            let peak = mixer.route_app(block, s, doc.routing.apps[i].tracks, &mut mixes, trim[i]);
+            apps.add_channel(i, peak);
+            queue.push(&block);
+            assert_eq!(
+                mixer.meter_source(0, &mut queue, s, &master, trim[i]),
+                Some(peak)
+            );
+        }
+        let music = if mute { 0 } else { 9000 };
+        assert_eq!(apps.read(), [2475, music, 0, 0, 0, 0]);
+        assert_eq!(master.read(), [music.max(2475), 0]);
+        mixer.route_mic([400; SAMPLES], s, 3, &mut mixes, |voice| {
+            assert_eq!(*voice, [200; SAMPLES])
+        });
+        mixes.add(7, &[75; SAMPLES], 100);
+        let tracks = mixes.drain().collect::<Vec<_>>();
+        assert_eq!(tracks[0].1, [2750 + music as i16; SAMPLES]);
+        assert_eq!(tracks[1].1, [2750; SAMPLES]);
+        assert_eq!(tracks[2].1, [75; SAMPLES]);
+    }
+    // Keep headroom until the complete sum, even for four roots per app.
+    for _ in 0..MAX_APPS * 4 {
+        mixer.route_app([i16::MIN; SAMPLES], s, 1, &mut mixes, 100);
+    }
+    assert_eq!(mixes.drain().next().unwrap().1, [i16::MIN; SAMPLES]);
+}
+
+#[test]
+fn app_rows_edit_draft_then_work_live_without_changing_routing() {
+    use capture_studio::editor::APP_MIXER;
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.device = true;
+    ui.doc.mic = true;
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::Audio);
+    click(&mut ui, &mut c, Action::AudioTab(APP_MIXER));
+    assert!(ui.meter_settings().is_none());
+    ui.set_audio_apps((0..MAX_APPS).map(|i| format!("track{i}.exe")).collect());
+    click(&mut ui, &mut c, Action::AudioList(AudioEndpoint::Apps));
+    for i in 0..MAX_APPS {
+        click(&mut ui, &mut c, Action::AudioPick(i));
+    }
+    click(&mut ui, &mut c, Action::AudioBack);
+    assert!(!ui.meter_settings().unwrap().mic);
+    for i in 0..MAX_APPS {
+        ui.render(&mut c);
+        let slider = ui.area(Action::AppGain(i)).unwrap();
+        assert!(ui.press(
+            Action::AppGain(i),
+            slider.x + slider.w * (i + 1) as f32 / 10.,
+            slider.cy()
+        ));
+        ui.finish_drag();
+        assert_eq!(
+            ui.draft.as_ref().unwrap().routing.apps[i].gain,
+            (i as u8 + 1) * 10
+        );
+        assert!(c.repaint_meter(2 + i, 18000).is_some());
+        click(&mut ui, &mut c, Action::AppMute(i));
+    }
+    assert!(ui.doc.routing.apps.is_empty());
+    let saved = Studio::read(
+        &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
+        || panic!(),
+    );
+    assert!(saved.routing.apps.iter().all(|a| a.muted && a.tracks == 1));
+    let mut ui = Editor::new(saved);
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.action(Action::Mixer(APP_MIXER), "");
+    ui.render(&mut c);
+    assert_eq!(ui.page, Page::LiveAudio);
+    assert!(ui.draft.is_none() && ui.meter_settings().is_none());
+    assert!(ui.area(Action::AudioList(AudioEndpoint::Apps)).is_none());
+    assert_eq!(ui.action(Action::AppMute(5), ""), Effect::Persist);
+    assert_eq!(ui.doc.routing.apps[5].level(), 60);
+    let gain = ui.area(Action::AppGain(5)).unwrap();
+    assert!(ui.press(Action::AppGain(5), gain.cx(), gain.cy()));
+    ui.finish_drag();
+    assert_eq!(ui.doc.routing.apps[5].level(), 50);
+    assert!(ui.doc.routing.apps[0].muted);
+    assert_eq!(ui.doc.gains, [100, 100]);
+    assert_eq!(ui.action(Action::AppMute(MAX_APPS), ""), Effect::None);
+    ui.action(Action::AudioTab(1), "");
+    ui.render(&mut c);
+    assert!(c.repaint_meter(7, 12000).is_none());
 }
