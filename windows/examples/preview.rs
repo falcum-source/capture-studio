@@ -26,6 +26,7 @@ fn main() {
         ),
         ("audio", 980, 600, Page::Audio),
         ("audio-apps", 756, 512, Page::Audio),
+        ("audio-mixer", 756, 512, Page::Audio),
         ("audio-tracks", 756, 512, Page::Audio),
         ("audio-outputs", 756, 512, Page::Audio),
         ("mic", 980, 600, Page::Audio),
@@ -230,7 +231,7 @@ fn main() {
                 .to_vec(),
             );
             ui.action(Action::AudioList(AudioEndpoint::Apps), "");
-            for i in 0..3 {
+            for i in 0..if name == "audio-mixer" { 6 } else { 3 } {
                 ui.action(Action::AudioPick(i), "");
             }
             if name != "audio-apps" {
@@ -248,6 +249,17 @@ fn main() {
                     ui.action(Action::AudioTab(3), "");
                     ui.action(Action::VodTrack(1, Some(1)), "");
                     ui.action(Action::OutputTrack(0, 1), "");
+                }
+                if name == "audio-mixer" {
+                    ui.action(Action::AudioTab(capture_studio::editor::APP_MIXER), "");
+                    let doc = ui.draft.as_mut().unwrap();
+                    doc.device = true;
+                    for (app, gain) in doc.routing.apps.iter_mut().zip([84, 72, 28, 60, 45, 92]) {
+                        app.gain = gain;
+                    }
+                    doc.routing.apps[3].muted = true;
+                    ui.app_peaks = [10758, 4381, 2011, 0, 842, 11953];
+                    ui.peaks[0] = 14678;
                 }
             }
             ui.doc = Studio::read("", || 1);

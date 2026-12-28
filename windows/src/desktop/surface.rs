@@ -235,7 +235,7 @@ pub(super) unsafe fn region(
 pub(super) unsafe fn meters(
     hwnd: HWND,
     canvas: &mut Canvas,
-    peaks: [u16; 2],
+    peaks: impl IntoIterator<Item = u16>,
     pixels: &mut Vec<u8>,
     composed: bool,
 ) -> bool {
