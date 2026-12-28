@@ -208,7 +208,7 @@ impl View<'_> {
         let mut right = bar.r() - 12.;
         if live.active(Mode::Stream) {
             // Keep the private feed reachable even if the user closed Controls.
-            let private = ui.doc.audience_options().chat
+            let filtered = ui.doc.audience_options().chat
                 && !ui.doc.audience.overlay.simulcast
                 && ui.simulcast();
             right -= 76.;
@@ -219,12 +219,16 @@ impl View<'_> {
                 Action::Chat,
                 false,
             );
-            if private {
+            if filtered {
                 right -= 184.;
                 self.button(
                     rect(right, bar.y + 2., 178., bar.h - 4.),
                     None,
-                    "Chat preview only · Filtering",
+                    if ui.youtube_chat() {
+                        "Chat on YouTube · Filtering"
+                    } else {
+                        "Chat preview only · Filtering"
+                    },
                     Action::Audience(crate::audience::Command::ChatFilters),
                     false,
                 );

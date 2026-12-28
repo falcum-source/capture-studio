@@ -121,10 +121,18 @@ pub(super) struct Pending {
     pub result: Receiver<Result<(), String>>,
 }
 
-pub(super) type Banners = (Receiver<crate::watch::Banner>, Sender<()>);
+pub(super) type Banners = (
+    Receiver<Option<capture_studio::audience::StreamTiles>>,
+    Sender<()>,
+);
 
 impl Workers {
-    fn audience(&mut self, doc: &Studio, network: &Arc<Network>) -> Option<Banners> {
+    fn audience(
+        &mut self,
+        doc: &Studio,
+        groups: &[Group],
+        network: &Arc<Network>,
+    ) -> Option<Banners> {
         if !doc.audience.configured() {
             return None;
         }
@@ -134,10 +142,10 @@ impl Workers {
         let pending = rx.clone();
         let (request, frames) = bounded(1);
         let settings = doc.audience.clone();
-        let simulcast = capture_studio::audience::simulcast(doc);
+        let routing = capture_studio::audience::OverlayRouting::new(doc, groups);
         if self
             .start("audience", move || {
-                crate::watch::produce(shared, settings, simulcast, tx, pending, frames, network)
+                crate::watch::produce(shared, settings, routing, tx, pending, frames, network)
             })
             .is_err()
         {
@@ -280,7 +288,7 @@ impl Workers {
                 if self.state.control.stop.load(Relaxed) {
                     return Err("Capture has stopped.".into());
                 }
-                self.banners = self.audience(doc, network);
+                self.banners = self.audience(doc, groups, network);
             }
         }
         for start in triggers {

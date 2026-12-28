@@ -7,6 +7,8 @@ mod desk;
 mod stats;
 pub use stats::Stats;
 mod preview;
+mod routing;
+pub use routing::{OverlayRouting, StreamTiles};
 mod simulation;
 pub use desk::{Command, Desk, Tab};
 pub use simulation::Simulation;
@@ -382,13 +384,13 @@ impl Board {
         self.overlay_display(settings, simulcast, false, now)
     }
 
-    /// The live preview and encoder share one render. A private simulcast can
-    /// still show chat locally, but must never trigger alerts or their audio.
+    /// Render chat for the preview or an independent YouTube output without
+    /// enabling alerts and their audio on protected simulcasts.
     pub fn overlay_display(
         &mut self,
         settings: &Settings,
         simulcast: bool,
-        preview: bool,
+        need_chat: bool,
         now: Instant,
     ) -> Option<Display> {
         let options = settings.overlay;
@@ -416,7 +418,7 @@ impl Board {
             .iter()
             .rev()
             .filter(|l| l.recent && style.visible(l, now));
-        if (allowed || preview) && options.chat {
+        if (allowed || need_chat) && options.chat {
             messages.extend(visible.by_ref().take(style.messages).cloned());
         }
         if self.showing.is_none() && messages.is_empty() {

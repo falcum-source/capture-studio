@@ -61,7 +61,7 @@ pub struct Live {
     pub changing: bool,
     pub groups: Vec<Group>,
     pub tier: usize,
-    pub simulcast: bool,
+    pub overlays: crate::audience::OverlayRouting,
     pub replay: usize,
     // These are the connected endpoints and open file formats. Never
     // reconstruct them from settings edited since this capture started.
@@ -69,6 +69,7 @@ pub struct Live {
 }
 impl Live {
     pub fn new(mode: Mode, plan: &Studio) -> Self {
+        let groups = plan.groups();
         Self {
             mode,
             started: false,
@@ -92,9 +93,9 @@ impl Live {
             full: mode == Mode::Record || (mode == Mode::Stream && plan.full),
             buffer_only_start: mode == Mode::Buffer,
             changing: false,
-            groups: plan.groups(),
+            overlays: crate::audience::OverlayRouting::new(plan, &groups),
+            groups,
             tier: plan.tier,
-            simulcast: crate::audience::simulcast(plan),
             replay: plan.replay,
             current: plan.outputs.clone(),
         }
@@ -195,7 +196,7 @@ impl Live {
 
     pub fn reconfigure(&mut self, plan: &Studio) {
         self.groups = plan.groups();
-        self.simulcast = crate::audience::simulcast(plan);
+        self.overlays = crate::audience::OverlayRouting::new(plan, &self.groups);
         self.buffer_only_start &= plan.replay != 0;
         self.current.clone_from(&plan.outputs);
         self.replay = plan.replay;

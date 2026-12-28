@@ -728,6 +728,14 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let monitor = state.clone();
     workers.start("heat", move || temperature(monitor))?;
     let mut audience_warning = false;
+    let mut warn_overlay = || {
+        if !audience_warning {
+            audience_warning = true;
+            let _ = state.notes.try_send(
+                "This GPU can’t add chat on every output. The private feed stays available.".into(),
+            );
+        }
+    };
     let mut transition = None;
     let timer = capture_studio::pacing::CaptureTimer::default();
     let mut last_pace = fps;
@@ -816,14 +824,13 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             let _ = request.try_send(());
             ready
         }) {
-            for video in &mut videos {
+            for (video, group) in videos.iter_mut().zip(&groups) {
+                let pixels = tile.as_ref().and_then(|frame| frame.for_group(group));
                 if video
-                    .audience(tile.clone(), transition.as_ref().map(|t| &t.switch))
+                    .audience(pixels, transition.as_ref().map(|t| &t.switch))
                     .is_err()
-                    && !audience_warning
                 {
-                    audience_warning = true;
-                    let _=state.notes.try_send("This GPU can’t add chat on every output. The private feed stays available.".into());
+                    warn_overlay();
                 }
             }
         }
@@ -872,6 +879,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             if video.frame(tick, &tracks, changed, hot, mix).is_err() {
                 error = Some("The GPU could not encode this layout. Try fewer visible layers.");
                 break 'capture;
+            }
+            if video.overlay_failed() {
+                warn_overlay();
             }
         }
         state.preview.publish(&tracks);

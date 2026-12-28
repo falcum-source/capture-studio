@@ -70,8 +70,7 @@ struct LayerView {
     saturation: u8,
 }
 
-// Two transient, opaque NV12 surfaces. Blending completed pictures gives the
-// same result at overlapping layers, on empty canvases and on black bars.
+// Opaque NV12 intermediate for a transition or an extra compositing pass.
 struct Surface {
     input: LayerView,
     output: ID3D11VideoProcessorOutputView,
@@ -144,6 +143,8 @@ pub struct Processor {
     saturation: Option<D3D11_VIDEO_PROCESSOR_FILTER_RANGE>,
     filters: [(f32, u8); MAX_INPUTS],
     mix: Option<Mix>,
+    scratch: [Option<Surface>; 2],
+    pub(crate) overlay_failed: bool,
     cursor_disabled: bool,
     output: Vec<ID3D11VideoProcessorOutputView>,
     inputs: Inputs,
@@ -273,6 +274,8 @@ impl Processor {
                     && caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ALPHA_STREAM.0 as u32
                         != 0,
                 mix: None,
+                scratch: [None, None],
+                overlay_failed: false,
                 cursor_disabled: false,
                 output,
                 inputs: Inputs::new(buffers)?,
@@ -323,8 +326,20 @@ impl Processor {
         let opaque_base = matches!(scene.first(), Some(Artwork::Video(i, _, fx))
             if fx.opacity == 100 && plan.targets.iter().any(|(index, target)|
                 index == i && target.kind() != capture_studio::editor::SourceList::Browser));
-        if scene.len() + usize::from(!opaque_base) > self.max_inputs as usize {
-            return Err(E_NOTIMPL.into());
+        let required = scene.len() + usize::from(!opaque_base);
+        let limit = self.max_inputs as usize;
+        if required > limit {
+            let live = scene
+                .iter()
+                .filter(|l| matches!(l, Artwork::Live(..)))
+                .count();
+            if limit < 2 || required - live > limit {
+                return Err(E_NOTIMPL.into());
+            }
+            // Preflight extra passes before committing the new scene.
+            for pass in crate::visual_stack::passes(required, limit).filter(|p| !p.last) {
+                self.scratch_surface(pass.index)?;
+            }
         }
         self.prepare_scene(scene)
     }
@@ -387,6 +402,7 @@ impl Processor {
     pub(crate) fn apply_scene(&mut self, prepared: PreparedScene) {
         self.blur.clear();
         self.layers = prepared.0;
+        self.overlay_failed = false;
         self.live = [None, None];
         self.cache.clear();
         self.current.fill(false);
@@ -399,14 +415,6 @@ impl Processor {
             }
         }
         let Some(tiles) = tiles else { return Ok(()) };
-        let mut used = self.layers.iter().flatten().count()
-            + scene
-                .iter()
-                .filter(|l| matches!(l, Artwork::Video(..)))
-                .count();
-        if !matches!(scene.first(), Some(Artwork::Video(..))) {
-            used += 1;
-        }
         for (i, layer) in scene.iter().enumerate() {
             let Artwork::Live(feed, position, fx) = layer else {
                 continue;
@@ -417,9 +425,6 @@ impl Processor {
                 else {
                     continue;
                 };
-                if used >= self.max_inputs as usize {
-                    return Err(E_NOTIMPL.into());
-                }
                 let view = self.live_view(*feed, &tile.bitmap)?;
                 let mut layer = LayerView {
                     view,
@@ -431,7 +436,6 @@ impl Processor {
                 };
                 self.blur_tile(Slot::Live(i), &mut layer, &tile.bitmap, *fx)?;
                 self.layers[i] = Some(layer);
-                used += 1;
             }
         }
         Ok(())
@@ -574,43 +578,62 @@ impl Processor {
         self.cache.clear();
     }
 
+    fn surface(&self) -> Result<Surface> {
+        let td = texture_desc(
+            self.q.width,
+            self.q.height,
+            DXGI_FORMAT_NV12,
+            D3D11_BIND_RENDER_TARGET,
+        );
+        let mut tex = None;
+        let mut output = None;
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        unsafe {
+            self.device.CreateTexture2D(&td, None, Some(&mut tex))?;
+            let tex = tex.as_ref().ok_or(E_FAIL)?;
+            self.vd.CreateVideoProcessorOutputView(
+                tex,
+                &self.enumerator,
+                &desc,
+                Some(&mut output),
+            )?;
+        }
+        let full = rect([0, 0, self.q.width as i32, self.q.height as i32]);
+        let input = LayerView {
+            view: self.view(&tex.ok_or(E_FAIL)?)?,
+            source: full,
+            dest: full,
+            orientation: Orientation::IDENTITY,
+            alpha: 1.,
+            saturation: 100,
+        };
+        Ok(Surface {
+            input,
+            output: output.ok_or(E_FAIL)?,
+            artwork: Vec::new(),
+        })
+    }
+
+    fn scratch_surface(&mut self, pass: usize) -> Result<&Surface> {
+        // Alternate targets so a pass never samples its own output.
+        let slot = pass % 2;
+        if self.scratch[slot].is_none() {
+            self.scratch[slot] = Some(self.surface()?);
+        }
+        Ok(self.scratch[slot].as_ref().unwrap())
+    }
+
     pub fn begin_switch(&mut self, switch: &Switch, tiles: crate::watch::Banner) -> Result<()> {
         self.mix = None;
         if !self.can_mix {
             return Err(E_NOTIMPL.into());
         }
         let surface = |snapshot: &Snapshot| -> Result<Surface> {
-            let td = texture_desc(
-                self.q.width,
-                self.q.height,
-                DXGI_FORMAT_NV12,
-                D3D11_BIND_RENDER_TARGET,
-            );
-            let mut tex = None;
-            let mut output = None;
-            let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            };
-            unsafe {
-                self.device.CreateTexture2D(&td, None, Some(&mut tex))?;
-                let tex = tex.as_ref().ok_or(E_FAIL)?;
-                self.vd.CreateVideoProcessorOutputView(
-                    tex,
-                    &self.enumerator,
-                    &desc,
-                    Some(&mut output),
-                )?;
-            }
-            let full = rect([0, 0, self.q.width as i32, self.q.height as i32]);
-            let input = LayerView {
-                view: self.view(&tex.ok_or(E_FAIL)?)?,
-                source: full,
-                dest: full,
-                orientation: Orientation::IDENTITY,
-                alpha: 1.,
-                saturation: 100,
-            };
+            let mut surface = self.surface()?;
+            let full = surface.input.dest;
             let mut artwork = Vec::with_capacity(snapshot.planes.len());
             let side = usize::from(self.q.width < self.q.height);
             for (p, plane) in snapshot.planes.iter().enumerate() {
@@ -624,11 +647,8 @@ impl Processor {
                 let bitmap = plane.art.as_ref().map(|(p, _)| p);
                 artwork.push(bitmap.map(|p| self.upload(p, full)).transpose()?);
             }
-            Ok(Surface {
-                input,
-                output: output.ok_or(E_FAIL)?,
-                artwork,
-            })
+            surface.artwork = artwork;
+            Ok(surface)
         };
         let surfaces = [surface(&switch.scenes[0])?, surface(&switch.scenes[1])?];
         self.mix = Some(Mix {
@@ -836,11 +856,20 @@ impl Processor {
             }
             pair.push(input, false);
         }
-        // Both intermediates are already video-range 709. Restore the normal
-        // input settings even if the driver rejects this optional pass.
+        self.blit_nv12(pair, output, 2)
+    }
+
+    // Intermediates are already video-range 709. Restore the normal input
+    // settings even if the driver rejects the pass.
+    fn blit_nv12(
+        &mut self,
+        batch: Batch,
+        output: &ID3D11VideoProcessorOutputView,
+        inputs: u32,
+    ) -> Result<()> {
         unsafe {
             let set = |this: &Self, space| {
-                for slot in 0..2 {
+                for slot in 0..inputs {
                     this.vc.VideoProcessorSetStreamColorSpace(
                         &this.processor,
                         slot,
@@ -849,7 +878,7 @@ impl Processor {
                 }
             };
             set(self, (1 << 2) | (1 << 4));
-            let result = self.blit(pair, output);
+            let result = self.blit(batch, output);
             set(self, 1 << 2);
             result
         }
@@ -885,6 +914,7 @@ impl Processor {
         }
         let canvas = self.canvas();
         let mut batch = Batch::new();
+        let mut live = [false; MAX_INPUTS];
         for (i, layer) in scene.iter().enumerate() {
             if let Artwork::Video(id, position, fx) = layer {
                 if let Some(screen) = tracks
@@ -903,11 +933,69 @@ impl Processor {
                 }
             } else if let Some(view) = &self.layers[i] {
                 self.overlay(&mut batch, view.clone());
+                live[batch.count - 1] = matches!(layer, Artwork::Live(..));
             }
         }
-        self.blit(batch, &output)?;
+        use crate::visual_stack::{compose, Composition};
+        match compose(
+            self.max_inputs as usize,
+            &batch.cursors[..batch.count],
+            &live[..batch.count],
+            || !self.overlay_failed && self.blit_layers(&batch, &output).is_ok(),
+        ) {
+            Composition::SinglePass => self.blit(batch, &output)?,
+            Composition::Composited => {}
+            Composition::WithoutOverlays => {
+                self.overlay_failed = true;
+                let mut base = Batch::new();
+                for (i, image) in batch.images.into_iter().flatten().enumerate() {
+                    if !live[i] {
+                        base.push(image, batch.cursors[i]);
+                    }
+                }
+                self.blit(base, &output)?;
+            }
+        }
         self.current[index] = true;
         Ok(Some(sample))
+    }
+
+    /// Only needed when even dropping optional pointer sprites cannot fit
+    /// the visible layers. Never read a captured pixel back to the CPU.
+    fn blit_layers(
+        &mut self,
+        batch: &Batch,
+        output: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
+        let mut images = batch
+            .images
+            .iter()
+            .zip(&batch.cursors)
+            .filter_map(|(image, cursor)| image.as_ref().filter(|_| !*cursor));
+        let count = images.clone().count();
+        let mut previous = None;
+        for pass in crate::visual_stack::passes(count, self.max_inputs as usize) {
+            let mut layers = Batch::new();
+            if let Some(base) = previous.take() {
+                layers.push(base, false);
+            }
+            for image in images.by_ref().take(pass.layers) {
+                layers.push(image.clone(), false);
+            }
+            let target = if pass.last {
+                output.clone()
+            } else {
+                let surface = self.scratch_surface(pass.index)?;
+                previous = Some(surface.input.clone());
+                surface.output.clone()
+            };
+            if pass.index == 0 {
+                self.blit(layers, &target)?;
+            } else {
+                self.blit_nv12(layers, &target, 1)?;
+            }
+        }
+        Ok(())
     }
 
     fn blit(&mut self, mut batch: Batch, output: &ID3D11VideoProcessorOutputView) -> Result<()> {

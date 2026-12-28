@@ -633,7 +633,7 @@ fn subscriptions_gifts_and_raids_use_the_existing_designer_rules() {
 
 #[test]
 fn live_messages_reach_the_dock_and_both_canvases_but_only_permitted_outputs() {
-    use capture_studio::audience::{simulcast, Tiles};
+    use capture_studio::audience::{OverlayRouting, Tiles};
     use std::sync::Arc;
 
     let (connection, _server, mut socket) = setup(None, false);
@@ -683,20 +683,25 @@ fn live_messages_reach_the_dock_and_both_canvases_but_only_permitted_outputs() {
         ui.doc.outputs.streams[0].site = if twitch { 1 } else { 2 };
         ui.doc.audience.overlay.simulcast = consent;
         let settings = ui.doc.audience_settings();
-        let multi = simulcast(&ui.doc);
-        let display = connection.board.lock().unwrap().overlay_display(
+        let groups = ui.doc.groups();
+        let routes = OverlayRouting::new(&ui.doc, &groups);
+        let display = routes.display(
+            &mut connection.board.lock().unwrap(),
             &settings,
-            multi,
             preview,
             Instant::now(),
         );
         let next = display.map(|d| Arc::new(Tiles::new(&d, None)));
         ui.live_tiles = next.clone().filter(|_| preview);
-        let video = next.and_then(|t| t.into_stream(settings.overlay, multi));
-        assert_eq!(video.is_some(), published);
-        for side in 0..2 {
+        let video = next
+            .and_then(|t| routes.publish(t, settings.overlay))
+            .unwrap();
+        for (side, group) in groups.iter().enumerate() {
             assert_eq!(draw(&ui, side), preview);
-            if let Some(tiles) = &video {
+            let pixels = video.for_group(group);
+            // The portrait YouTube stream is independent of the wide Twitch video.
+            assert_eq!(pixels.is_some(), side == 1 || published);
+            if let Some(tiles) = pixels {
                 let (w, h) = [(640, 360), (360, 640)][side];
                 let pos = ui.doc.scene().layers[0].positions[side];
                 let tile = tiles.get(Feed::Chat).unwrap();

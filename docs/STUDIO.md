@@ -410,7 +410,15 @@ Keep Streamer.bot running. With the editor preview on and **Chat overlay** visib
 
 Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed at the latest message so earlier test messages won’t go on air. Send a new message after going live to check the connection.
 
-To show messages to viewers, add **Sources → + → Chat overlay**, turn on its eye and place it above your video on the canvas you stream. For a Twitch simulcast, **Chat preview only · Filtering** in the top bar opens the sharing controls. Chat still appears locally. Review the platform rules before enabling **Allow combined overlays on Twitch simulcasts** to share chat and alerts. Two YouTube outputs can show chat without that switch, even with Streamer.bot or a Twitch account connected.
+To show messages to viewers, add **Sources → + → Chat overlay**, turn on its eye and place it above your game on the canvas you stream. Send a new message after going live and wait for any stream delay. You can close the preview without hiding chat on the stream.
+
+When streaming to Twitch and YouTube together, check the top bar. Click either label to open **Filtering**.
+
+- **Chat on YouTube · Filtering** means a YouTube output has its own video and a visible chat source. The chat can include both platforms, subject to your chat filters. Twitch and any output sharing its video stay clear of chat.
+- **Chat preview only · Filtering** means chat stays local. If YouTube uses the same video as Twitch, change the YouTube bitrate under **Settings → Multistream → Edit → Video settings**. Save and restart streaming when ready. A different video format needs another encoder. Check **Settings → PC check** first.
+- Alerts and their sounds stay off during protected Twitch simulcasts. Review the platform rules before enabling **Allow combined overlays on Twitch simulcasts**. That sends the visible overlays to Twitch too.
+
+Two YouTube outputs can show chat without that switch, even with Streamer.bot or a Twitch account connected. A recording or replay sharing a stream’s video includes the same chat.
 
 **Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
 

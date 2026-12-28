@@ -1,5 +1,5 @@
-//! Order a video/foreground pair with DirectComposition's AddVisual semantics.
-//! Keep the insertion calls testable without a window or a screen capture.
+//! Layer ordering for DirectComposition preview and D3D11 video output.
+//! Keep both paths testable without a window or a screen capture.
 pub(crate) fn attach<V, E>(
     base: &V,
     foreground: Option<&V>,
@@ -14,9 +14,102 @@ pub(crate) fn attach<V, E>(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Composition {
+    SinglePass,
+    Composited,
+    WithoutOverlays,
+}
+
+/// Drop optional pointer sprites before spending another pass on chat.
+/// A rejected pass must never cause us to drop a regular image or mask.
+pub(crate) fn compose(
+    limit: usize,
+    cursors: &[bool],
+    live: &[bool],
+    extra_passes: impl FnOnce() -> bool,
+) -> Composition {
+    if cursors.len() <= limit
+        || !live.contains(&true)
+        || cursors.iter().filter(|&&c| !c).count() <= limit
+    {
+        Composition::SinglePass
+    } else if limit >= 2 && extra_passes() {
+        Composition::Composited
+    } else {
+        Composition::WithoutOverlays
+    }
+}
+
+pub(crate) struct Pass {
+    pub index: usize,
+    pub layers: usize,
+    pub last: bool,
+}
+
+/// The first pass has the full input budget. Subsequent passes reserve
+/// slot zero for the previous opaque picture, keeping source order intact.
+pub(crate) fn passes(mut remaining: usize, limit: usize) -> impl Iterator<Item = Pass> {
+    assert!(limit >= 2);
+    (0..).map_while(move |index| {
+        if remaining == 0 {
+            return None;
+        }
+        let layers = remaining.min(limit - usize::from(index != 0));
+        remaining -= layers;
+        Some(Pass {
+            index,
+            layers,
+            last: remaining == 0,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_camera_and_chat_fit_a_two_input_processor_in_order() {
+        let mut layers = ["game", "camera", "chat"].into_iter();
+        let mut picture = Vec::new();
+        for pass in passes(3, 2) {
+            picture.extend(layers.by_ref().take(pass.layers));
+            if pass.last {
+                assert_eq!(picture, ["game", "camera", "chat"]);
+            } else {
+                assert_eq!(picture, ["game", "camera"]);
+            }
+        }
+        for limit in 2..=8 {
+            for count in 1..=16 {
+                let mut total = 0;
+                for pass in passes(count, limit) {
+                    assert!(pass.layers > 0);
+                    assert!(pass.layers + usize::from(pass.index > 0) <= limit);
+                    total += pass.layers;
+                    assert_eq!(pass.last, total == count);
+                }
+                assert_eq!(total, count);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_real_layer_overflow_uses_the_extra_pass_and_failure_preserves_capture() {
+        use Composition::*;
+        let chat = [false, false, true];
+        let no_cursor = [false; 3];
+        assert_eq!(compose(3, &no_cursor, &chat, || panic!()), SinglePass);
+        assert_eq!(
+            compose(2, &[false, true, false], &chat, || panic!()),
+            SinglePass
+        );
+        assert_eq!(compose(2, &no_cursor, &chat, || true), Composited);
+        assert_eq!(compose(2, &no_cursor, &chat, || false), WithoutOverlays);
+        assert_eq!(compose(1, &no_cursor, &chat, || panic!()), WithoutOverlays);
+        assert_eq!(compose(2, &no_cursor, &[false; 3], || panic!()), SinglePass);
+    }
 
     #[derive(Debug, Copy, Clone, PartialEq, Eq)]
     enum Layer {

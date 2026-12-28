@@ -200,8 +200,11 @@ impl View<'_> {
                     self.c.fill(rect(x, a + 46., w, 1.), BORDER);
                 }
                 let opts = ui.doc.audience_options();
-                let visible = opts.permitted(ui.simulcast())
-                    && (if alerts { opts.alerts } else { opts.chat });
+                let visible = if alerts {
+                    opts.alerts && opts.permitted(ui.simulcast())
+                } else {
+                    opts.chat && (opts.permitted(ui.simulcast()) || ui.youtube_chat())
+                };
                 let hint = if ui.live.is_some() && !desk.protected {
                     "Screen capture may include this window. Keep it off the captured display."
                 } else if !alerts
@@ -478,7 +481,7 @@ impl View<'_> {
                 let hint = if !ui.message.is_empty() {
                     ui.message.as_str()
                 } else if ui.simulcast() && !opts.simulcast {
-                    "Combined overlays are private during simulcasts."
+                    "Alerts and alert sounds are off during Twitch simulcasts."
                 } else {
                     "The example stays in the editor. Outputs sharing video get the same overlays."
                 };
@@ -1177,7 +1180,11 @@ impl View<'_> {
         } else if !ui.doc.audience_options().chat {
             "Add or show a Chat overlay under Sources to use this style."
         } else if ui.simulcast() && !ui.doc.audience.overlay.simulcast {
-            "Combined overlays are private. See Filtering for simulcasts."
+            if ui.youtube_chat() {
+                "Only YouTube outputs with their own video format show chat."
+            } else {
+                "Chat stays in preview. Give YouTube a different bitrate to show chat there."
+            }
         } else {
             "Style changes apply to all chat overlays and save automatically."
         };

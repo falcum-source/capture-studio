@@ -187,37 +187,31 @@ impl Video {
     fn update_layers(&mut self, layer: Arc<[Artwork]>) {
         self.finish_switch();
         self.layer = layer;
-        // A missing dynamic plane must not interrupt recording or streaming.
-        if self
-            .gpu
-            .audience(&self.layer, self.tile.as_deref())
-            .is_err()
-        {
-            self.tile = None;
-        }
+        // A failed upload must not stop capture. Keep the latest tile so
+        // a future edit can retry it and a privacy change can still clear it.
+        let _ = self.gpu.audience(&self.layer, self.tile.as_deref());
         self.requested = true;
     }
 
     pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {
         // A separate local-only recording must never acquire stream-only feeds.
-        if !self.streaming {
+        if !self.streaming || (tile.is_none() && self.tile.is_none()) {
             return Ok(());
         }
+        // Cache the new permission decision even when this scene has no feed.
+        // Never restore a previously public tile after an upload failed.
+        self.tile = tile;
         if let Some(switch) = switch {
-            self.gpu.switch_tiles(switch, tile.clone())?;
+            self.gpu.switch_tiles(switch, self.tile.clone())?;
         }
         if self
             .layer
             .iter()
             .any(|layer| matches!(layer, Artwork::Live(..)))
         {
-            self.tile = None;
             self.dirty = true;
-            self.gpu.audience(&self.layer, tile.as_deref())?;
+            self.gpu.audience(&self.layer, self.tile.as_deref())?;
         }
-        // Keep the cache up to date even when the current scene has no feed.
-        // In particular, never revive an expired alert on a later scene switch.
-        self.tile = tile;
         Ok(())
     }
 
@@ -488,6 +482,10 @@ impl Video {
         }
         Ok(())
     }
+    pub fn overlay_failed(&self) -> bool {
+        self.gpu.overlay_failed
+    }
+
     pub fn started(&self) -> bool {
         self.last_idr.is_some() || self.sinks.all_failed()
     }
