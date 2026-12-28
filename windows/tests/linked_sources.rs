@@ -36,7 +36,8 @@ fn effects(ui: &mut Editor, i: usize, opacity: u8, saturation: u8) {
                 i,
                 Effects {
                     opacity,
-                    saturation
+                    saturation,
+                    blur: 0,
                 }
             ),
             ""
@@ -90,6 +91,7 @@ fn vertical_add_menu_links_and_detaches_without_changing_the_other_canvas() {
     let fx = Effects {
         opacity: 50,
         saturation: 100,
+        blur: 0,
     };
     click(&mut ui, SetEffects(0, fx));
     click(&mut ui, Close);
@@ -152,6 +154,7 @@ fn duplicated_camera_keeps_geometry_and_has_its_own_effects_and_history() {
     let fx = Effects {
         opacity: 25,
         saturation: 50,
+        blur: 0,
     };
     for streaming in [false, true] {
         assert!(matches!(ui.artwork(1280,720,streaming).unwrap().as_slice(),
@@ -248,7 +251,8 @@ fn legacy_scenes_remain_linked_and_vertical_only_inputs_sleep_when_disabled() {
                 _,
                 Effects {
                     opacity: 50,
-                    saturation: 25
+                    saturation: 25,
+                    blur: 0,
                 }
             )
         ]
@@ -285,6 +289,7 @@ fn a_translucent_camera_preserves_artwork_below_and_zero_opacity_keeps_it_editab
     Effects {
         opacity: 50,
         saturation: 0,
+        blur: 0,
     }
     .apply(&mut px);
     assert_eq!(px.data(), [21, 21, 21, 100]);
@@ -336,4 +341,138 @@ fn a_missing_vertical_picture_does_not_block_horizontal_images_or_output() {
     let output = ui.overlay_at(640, 360).unwrap().unwrap();
     let px = output.pixels().iter().find(|p| p.alpha() == 255).unwrap();
     assert_eq!([px.red(), px.green(), px.blue()], [54; 3]);
+}
+
+#[test]
+fn blur_controls_share_settings_on_links_and_leave_a_duplicate_independent() {
+    let mut ui = editor();
+    assert!(ui.select_target(camera()));
+    ui.action(CanvasSide(1), "");
+    ui.action(LinkHorizontal(0), "");
+    effects(&mut ui, 0, 75, 50);
+    let sharp = ui.doc.scene().layers[0].effects;
+    ui.open(Page::SourceEffects(0));
+    let mut canvas = Canvas::new(920, 560, 1.);
+    for amount in [25, 50, 75, 100, 0, 50] {
+        ui.render(&mut canvas);
+        let action = SetEffects(
+            0,
+            Effects {
+                blur: amount,
+                ..sharp
+            },
+        );
+        let r = ui.area(action).expect("blur strength");
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(action));
+        assert_eq!(ui.action(action, ""), Effect::Persist);
+    }
+    ui.action(Close, "");
+    let linked = Effects { blur: 50, ..sharp };
+    for (w, h) in [(640, 360), (360, 640)] {
+        assert!(matches!(ui.artwork(w,h,true).unwrap().as_slice(),
+            [Artwork::Video(0, _, fx)] if *fx == linked));
+    }
+    assert_eq!(ui.action(DuplicateSource(0), ""), Effect::Persist);
+    assert_eq!(ui.doc.scene().layers[0].effects, linked);
+    ui.open(Page::SourceEffects(0));
+    ui.render(&mut canvas);
+    let reset = SetEffects(0, Effects::default());
+    let button = ui.area(reset).unwrap();
+    assert_eq!(ui.hit(button.cx(), button.cy()), Some(reset));
+    ui.action(reset, "");
+    ui.action(Close, "");
+    ui.action(Undo, "");
+    assert_eq!(ui.doc.scene().layers[0].effects, linked);
+    ui.action(Redo, "");
+    let ui = reload(&ui);
+    assert_eq!(ui.doc.scene().layers[0].effects, Effects::default());
+    assert_eq!(ui.doc.scene().layers[1].effects, linked);
+    assert_eq!(Snapshot::new(&ui).planes[1].effects, linked);
+    assert!(matches!(ui.artwork(360,640,false).unwrap().as_slice(),
+        [Artwork::Video(1,_,a),Artwork::Video(0,_,b)] if *a == linked && b.blur == 0));
+}
+
+#[test]
+fn blur_is_opt_in_bounded_and_preserves_premultiplied_colour() {
+    let legacy: Effects = serde_json::from_str(r#"{"opacity":60,"saturation":40}"#).unwrap();
+    assert_eq!(
+        legacy,
+        Effects {
+            opacity: 60,
+            saturation: 40,
+            blur: 0
+        }
+    );
+    let maximum = Effects {
+        blur: 255,
+        ..Effects::default()
+    }
+    .bounded();
+    assert_eq!(maximum.blur, 100);
+    assert_eq!(maximum.blur_sigma(1920., 1080.), 24.);
+    let mut edge = tiny_skia::Pixmap::new(641, 17).unwrap();
+    for row in edge.data_mut().as_chunks_mut::<{ 641 * 4 }>().0 {
+        for p in row[..320 * 4].as_chunks_mut::<4>().0 {
+            p.copy_from_slice(&[200, 0, 0, 200]);
+        }
+    }
+    let mut unmodified = edge.clone();
+    Effects::default().apply(&mut unmodified);
+    assert_eq!(unmodified, edge);
+    let mut last_width = 0;
+    for blur in [25, 50, 75, 100] {
+        let mut tile = edge.clone();
+        Effects {
+            blur,
+            ..Effects::default()
+        }
+        .apply(&mut tile);
+        let row = &tile.pixels()[8 * 641..9 * 641];
+        assert_eq!(row[0].alpha(), 200);
+        assert_eq!(row[640].alpha(), 0);
+        assert!(row
+            .iter()
+            .all(|p| p.red() == p.alpha() && p.blue() == 0 && p.green() == 0));
+        let width = row.iter().filter(|p| (1..200).contains(&p.alpha())).count();
+        assert!(
+            width > last_width,
+            "blur {blur} spread over {width} pixels after {last_width}"
+        );
+        last_width = width;
+    }
+    for (w, h) in [(1, 1), (3, 1), (1, 721), (481, 7)] {
+        let mut flat = tiny_skia::Pixmap::new(w, h).unwrap();
+        flat.fill(tiny_skia::Color::from_rgba8(0, 255, 0, 128));
+        let before = flat.clone();
+        maximum.apply(&mut flat);
+        assert_eq!(flat, before);
+    }
+}
+
+#[test]
+fn static_blur_is_baked_into_output_and_transition_without_modifying_other_layers() {
+    let mut ui = editor();
+    add_text(&mut ui, "Sharp title");
+    let original = ui.overlay_at(960, 540).unwrap().unwrap();
+    ui.action(CanvasSide(1), "");
+    ui.action(LinkHorizontal(0), "");
+    ui.action(MakeIndependent(0), "");
+    let before = ui.overlay_at(540, 960).unwrap().unwrap();
+    ui.open(Page::SourceEffects(0));
+    ui.action(
+        SetEffects(
+            0,
+            Effects {
+                blur: 100,
+                ..Effects::default()
+            },
+        ),
+        "",
+    );
+    ui.action(Close, "");
+    let after = ui.overlay_at(540, 960).unwrap().unwrap();
+    assert_ne!(before, after);
+    assert_eq!(ui.overlay_at(960, 540).unwrap().unwrap(), original);
+    let transition = Snapshot::new(&ui);
+    assert_ne!(transition.planes[0].art, transition.planes[1].art);
 }

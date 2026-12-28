@@ -174,6 +174,7 @@ fn main() {
                     capture_studio::studio::Effects {
                         opacity: 50,
                         saturation: 0,
+                        blur: 50,
                     },
                 ),
                 "",

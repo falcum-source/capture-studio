@@ -7,12 +7,20 @@ The main canvas is always horizontal (16:9). Open **Controls → Settings → Pr
 In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it.
 
 - To use the same camera, title or overlay in both layouts, select **Vertical → Add source → Use from Horizontal**. Click **Link** beside the source. Changing its input, text or effects on either canvas updates both. A stacked layers icon marks linked sources.
-- To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100%.
+- To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100% and turns blur off.
 - To keep a linked layer in place and edit it separately, choose **⋯ → Make independent**. This keeps the current settings on each canvas and stops future changes from syncing.
 
 Each canvas saves its own position, crop, transform, stacking order, groups, locks and visibility. Hiding or removing a linked source affects only the selected canvas. Scenes saved before version 0.1.47 open with their existing sources linked, including the default display.
 
 A link uses one source slot across both canvases. Duplicating or making a source independent needs a free slot of the same type. Video and live overlay effects during capture depend on GPU support. The audio mixer, chat design and alert design remain shared.
+
+## Blur a source
+
+Before capture, choose **⋯ → Effects → Blur** on an unlocked source. Pick **Light**, **Medium**, **Strong** or **Max**, then **Done**. Choose **Off** to remove only the blur. Existing scenes start with blur off. Linked sources share the setting.
+
+For a soft background behind a sharp camera, duplicate the camera on the canvas you want. Choose **Move backward** on the copy, enlarge it to fill the canvas and set its blur to **Medium**. The original stays sharp in front.
+
+Blur affects the whole source. It cannot separate a person from the background or reliably hide sensitive information. Video blur during capture uses a smaller image on the GPU and reuses its buffers. Turn blur off to skip that work.
 
 ## Switch scenes with Fade or Move
 
