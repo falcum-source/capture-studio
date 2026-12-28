@@ -58,6 +58,8 @@ pub enum Command {
 #[derive(Default)]
 pub struct Desk {
     pub board: Shared,
+    pub(super) listener: Option<super::network::Connection>,
+    pub(super) scene_chat: Option<Box<super::preview::SceneChat>>,
     pub chat_section: usize,
     pub chat_preview: std::cell::RefCell<super::chat::Preview>,
     pub snapshot: Snapshot,

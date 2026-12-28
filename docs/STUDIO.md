@@ -217,7 +217,11 @@ Open **Chat → Accounts** to follow the four steps in Capture Studio.
 
 The test only shows new messages. If a message sent from Streamer.bot appears on Twitch but the status stays at **Waiting for chat**, try sending one directly in Twitch chat. Check that the **Broadcaster Account** in Streamer.bot is signed into the same channel. For YouTube, check that Streamer.bot is monitoring the live broadcast.
 
-Keep Streamer.bot running while you stream. Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. Capture Studio only listens for audience activity and never sends chat messages or runs bot actions.
+Keep Streamer.bot running. With the editor preview on and **Chat overlay** visible in your scene, Capture Studio connects automatically. New messages appear in the overlay on both canvases, including before you go live. Closing Audience or choosing **End test** leaves the overlay running. Hide the source with its eye icon to stop the preview. The usual chat filters and message expiry still apply.
+
+Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed so earlier test messages won’t go on air. **Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
+
+Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. Capture Studio only listens for audience activity and never sends chat messages or runs bot actions.
 
 This setup needs no Twitch client ID, watch links or YouTube API key in Capture Studio. It pauses any saved direct connections to avoid duplicates. Choose **Accounts → Disconnect** to remove the WebSocket password and resume those connections. Your streaming destinations and stream keys stay unchanged.
 
@@ -233,7 +237,7 @@ You can still use **Audience → Direct setup** without Streamer.bot. Existing c
 
 ## Chat and alert sources
 
-1. Choose **Sources → + → Chat overlay** to show recent Twitch and YouTube messages or **Alert overlay** to show events. Each scene can have one of each. The editor uses labels to mark where live content will appear. These labels stay out of the video.
+1. Choose **Sources → + → Chat overlay** to show recent Twitch and YouTube messages or **Alert overlay** to show events. Each scene can have one of each. With Streamer.bot linked, chat appears in the editor automatically. Editor labels for other feeds stay out of the video.
 2. Drag each source to position it and drag a handle to resize it. Hold **Alt** to crop the edge instead. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
 3. Choose **Alert designer** from the alert source menu or **Tools**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
 

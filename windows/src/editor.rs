@@ -1731,12 +1731,14 @@ impl Editor {
             let frame = layer.positions[side].frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
-                if self.live.is_some() || self.simulation.is_some() {
-                    let tiles = self
-                        .simulation
-                        .as_ref()
-                        .map(|s| &s.tiles)
-                        .or(self.live_tiles.as_deref());
+                let tiles = if let Some(sim) = &self.simulation {
+                    Some(&sim.tiles)
+                } else if feed == Feed::Chat {
+                    self.audience.chat_tiles().or(self.live_tiles.as_deref())
+                } else {
+                    self.live_tiles.as_deref()
+                };
+                if self.live.is_some() || tiles.is_some() {
                     if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
                         let content = tile.content_frame(frame);
                         c.image_region(&tile.bitmap, content.full, content.visible);
