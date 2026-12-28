@@ -1069,6 +1069,7 @@ impl Editor {
                     BrowserAction::Mute => b.mute = !b.mute,
                     BrowserAction::PauseHidden => b.pause_hidden = !b.pause_hidden,
                     BrowserAction::RefreshVisible => b.refresh_visible = !b.refresh_visible,
+                    BrowserAction::Remember => b.remember = !b.remember,
                 }
                 return Effect::Redraw;
             }

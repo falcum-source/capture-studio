@@ -97,6 +97,7 @@ fn browser_controls_fit_and_validating_and_cancelling_leave_the_scene_intact() {
             Action::Browser(BrowserAction::Mute),
             Action::Browser(BrowserAction::PauseHidden),
             Action::Browser(BrowserAction::RefreshVisible),
+            Action::Browser(BrowserAction::Remember),
             Action::Apply,
             Action::Close,
         ] {
@@ -110,6 +111,7 @@ fn browser_controls_fit_and_validating_and_cancelling_leave_the_scene_intact() {
             BrowserAction::Local,
             BrowserAction::PauseHidden,
             BrowserAction::RefreshVisible,
+            BrowserAction::Remember,
             BrowserAction::Mute,
         ] {
             assert_eq!(ui.action(Action::Browser(control), ""), Effect::Redraw);
@@ -118,6 +120,7 @@ fn browser_controls_fit_and_validating_and_cancelling_leave_the_scene_intact() {
             ui.browser.local
                 && ui.browser.pause_hidden
                 && ui.browser.refresh_visible
+                && ui.browser.remember
                 && ui.browser.mute
         );
         assert_eq!(
@@ -144,7 +147,9 @@ fn browser_controls_fit_and_validating_and_cancelling_leave_the_scene_intact() {
         assert_eq!(ui.action(browse, ""), Effect::None);
         ui.action(Action::Close, "");
         assert_eq!(ui.doc.scene().layers, before);
-        assert!(!ui.browser.local && !ui.browser.mute && !ui.finding_sources);
+        assert!(
+            !ui.browser.local && !ui.browser.mute && !ui.browser.remember && !ui.finding_sources
+        );
         assert!(!serde_json::to_string(&ui.doc)
             .unwrap()
             .contains("banner.html"));
@@ -179,4 +184,38 @@ fn refresh_targets_only_the_selected_session_without_replacing_the_layer() {
     );
     assert_eq!(ui.page, Page::Studio);
     assert_eq!(ui.doc.scene().layers, before);
+}
+
+#[test]
+fn startup_reconnect_follows_saved_sources_through_edits_and_undo() {
+    let mut ui = Editor::new(Studio::default());
+    let saved = VideoSource {
+        kind: SourceList::Browser,
+        name: String::new(),
+        device: "browser-v1:opaque".into(),
+        session: None,
+    };
+    ui.select_target(saved.clone());
+    ui.action(Action::Duplicate, "");
+    assert_eq!(ui.doc.scenes.len(), 2);
+    ui.action(Action::ChangeSource(0), "");
+    let replacement = VideoSource {
+        device: String::new(),
+        session: Some((8, "New page".into())),
+        ..saved.clone()
+    };
+    ui.select_target(replacement.clone());
+    let session = (7, "Browser · banner.html".into());
+    ui.reconnect_browser(&saved.device, session.clone());
+    assert_eq!(ui.doc.scene().layers[0].video(), Some(&replacement));
+    assert!(ui.doc.scenes.iter().any(|s| s
+        .videos()
+        .any(|(_, v)| v.session.as_ref() == Some(&session))));
+    assert_eq!(ui.action(Action::Undo, ""), Effect::Persist);
+    assert_eq!(
+        ui.doc.scene().layers[0].video().unwrap().session.as_ref(),
+        Some(&session)
+    );
+    let json = serde_json::to_string(&ui.doc).unwrap();
+    assert!(json.contains("browser-v1:opaque") && !json.contains("banner.html"));
 }

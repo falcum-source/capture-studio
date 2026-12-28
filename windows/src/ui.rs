@@ -1998,6 +1998,13 @@ impl View<'_> {
                             command(BrowserAction::Mute),
                             true,
                         );
+                        self.switch(
+                            rect(x + width / 2., y + 323., width / 2., 32.),
+                            "Reopen on startup",
+                            b.remember,
+                            command(BrowserAction::Remember),
+                            true,
+                        );
                         self.button(
                             rect(right - 246., bottom - 21., 100., 40.),
                             None,

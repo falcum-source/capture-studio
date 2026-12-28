@@ -173,6 +173,32 @@ impl Editor {
         Effect::Persist
     }
 
+    /// An opted-in browser may finish opening after a scene was duplicated,
+    /// reordered or edited. Bind the session by protected device ID, never row.
+    pub fn reconnect_browser(&mut self, device: &str, session: (usize, String)) {
+        if device.is_empty() {
+            return;
+        }
+        let scenes = std::iter::once(&mut self.doc)
+            .chain(&mut self.draft)
+            .flat_map(|doc| &mut doc.scenes)
+            .map(|scene| &mut scene.layers);
+        let history = self
+            .history
+            .undo
+            .iter_mut()
+            .chain(&mut self.history.redo)
+            .map(|entry| &mut entry.layers);
+        for layer in scenes.chain(history).flatten() {
+            if let Source::Video(v) = &mut layer.source {
+                if v.kind == super::SourceList::Browser && v.device == device && v.session.is_none()
+                {
+                    v.session = Some(session.clone());
+                }
+            }
+        }
+    }
+
     /// A window or browser may still be reachable via undo or redo.
     pub fn history_uses_session(&self, key: usize) -> bool {
         self.history

@@ -390,6 +390,7 @@ struct CaptureItem {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     browser_fps: Option<u32>,
+    browser_clock: Option<capture_studio::pacing::Clock>,
     requested: bool,
     pointer: Option<Pointer>,
     presented: bool,
@@ -447,11 +448,12 @@ impl CaptureItem {
                 flag.store(true, Relaxed);
                 Ok(())
             }))?;
-            let source = Self {
+            let mut source = Self {
                 device,
                 item,
                 pool,
                 session,
+                browser_clock: None,
                 browser_fps: match target.input {
                     Input::Browser { fps, .. } => fps,
                     _ => None,
@@ -472,12 +474,15 @@ impl CaptureItem {
             Ok(source)
         }
     }
-    pub fn fps(&self, fps: u32) {
-        // Older Windows 10 releases use the application-side clock only.
-        let fps = self.browser_fps.map_or(fps, |limit| limit.min(fps));
-        let _ = self.session.SetMinUpdateInterval(TimeSpan {
-            Duration: 10_000_000 / fps as i64,
+    pub fn fps(&mut self, fps: u32) {
+        let rate = self.browser_fps.map_or(fps, |limit| limit.min(fps));
+        let applied = self.session.SetMinUpdateInterval(TimeSpan {
+            Duration: 10_000_000 / rate as i64,
         });
+        // Windows 10 can lack the session control. Limit just this input
+        // using the existing deadline clock without slowing the output.
+        self.browser_clock = (applied.is_err() && rate < fps)
+            .then(|| capture_studio::pacing::Clock::new(Instant::now(), rate));
     }
     pub fn closed(&self) -> bool {
         self.closed.load(Relaxed)
@@ -492,6 +497,13 @@ impl CaptureItem {
         if !self.requested && ALLOWED.load(Relaxed) {
             let _ = self.session.SetIsBorderRequired(false);
             self.requested = true;
+        }
+        if self
+            .browser_clock
+            .as_mut()
+            .is_some_and(|clock| clock.take(Instant::now()).is_none())
+        {
+            return Ok(false);
         }
         if !self.ready.swap(false, Relaxed) {
             return Ok(false);
@@ -695,7 +707,7 @@ impl Screen {
         }
     }
     pub fn fps(&mut self, fps: u32) {
-        if let Source::Item(w) = &self.source {
+        if let Source::Item(w) = &mut self.source {
             w.fps(fps);
         }
         self.fps = fps;

@@ -1,6 +1,7 @@
 //! A browser source is a WebView2 composition visual, never a user's browser
 //! window. Keep WebView2 on the UI apartment. Only the agile capture item
 //! and audio process ID cross to the recorder.
+pub(super) mod saved;
 use crate::screen::Target;
 use capture_studio::editor::{BrowserDraft, BrowserPage};
 use std::{
@@ -36,6 +37,10 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn protected_settings(&self) -> Option<String> {
+        saved::save(&self.address, &self.options)
+    }
+
     pub(super) unsafe fn refresh(&self) -> Result<()> {
         self.controller.CoreWebView2()?.Reload()
     }
@@ -141,8 +146,15 @@ impl Load {
         let mut token = EventRegistrationToken::default();
         web.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(|_, args| {
-                args.ok_or(E_POINTER)?
-                    .SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
+                let args = args.ok_or(E_POINTER)?;
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                // Animated stingers and alerts have no click to start playback.
+                args.SetState(if kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                })
             })),
             &mut token,
         )?;
@@ -216,20 +228,108 @@ impl Load {
     }
 }
 
+// One startup request at a time, independent of the interactive dialog.
+#[derive(Default)]
+pub(super) struct Restore {
+    devices: std::collections::VecDeque<String>,
+    pending: Option<(String, Rc<Load>)>,
+}
+
 impl super::Window {
-    pub(super) unsafe fn open_browser(&mut self, input: &str) {
-        let result = self.ui.browser.validate(input).and_then(|page| {
-            self.start_browser(page, input.trim().to_owned())
-                .map_err(|_| RUNTIME)
-        });
-        if let Err(message) = result {
-            self.ui.finding_sources = false;
-            self.ui.notice(message, true);
+    pub(super) unsafe fn restore_browsers(&mut self) {
+        let doc = &self.ui.doc;
+        let devices = &mut self.browser_restore.devices;
+        for scene in std::iter::once(doc.scene()).chain(&doc.scenes) {
+            for (_, v) in scene.videos() {
+                if v.kind == super::SourceList::Browser
+                    && !v.device.is_empty()
+                    && !devices.contains(&v.device)
+                {
+                    devices.push_back(v.device.clone());
+                }
+            }
+        }
+        self.restore_next();
+    }
+
+    unsafe fn restore_next(&mut self) {
+        while let Some(device) = self.browser_restore.devices.pop_front() {
+            // The layer may have been removed while another page was opening.
+            if !self.ui.doc.scenes.iter().any(|scene| {
+                scene.videos().any(|(_, v)| {
+                    v.kind == super::SourceList::Browser
+                        && v.device == device
+                        && v.session.is_none()
+                })
+            }) {
+                continue;
+            }
+            let pending = saved::read(&device).and_then(|(address, options)| {
+                let page = options.validate(&address).ok()?;
+                self.start_browser(page, address, options).ok()
+            });
+            if let Some(load) = pending {
+                self.browser_restore.pending = Some((device, load));
+                SetTimer(self.h, super::RESTORE_BROWSER_TIMER, 30_000, None);
+                break;
+            }
+            if self.ui.page == super::Page::Studio {
+                self.ui.notice(
+                    "Couldn’t reopen a browser. Use Change source to reconnect.",
+                    true,
+                );
+            }
         }
     }
 
-    unsafe fn start_browser(&mut self, page: BrowserPage, address: String) -> Result<()> {
-        let options = self.ui.browser.clone();
+    unsafe fn restore_ready(&mut self) {
+        let Some((device, load)) = &self.browser_restore.pending else {
+            return;
+        };
+        let Some(result) = load.done.get() else {
+            return;
+        };
+        let _ = KillTimer(self.h, super::RESTORE_BROWSER_TIMER);
+        if let (Ok(()), Some((browser, target))) = (result, load.source.take()) {
+            let id = (1..).find(|key| !self.sessions.contains_key(key)).unwrap();
+            self.ui.reconnect_browser(device, (id, target.name.clone()));
+            self.sessions.insert(id, (target, Some(browser)));
+            self.prune_sessions();
+            self.preview_sources.clear();
+        } else if self.ui.page == super::Page::Studio {
+            self.ui.notice(
+                "Couldn’t reopen a browser. Use Change source to reconnect.",
+                true,
+            );
+        }
+        self.browser_restore.pending = None;
+        self.restore_next();
+        self.redraw();
+    }
+
+    pub(super) unsafe fn open_browser(&mut self, input: &str) {
+        let result = self.ui.browser.validate(input).and_then(|page| {
+            self.start_browser(page, input.trim().to_owned(), self.ui.browser.clone())
+                .map_err(|_| RUNTIME)
+        });
+        match result {
+            Ok(pending) => {
+                self.browser_load = Some(pending);
+                SetTimer(self.h, super::BROWSER_TIMER, 30_000, None);
+            }
+            Err(message) => {
+                self.ui.finding_sources = false;
+                self.ui.notice(message, true);
+            }
+        }
+    }
+
+    unsafe fn start_browser(
+        &mut self,
+        page: BrowserPage,
+        address: String,
+        options: BrowserDraft,
+    ) -> Result<Rc<Load>> {
         if self.browser_queue.is_none() && DispatcherQueue::GetForCurrentThread().is_err() {
             self.browser_queue = Some(CreateDispatcherQueueController(DispatcherQueueOptions {
                 dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
@@ -279,19 +379,23 @@ impl super::Window {
             None,
             &handler,
         )?;
-        self.browser_load = Some(pending);
-        SetTimer(self.h, super::BROWSER_TIMER, 30_000, None);
-        Ok(())
+        Ok(pending)
     }
 
-    pub(super) unsafe fn browser_timeout(&mut self) {
-        let _ = KillTimer(self.h, super::BROWSER_TIMER);
-        if let Some(load) = &self.browser_load {
+    pub(super) unsafe fn browser_timeout(&mut self, timer: usize) {
+        let _ = KillTimer(self.h, timer);
+        let pending = if timer == super::RESTORE_BROWSER_TIMER {
+            self.browser_restore.pending.as_ref().map(|(_, load)| load)
+        } else {
+            self.browser_load.as_ref()
+        };
+        if let Some(load) = pending {
             load.finish(self.h, Err(PAGE));
         }
     }
 
     pub(super) unsafe fn browser_ready(&mut self) {
+        self.restore_ready();
         let Some(load) = &self.browser_load else {
             return;
         };
@@ -308,13 +412,106 @@ impl super::Window {
         match (result, source) {
             (Ok(()), Some((browser, target))) => {
                 self.select_target(target, Some(browser));
-                self.set(super::Field::Name, "");
-                self.set(super::Field::BrowserCss, "");
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.h);
+                if self.ui.page == super::Page::Studio {
+                    self.set(super::Field::Name, "");
+                    self.set(super::Field::BrowserCss, "");
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.h);
+                }
             }
             (Err(message), _) => self.ui.notice(message, true),
             _ => self.ui.notice(PAGE, true),
         }
         self.redraw();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn webview2_opens_a_file_url_with_relative_assets_and_css() -> Result<()> {
+    use std::time::{Duration, Instant};
+    use windows::{
+        core::w, Graphics::Capture::GraphicsCaptureSession, Win32::UI::WindowsAndMessaging::*,
+    };
+
+    unsafe fn wait(until: impl Fn() -> bool) {
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        while !until() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "WebView2 timed out"
+            );
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        let mut version = PWSTR::null();
+        if GetAvailableCoreWebView2BrowserVersionString(None, &mut version).is_err()
+            || !GraphicsCaptureSession::IsSupported().unwrap_or(false)
+        {
+            println!("Skipped local overlay runtime check: WebView2 or Windows Graphics Capture unavailable");
+            RoUninitialize();
+            return Ok(());
+        }
+        let _version = CoTaskMemPWSTR::from(version);
+        let h = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!(""),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        {
+            let mut window = super::Window::new(h, capture_studio::studio::Studio::default())?;
+            let fixture =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser overlay.html");
+            let address = url::Url::from_file_path(fixture).unwrap().to_string();
+            let options = BrowserDraft {
+                width: "956".into(),
+                height: "410".into(),
+                ..Default::default()
+            };
+            let load =
+                window.start_browser(options.validate(&address).unwrap(), address, options)?;
+            wait(|| load.done.get().is_some());
+            assert_eq!(load.done.get(), Some(Ok(())));
+            let (browser, _) = load.source.take().unwrap();
+            let web = browser.controller.CoreWebView2()?;
+            let result = Rc::new(RefCell::new(None));
+            let out = result.clone();
+            web.ExecuteScript(
+                w!("[location.protocol, innerWidth, innerHeight, getComputedStyle(document.querySelector('div')).width, getComputedStyle(document.body).overflow]"),
+                &ExecuteScriptCompletedHandler::create(Box::new(move |status, value| {
+                    out.replace(Some(value));
+                    status
+                })),
+            )?;
+            wait(|| result.borrow().is_some());
+            let actual: serde_json::Value = serde_json::from_str(&result.take().unwrap()).unwrap();
+            assert_eq!(
+                actual,
+                serde_json::json!(["file:", 956, 410, "137px", "hidden"])
+            );
+            println!(
+                "WebView2 verified local file, custom viewport, relative CSS and injected styles"
+            );
+        }
+        DestroyWindow(h)?;
+        RoUninitialize();
+        Ok(())
     }
 }

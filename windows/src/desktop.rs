@@ -192,6 +192,7 @@ const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
+const RESTORE_BROWSER_TIMER: usize = 33;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 7] = [
     Field::Name,
@@ -217,6 +218,7 @@ struct Window {
     preview_sources: Vec<(usize, VideoSource)>,
     targets: Vec<Target>,
     browser_load: Option<std::rc::Rc<browser::Load>>,
+    browser_restore: browser::Restore,
     browser_queue: Option<windows::System::DispatcherQueueController>,
     source_picker: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
     capture: Option<Capture>,
@@ -303,6 +305,7 @@ impl Window {
             preview_sources: vec![],
             targets: vec![],
             browser_load: None,
+            browser_restore: Default::default(),
             browser_queue: None,
             source_picker: None,
             capture: None,
@@ -1444,11 +1447,21 @@ impl Window {
     }
     unsafe fn select_target(&mut self, target: Target, browser: Option<browser::Browser>) {
         let id = (1..).find(|key| !self.sessions.contains_key(key)).unwrap();
-        let Some(input) = target.description(id) else {
+        let Some(mut input) = target.description(id) else {
             self.ui
                 .notice("Source unavailable. Refresh and try again.", true);
             return;
         };
+        if let Some(view) = &browser {
+            let Some(device) = view.protected_settings() else {
+                self.ui.notice(
+                    "Windows couldn’t save this source. Turn off Reopen on startup to try again.",
+                    true,
+                );
+                return;
+            };
+            input.device = device;
+        }
         let temporary = input.session.is_some();
         if self.ui.select_target(input) {
             if temporary {
@@ -1840,8 +1853,12 @@ impl Window {
                     .and_then(|v| v.session.as_ref())
                     .and_then(|(id, _)| self.sessions.get(id))
                     .and_then(|(_, b)| b.as_ref());
-                self.set(Field::Name, current.map_or("", |b| &b.address));
-                self.ui.browser = current.map(|b| b.options.clone()).unwrap_or_default();
+                let (address, options) = current
+                    .map(|b| (b.address.clone(), b.options.clone()))
+                    .or_else(|| self.editing().and_then(|v| browser::saved::read(&v.device)))
+                    .unwrap_or_default();
+                self.set(Field::Name, &address);
+                self.ui.browser = options;
                 for field in [
                     Field::BrowserWidth,
                     Field::BrowserHeight,
@@ -2322,7 +2339,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 window.redraw();
             }
         }),
-        WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
+        WM_TIMER if w.0==BROWSER_TIMER || w.0==RESTORE_BROWSER_TIMER=>with_window(|window|window.browser_timeout(w.0)),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
             if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
                 let _=KillTimer(h,NAV_TIMER);
@@ -2454,6 +2471,7 @@ pub fn run() -> Result<()> {
         WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
         let _ = ShowWindow(h, SW_SHOW);
         with_window(|window| {
+            window.restore_browsers();
             if window.ui.auto_updates {
                 SetTimer(h, UPDATE_TIMER, 30 * 60 * 1000, None);
                 window.auto_update(true);

@@ -1,5 +1,5 @@
-//! Browser inputs are session data. Neither a widget token nor a user's
-//! local path should become a layer name in the saved studio document.
+//! Widget tokens and local paths must never become saved layer names.
+//! Only the desktop host can protect and restore explicitly remembered pages.
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -15,9 +15,10 @@ pub enum BrowserAction {
     Mute,
     PauseHidden,
     RefreshVisible,
+    Remember,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BrowserDraft {
     pub local: bool,
     pub width: String,
@@ -27,6 +28,7 @@ pub struct BrowserDraft {
     pub mute: bool,
     pub pause_hidden: bool,
     pub refresh_visible: bool,
+    pub remember: bool,
 }
 
 impl Default for BrowserDraft {
@@ -40,6 +42,7 @@ impl Default for BrowserDraft {
             mute: false,
             pause_hidden: false,
             refresh_visible: false,
+            remember: false,
         }
     }
 }
