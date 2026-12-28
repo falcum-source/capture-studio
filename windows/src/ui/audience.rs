@@ -12,7 +12,11 @@ const YOUTUBE: Ink = 0xff9696;
 
 impl View<'_> {
     pub(super) fn audience_dialog(&mut self, ui: &Editor, b: Rect, t: Tab) {
-        let width = if t == Tab::Overlay { 876. } else { 704. };
+        let width = if matches!(t, Tab::Overlay | Tab::ChatDesign) {
+            876.
+        } else {
+            766.
+        };
         let d = rect(b.cx() - width / 2., b.cy() - 266., width, 532.);
         self.popup(d);
         let x = d.x + 22.;
@@ -43,15 +47,17 @@ impl View<'_> {
             "Chat",
             "Events",
             "Alert designer",
+            "Chat designer",
             "Accounts",
             "YouTube subs",
         ];
-        let n = if ui.live.is_some() { 3 } else { 5 };
+        let n = if ui.live.is_some() { 4 } else { 6 };
         self.segments(rect(x, y + 59., w, 38.), &tabs[..n], t as usize, |i| {
             tab([
                 Tab::Chat,
                 Tab::Alerts,
                 Tab::Overlay,
+                Tab::ChatDesign,
                 Tab::Accounts,
                 Tab::Subscribers,
             ][i])
@@ -219,6 +225,7 @@ impl View<'_> {
                     }
                 }
             }
+            Tab::ChatDesign => self.chat_designer(ui, row(109., 406.)),
             Tab::Overlay => {
                 let n = desk.kind;
                 let config = &ui.doc.audience;
@@ -671,5 +678,293 @@ impl View<'_> {
                 }
             }
         }
+    }
+}
+
+impl View<'_> {
+    fn chat_designer(&mut self, ui: &Editor, r: Rect) {
+        use audience::chat::{self, Control::*};
+        let s = &ui.doc.audience.chat_style;
+        let section = ui.audience.chat_section;
+        let x = r.x;
+        let y = r.y;
+        self.segments(
+            rect(x, y, r.w, 36.),
+            &[
+                "Appearance",
+                "Layout",
+                "Names",
+                "Messages",
+                "Filtering",
+                "Import link",
+            ],
+            section,
+            |i| cmd(Cmd::ChatSection(i)),
+        );
+        let row = |i: usize| rect(x, y + 47. + i as f32 * 40., 402., 35.);
+        let choice = |v: &mut Self, i, label: &str, value: &str, field| {
+            let b = row(i);
+            v.c.text(x + 6., b.cy(), label, 13.5, true, WHITE);
+            let area = rect(x + 166., b.y, b.w - 166., b.h);
+            v.c.round(area, LIGHT, 5.);
+            v.small(
+                area.x + 18.,
+                b.cy(),
+                Icon::Down,
+                cmd(Cmd::ChatAdjust(field, -1)),
+                ACCENT,
+            );
+            v.small(
+                area.r() - 18.,
+                b.cy(),
+                Icon::Up,
+                cmd(Cmd::ChatAdjust(field, 1)),
+                ACCENT,
+            );
+            v.c.centre(
+                rect(area.x + 36., area.y, area.w - 72., b.h),
+                value,
+                13.5,
+                false,
+                WHITE,
+            );
+        };
+        let toggle = |v: &mut Self, i, label: &str, value, field| {
+            v.switch(row(i), label, value, cmd(Cmd::ChatAdjust(field, 1)), true)
+        };
+        let colour = |v: &mut Self, i, label: &str, k: usize| {
+            let b = row(i);
+            let ink = s.colours[k];
+            let a = cmd(Cmd::ChatColour(k));
+            v.c.text(x + 6., b.cy(), label, 13.5, true, WHITE);
+            let area = rect(x + 166., b.y, b.w - 166., b.h);
+            v.button(area, None, &format!("#{ink:06X}"), a, false);
+            v.c.round(rect(area.x + 10., area.y + 7., 28., 21.), ink, 3.);
+            v.c.icon(Icon::Edit, area.r() - 18., area.cy(), 15., MUTED);
+        };
+        let hint = |v: &mut Self, i, text: &str| v.c.fit_text(row(i), text, 13., false, MUTED);
+        match section {
+            0 => {
+                choice(
+                    self,
+                    0,
+                    "Text size",
+                    ["Small · 20 px", "Medium · 34 px", "Large · 48 px"][s.size],
+                    Size,
+                );
+                choice(self, 1, "Font", chat::FONTS[s.font], Font);
+                self.c
+                    .text(x + 6., row(2).cy(), "Custom font", 13.5, true, WHITE);
+                let name = s
+                    .custom_font
+                    .as_ref()
+                    .and_then(|p| p.file_name()?.to_str())
+                    .unwrap_or("Choose TTF or OTF");
+                self.button(
+                    rect(x + 166., row(2).y, 236., 35.),
+                    Some(Icon::Folder),
+                    name,
+                    cmd(Cmd::ChatFont),
+                    false,
+                );
+                choice(self, 3, "Text weight", chat::WEIGHTS[s.weight], Weight);
+                choice(self, 4, "Text stroke", chat::STROKES[s.stroke], Stroke);
+                choice(self, 5, "Text shadow", chat::SHADOWS[s.shadow], Shadow);
+                colour(self, 6, "Message colour", 0);
+                choice(
+                    self,
+                    7,
+                    "Platform indicator",
+                    chat::INDICATORS[s.indicator],
+                    Indicator,
+                );
+            }
+            1 => {
+                choice(self, 0, "Chat scale", &format!("{}%", s.scale), Scale);
+                choice(
+                    self,
+                    1,
+                    "Emote scale",
+                    &format!("{}%", s.emote_scale),
+                    EmoteScale,
+                );
+                choice(self, 2, "Line height", chat::SPACING[s.spacing], Spacing);
+                choice(self, 3, "Message limit", &s.messages.to_string(), Messages);
+                toggle(self, 4, "Centre lines", s.centre, Centre);
+                toggle(self, 5, "Newest message first", s.reverse, Reverse);
+                colour(self, 6, "Background", 4);
+                choice(
+                    self,
+                    7,
+                    "Background opacity",
+                    &format!("{}%", s.opacity),
+                    Opacity,
+                );
+            }
+            2 => {
+                choice(self, 0, "Animated names", chat::EFFECTS[s.effect], Effect);
+                choice(
+                    self,
+                    1,
+                    "Shine speed",
+                    ["Slow", "Normal", "Fast", "Fastest"][s.speed as usize - 1],
+                    Speed,
+                );
+                colour(self, 2, "Name gradient", 2);
+                colour(self, 3, "Moving highlight", 3);
+                toggle(self, 4, "Brighten dark chat colours", s.readable, Readable);
+                toggle(self, 5, "One colour for regular names", s.uniform, Uniform);
+                colour(self, 6, "Regular name", 1);
+                hint(
+                    self,
+                    7,
+                    "Shine applies to the selected names and their colons.",
+                );
+            }
+            3 => {
+                toggle(self, 0, "Animate incoming messages", s.animate, Animate);
+                let timeout = chat::LIFETIMES[s.lifetime];
+                choice(
+                    self,
+                    1,
+                    "Hide after",
+                    &if timeout == 0 {
+                        "Never".into()
+                    } else {
+                        format!("{timeout} seconds")
+                    },
+                    Lifetime,
+                );
+                toggle(self, 2, "Show names", s.names, Names);
+                toggle(self, 3, "Colon after names", s.colon, Colon);
+                toggle(self, 4, "Role badges", s.badges, Badges);
+                toggle(self, 5, "Twitch emotes", s.emotes, Emotes);
+                toggle(
+                    self,
+                    6,
+                    "Show commands starting with ! or /",
+                    s.commands,
+                    Commands,
+                );
+                toggle(self, 7, "Show common chat bots", s.bots, Bots);
+            }
+            4 => {
+                choice(self, 0, "Platform", chat::PLATFORMS[s.platform], Platform);
+                toggle(
+                    self,
+                    1,
+                    "Subscribers and members only",
+                    s.supporters_only,
+                    Supporters,
+                );
+                hint(self, 2, "Hide these names, separated by commas");
+                self.field(row(3), Field::Name);
+                hint(
+                    self,
+                    4,
+                    "Show only these names, or leave blank for everyone",
+                );
+                self.field(row(5), Field::Server);
+                self.button(
+                    row(6),
+                    None,
+                    "Apply name filters",
+                    cmd(Cmd::SaveFilters),
+                    false,
+                );
+                self.switch(
+                    row(7),
+                    "Allow combined overlays on Twitch simulcasts",
+                    ui.doc.audience.overlay.simulcast,
+                    cmd(Cmd::Simulcast),
+                    true,
+                );
+            }
+            _ => {
+                self.c
+                    .text(x + 5., row(0).cy(), "Cyan Chat v2", 16., true, WHITE);
+                hint(
+                    self,
+                    1,
+                    "Paste a chat.johnnycyan.com/v2/ link to apply its style.",
+                );
+                self.field(row(2), Field::Name);
+                self.button(
+                    row(3),
+                    None,
+                    "Import appearance",
+                    cmd(Cmd::ChatImport),
+                    true,
+                );
+                hint(self, 4, "The link stays on this PC and isn't saved.");
+                hint(
+                    self,
+                    5,
+                    "Connections, filters and voice commands aren't imported.",
+                );
+                hint(self, 6, "Choose Accounts to connect Twitch and YouTube.");
+            }
+        }
+        let left = x + 428.;
+        let w = r.r() - left;
+        self.c.text(left, y + 62., "Preview", 15., true, WHITE);
+        self.c
+            .right(r.r(), y + 62., "Sample chat", 12.5, false, MUTED);
+        let stage = rect(
+            left,
+            y + 84.,
+            w,
+            w * chat::HEIGHT as f32 / chat::WIDTH as f32,
+        );
+        self.c.fill(stage, 0x121317);
+        let image = ui.audience.chat_preview.borrow_mut().draw(s);
+        let height = image.height() as f32 * w / image.width() as f32;
+        self.c
+            .image(&image, rect(left, stage.b() - height, w, height));
+        if image.height() <= 20 {
+            self.c
+                .centre(stage, "No samples match these filters", 13., false, MUTED);
+        }
+        let btn = |i: f32| rect(left + i * (w + 8.) / 2., y + 337., (w - 8.) / 2., 35.);
+        self.button(
+            btn(0.),
+            None,
+            "Reset chat style",
+            cmd(Cmd::ChatReset),
+            false,
+        );
+        if ui.live.is_none() && ui.doc.audience_options().chat {
+            self.button(
+                btn(1.),
+                Some(Icon::Chat),
+                "Simulate on canvas",
+                Action::Simulate,
+                true,
+            );
+        } else {
+            self.button(
+                btn(1.),
+                Some(Icon::Chat),
+                "Open chat",
+                tab(Tab::Chat),
+                false,
+            );
+        }
+        let status = if !ui.message.is_empty() {
+            ui.message.as_str()
+        } else if !ui.doc.audience_options().chat {
+            "Add or show a Chat overlay under Sources to use this style."
+        } else if audience::simulcast(&ui.doc) && !ui.doc.audience.overlay.simulcast {
+            "Combined overlays are private. See Filtering for simulcasts."
+        } else {
+            "Style changes apply to all chat overlays and save automatically."
+        };
+        self.c.fit_text(
+            rect(x, y + 380., r.w, 24.),
+            status,
+            13.,
+            false,
+            if ui.error { RED } else { MUTED },
+        );
     }
 }

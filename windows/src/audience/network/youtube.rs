@@ -37,7 +37,7 @@ impl Cursor {
             .query("part","id,snippet,authorDetails")
             .query("maxResults","200")
             .query("liveChatId",&self.id)
-            .query("fields","items(id,snippet,authorDetails(channelId,displayName)),nextPageToken,pollingIntervalMillis,offlineAt")
+            .query("fields","items(id,snippet,authorDetails(channelId,displayName,isChatSponsor,isChatModerator,isChatOwner)),nextPageToken,pollingIntervalMillis,offlineAt")
             .set("X-Goog-Api-Key",key);
         if !self.next.is_empty() {
             request = request.query("pageToken", &self.next);

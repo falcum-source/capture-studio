@@ -2183,8 +2183,8 @@ impl View<'_> {
                         }
                         Source::Audience(Feed::Chat) => (
                             Icon::Chat,
-                            "Chat & accounts",
-                            Action::Open(Audience(Tab::Chat)),
+                            "Chat designer",
+                            Action::Open(Audience(Tab::ChatDesign)),
                         ),
                         Source::Audience(Feed::Alerts) => (
                             Icon::Heart,

@@ -1,6 +1,8 @@
 //! Small, read-only audience clients. No stream keys or chat posting endpoints.
 //! Each platform has its own network worker. A stalled provider cannot block
 //! the encoder, recording, controls, or the other service.
+mod emotes;
+pub use emotes::Emotes;
 pub mod subscribers;
 mod twitch;
 mod youtube;

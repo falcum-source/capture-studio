@@ -6,12 +6,20 @@ pub enum Tab {
     Chat,
     Alerts,
     Overlay,
+    ChatDesign,
     Accounts,
     Subscribers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    ChatSection(usize),
+    ChatAdjust(super::chat::Control, i8),
+    ChatColour(usize),
+    ChatFont,
+    ChatReset,
+    ChatImport,
+    SaveFilters,
     Newer,
     Older,
     Simulcast,
@@ -44,6 +52,8 @@ pub enum Command {
 #[derive(Default)]
 pub struct Desk {
     pub board: Shared,
+    pub chat_section: usize,
+    pub chat_preview: std::cell::RefCell<super::chat::Preview>,
     pub snapshot: Snapshot,
     pub offset: usize,
     pub testing: bool,
@@ -84,6 +94,13 @@ impl Editor {
         let volume = self.doc.audience.rules[0].volume.unwrap_or(70);
         let rule = &mut self.doc.audience.rules[n];
         match cmd {
+            ChatSection(i) => {
+                self.audience.chat_section = i.min(5);
+                return Effect::Redraw;
+            }
+            ChatAdjust(field, delta) => self.doc.audience.chat_style.adjust(field, delta.signum()),
+            ChatReset => self.doc.audience.chat_style = Default::default(),
+            ChatColour(_) | ChatFont | ChatImport | SaveFilters => return Effect::Audience(cmd),
             Simulcast => settings.simulcast = !settings.simulcast,
             Kind(i) if i < super::KINDS.len() => {
                 self.audience.kind = i;

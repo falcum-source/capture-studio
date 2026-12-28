@@ -358,7 +358,7 @@ fn selecting_a_covered_layer_makes_its_outline_draggable() {
 #[test]
 fn live_layers_use_the_same_crop_in_the_editor_and_video() {
     use capture_studio::{audience::Tile, editor::Artwork, studio::Feed};
-    for (feed, height) in [(Feed::Chat, 120), (Feed::Alerts, 80)] {
+    for (feed, height) in [(Feed::Chat, 360), (Feed::Alerts, 80)] {
         let mut ui = Editor::new(Studio::default());
         ui.open(Page::AddSource);
         ui.action(Action::AddFeed(feed), "");
@@ -384,8 +384,22 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         let simulated = ui.draw_layer(&mut sample, ui.stages[0], 0, 0);
         same(simulated.full, after.full);
         same(simulated.visible, after.visible);
+        // Transparent chat occupies just the lower rows. Add enough messages
+        // to reach the cropped region, then look for glyphs rather than a panel.
+        if feed == Feed::Chat {
+            for _ in 0..5 {
+                ui.action(Action::Sample(Feed::Chat), "");
+            }
+            ui.draw_layer(&mut sample, ui.stages[0], 0, 0);
+        }
+        assert!(sample
+            .pixels
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0));
         let alpha = |x: f32, y: f32| sample.pixels.pixel(x as u32, y as u32).unwrap().alpha();
-        assert_ne!(alpha(after.visible.cx(), after.visible.cy()), 0);
         assert_eq!(alpha(after.visible.r() + 2., after.visible.cy()), 0);
         assert_eq!(alpha(after.visible.cx(), after.visible.b() + 2.), 0);
         let layers = ui.artwork(1280, 720, true).unwrap();
@@ -400,13 +414,13 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         assert_eq!(crop, [0, 0, 450, height as i32 * 3 / 4]);
         if feed == Feed::Chat {
             let short = Tile {
-                bitmap: tiny_skia::Pixmap::new(600, 48).unwrap(),
+                bitmap: tiny_skia::Pixmap::new(600, 144).unwrap(),
                 anchor: 0,
             };
-            // A single line is bottom-aligned inside the 120px chat box.
+            // A short conversation is bottom-aligned inside the chat box.
             assert_eq!(
                 short.regions(feed, *pos, 1280, 720).unwrap().0,
-                [0, 0, 450, 18]
+                [0, 0, 450, 54]
             );
             let mut hidden = *pos;
             hidden.crop.bottom = 0.5;

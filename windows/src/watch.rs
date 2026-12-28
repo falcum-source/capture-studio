@@ -111,6 +111,11 @@ pub fn produce(
     let _connection = listen(state.board.clone(), &settings);
     let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
+    let mut renderer = capture_studio::audience::chat::ChatRenderer::default();
+    let mut emotes = settings
+        .twitch
+        .then(capture_studio::audience::network::Emotes::start)
+        .flatten();
     while !state.control.stop.load(Relaxed) {
         let Some(options) = state.display.lock().ok().map(|o| o.clone()) else {
             break;
@@ -121,7 +126,10 @@ pub fn produce(
             .lock()
             .ok()
             .and_then(|mut b| b.configured_display(&options, simulcast, now));
-        if display != last {
+        let images_changed = emotes
+            .as_mut()
+            .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer));
+        if images_changed || display != last {
             let previous = last.as_ref().and_then(|d| d.alert.as_ref());
             let current = display.as_ref().and_then(|d| d.alert.as_ref());
             if current != previous {
@@ -146,7 +154,7 @@ pub fn produce(
                     .and_then(capture_studio::editor::picture);
             }
             let next = display.as_ref().map(|d| {
-                let mut tiles = Tiles::new(d, art.as_ref());
+                let mut tiles = Tiles::render(d, art.as_ref(), &mut renderer);
                 for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
                     to_bgra(&mut tile.bitmap);
                 }
@@ -156,6 +164,16 @@ pub fn produce(
             let _ = tx.try_send(next);
             last = display;
         }
-        std::thread::park_timeout(Duration::from_secs(1));
+        let moving = last
+            .as_ref()
+            .is_some_and(|d| d.motion.active(&d.chat_style, &d.messages));
+        let delay = if moving {
+            50
+        } else if options.overlay.chat {
+            200
+        } else {
+            1000
+        };
+        std::thread::park_timeout(Duration::from_millis(delay).saturating_sub(now.elapsed()));
     }
 }

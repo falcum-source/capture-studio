@@ -1,0 +1,423 @@
+//! Public chat styling. No chat text or account credentials are serialized.
+mod render;
+use super::{plain, Line, LineRef};
+pub use render::{font_file, ChatRenderer, HEIGHT, WIDTH};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub const MAX_MESSAGES: usize = 16;
+pub const SIZES: [u8; 3] = [20, 34, 48];
+pub const LIFETIMES: [u64; 7] = [0, 5, 10, 15, 30, 60, 120];
+pub const FONTS: [&str; 4] = ["Baloo Tammudu 2", "Segoe UI", "Inter", "Custom"];
+pub const WEIGHTS: [&str; 5] = ["Light", "Regular", "Medium", "Default", "Thick"];
+pub const SPACING: [&str; 6] = ["Smallest", "Smaller", "Small", "Medium", "Large", "Largest"];
+pub const SHADOWS: [&str; 4] = ["Off", "Small", "Medium", "Large"];
+pub const STROKES: [&str; 3] = ["Off", "Fine", "Thick"];
+pub const INDICATORS: [&str; 3] = ["Off", "Icon", "Dot"];
+pub const EFFECTS: [&str; 5] = [
+    "Off",
+    "Subs + members",
+    "Twitch subs",
+    "YouTube members",
+    "Everyone",
+];
+pub const PLATFORMS: [&str; 3] = ["Both", "Twitch", "YouTube"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Author {
+    pub colour: Option<u32>,
+    pub supporter: bool,
+    pub moderator: bool,
+    pub owner: bool,
+    pub vip: bool,
+    pub prime: bool,
+}
+
+// V2 appearance preset. Channel names and the command voice in a browser URL
+// are independent of appearance. Studio always uses its connected accounts.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ChatStyle {
+    pub size: usize,
+    pub weight: usize,
+    pub font: usize,
+    pub custom_font: Option<PathBuf>,
+    pub scale: u8,
+    pub emote_scale: u16,
+    pub spacing: usize,
+    pub shadow: usize,
+    pub stroke: usize,
+    pub indicator: usize,
+    pub effect: usize,
+    pub speed: u8,
+    pub readable: bool,
+    pub uniform: bool,
+    pub colours: [u32; 5],
+    pub opacity: u8,
+    pub badges: bool,
+    pub names: bool,
+    pub colon: bool,
+    pub animate: bool,
+    pub centre: bool,
+    pub reverse: bool,
+    pub messages: usize,
+    pub lifetime: usize,
+    pub emotes: bool,
+    pub commands: bool,
+    pub bots: bool,
+    pub supporters_only: bool,
+    pub platform: usize,
+    pub blocked: String,
+    pub allowed: String,
+}
+
+impl Default for ChatStyle {
+    fn default() -> Self {
+        Self {
+            size: 2,
+            weight: 4,
+            font: 0,
+            custom_font: None,
+            scale: 100,
+            emote_scale: 100,
+            spacing: 0,
+            shadow: 1,
+            stroke: 0,
+            indicator: 0,
+            effect: 1,
+            speed: 2,
+            readable: true,
+            uniform: false,
+            colours: [0xffffff, 0x86c8ff, 0x826bff, 0xffffff, 0x16161b],
+            opacity: 0,
+            badges: true,
+            names: true,
+            colon: true,
+            animate: true,
+            centre: false,
+            reverse: false,
+            messages: 10,
+            lifetime: 0,
+            emotes: true,
+            commands: true,
+            bots: false,
+            supporters_only: false,
+            platform: 0,
+            blocked: String::new(),
+            allowed: String::new(),
+        }
+    }
+}
+
+impl ChatStyle {
+    pub fn clean(&mut self) {
+        self.size = self.size.min(SIZES.len() - 1);
+        self.weight = self.weight.min(WEIGHTS.len() - 1);
+        self.font = self.font.min(FONTS.len() - 1);
+        if self.custom_font.is_none() && self.font == 3 {
+            self.font = 0;
+        }
+        self.scale = self.scale.clamp(10, 150);
+        self.emote_scale = self.emote_scale.clamp(50, 300);
+        self.spacing = self.spacing.min(SPACING.len() - 1);
+        self.shadow = self.shadow.min(SHADOWS.len() - 1);
+        self.stroke = self.stroke.min(STROKES.len() - 1);
+        self.indicator = self.indicator.min(INDICATORS.len() - 1);
+        self.effect = self.effect.min(EFFECTS.len() - 1);
+        self.speed = self.speed.clamp(1, 4);
+        self.opacity = self.opacity.min(100);
+        self.messages = self.messages.clamp(1, MAX_MESSAGES);
+        self.lifetime = self.lifetime.min(LIFETIMES.len() - 1);
+        self.platform = self.platform.min(2);
+        for c in &mut self.colours {
+            *c &= 0xffffff;
+        }
+        self.allowed = plain(&self.allowed, 512);
+        self.blocked = plain(&self.blocked, 512);
+    }
+
+    pub fn animated_name(&self, line: &Line) -> bool {
+        self.names
+            && match self.effect {
+                1 => line.author.supporter,
+                2 => line.author.supporter && line.source == 0,
+                3 => line.author.supporter && line.source != 0,
+                4 => true,
+                _ => false,
+            }
+    }
+
+    pub fn visible(&self, line: &Line, now: Instant) -> bool {
+        let seconds = LIFETIMES[self.lifetime];
+        let listed = |list: &str| {
+            list.split(',').any(|name| {
+                name.trim()
+                    .trim_start_matches('@')
+                    .eq_ignore_ascii_case(line.name.trim_start_matches('@'))
+            })
+        };
+        (seconds == 0
+            || now.saturating_duration_since(line.received) < Duration::from_secs(seconds))
+            && (self.platform == 0 || (self.platform == 1) == (line.source == 0))
+            && (!self.supporters_only || line.author.supporter)
+            && (self.commands || !line.text.starts_with(['!', '/']))
+            && (self.bots || !listed("streamelements,streamlabs,nightbot,moobot,fossabot"))
+            && (self.allowed.is_empty() || listed(&self.allowed))
+            && (self.blocked.is_empty() || !listed(&self.blocked))
+    }
+
+    pub fn name_colour(&self, line: &Line) -> u32 {
+        if self.uniform {
+            return self.colours[1];
+        }
+        const PALETTE: [u32; 12] = [
+            0xff766b, 0x55caff, 0x67de9a, 0xffab68, 0xf593df, 0xe06dff, 0xaad84b, 0x6eeddb,
+            0xa788ff, 0xff6381, 0x44a5ff, 0xffcf57,
+        ];
+        let mut colour = line.author.colour.unwrap_or_else(|| {
+            let key = if line.user.is_empty() {
+                &line.name
+            } else {
+                &line.user
+            };
+            let hash = key
+                .bytes()
+                .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+            PALETTE[hash as usize % PALETTE.len()]
+        });
+        if self.readable {
+            colour = match colour {
+                0x8a2be2 => 0xc797f4,
+                0x008000 => 0x00ff00,
+                0x2420d9 => 0xbcbbfc,
+                other => other,
+            };
+            // WCAG contrast of at least 4.5 on Cyan's dark reference surface.
+            let channel = |rgb: u32, shift| {
+                let v = ((rgb >> shift) & 255u32) as f32 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            while 0.2126 * channel(colour, 16)
+                + 0.7152 * channel(colour, 8)
+                + 0.0722 * channel(colour, 0)
+                < 0.217
+            {
+                colour = crate::draw::mix(colour, 0xffffff, 10);
+            }
+        }
+        colour
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Motion {
+    pub phase: u8,
+    pub entry: u8,
+}
+
+impl Motion {
+    pub fn at(style: &ChatStyle, lines: &[LineRef], elapsed: Duration, entering: Duration) -> Self {
+        let shine = lines.iter().any(|l| style.animated_name(l));
+        Self {
+            phase: if shine {
+                ((elapsed.as_millis() / 50 * u128::from(style.speed)) % 100) as u8
+            } else {
+                0
+            },
+            entry: if style.animate && !lines.is_empty() {
+                (entering.as_millis() / 50).min(4) as u8
+            } else {
+                4
+            },
+        }
+    }
+    pub fn active(self, style: &ChatStyle, lines: &[LineRef]) -> bool {
+        self.entry < 4 || lines.iter().any(|l| style.animated_name(l))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Size,
+    Weight,
+    Font,
+    Scale,
+    EmoteScale,
+    Spacing,
+    Shadow,
+    Stroke,
+    Indicator,
+    Effect,
+    Speed,
+    Readable,
+    Uniform,
+    Opacity,
+    Badges,
+    Names,
+    Colon,
+    Animate,
+    Centre,
+    Reverse,
+    Messages,
+    Lifetime,
+    Emotes,
+    Commands,
+    Bots,
+    Supporters,
+    Platform,
+}
+impl ChatStyle {
+    pub fn adjust(&mut self, field: Control, delta: i8) {
+        use Control::*;
+        let cycle =
+            |i: usize, n: usize| (i as isize + delta as isize).rem_euclid(n as isize) as usize;
+        match field {
+            Size => self.size = cycle(self.size, SIZES.len()),
+            Weight => self.weight = cycle(self.weight, WEIGHTS.len()),
+            Font => self.font = cycle(self.font, if self.custom_font.is_some() { 4 } else { 3 }),
+            Scale => self.scale = self.scale.saturating_add_signed(delta * 10),
+            EmoteScale => {
+                self.emote_scale = self
+                    .emote_scale
+                    .saturating_add_signed(i16::from(delta) * 25)
+            }
+            Spacing => self.spacing = cycle(self.spacing, SPACING.len()),
+            Shadow => self.shadow = cycle(self.shadow, SHADOWS.len()),
+            Stroke => self.stroke = cycle(self.stroke, STROKES.len()),
+            Indicator => self.indicator = cycle(self.indicator, INDICATORS.len()),
+            Effect => self.effect = cycle(self.effect, EFFECTS.len()),
+            Speed => self.speed = self.speed.saturating_add_signed(delta),
+            Readable => self.readable = !self.readable,
+            Uniform => self.uniform = !self.uniform,
+            Opacity => self.opacity = self.opacity.saturating_add_signed(delta * 10),
+            Badges => self.badges = !self.badges,
+            Names => self.names = !self.names,
+            Colon => self.colon = !self.colon,
+            Animate => self.animate = !self.animate,
+            Centre => self.centre = !self.centre,
+            Reverse => self.reverse = !self.reverse,
+            Messages => self.messages = self.messages.saturating_add_signed(delta as isize),
+            Lifetime => self.lifetime = cycle(self.lifetime, LIFETIMES.len()),
+            Emotes => self.emotes = !self.emotes,
+            Commands => self.commands = !self.commands,
+            Bots => self.bots = !self.bots,
+            Supporters => self.supporters_only = !self.supporters_only,
+            Platform => self.platform = cycle(self.platform, PLATFORMS.len()),
+        }
+        self.clean();
+    }
+
+    /// Parse locally. Never visit a pasted link, save it or change accounts.
+    pub fn from_cyan(input: &str) -> Result<Self, &'static str> {
+        const INVALID: &str = "Paste a Cyan Chat v2 overlay link.";
+        let url = url::Url::parse(input.trim()).map_err(|_| INVALID)?;
+        if url.scheme() != "https"
+            || url.host_str() != Some("chat.johnnycyan.com")
+            || url.path().trim_end_matches('/') != "/v2"
+            || url.query().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return Err(INVALID);
+        }
+        let mut style = Self {
+            size: 1,
+            weight: 3,
+            spacing: 3,
+            shadow: 0,
+            readable: false,
+            animate: false,
+            ..Default::default()
+        };
+        for (key, value) in url.query_pairs() {
+            let number = || {
+                value
+                    .parse::<usize>()
+                    .map_err(|_| "Check the number settings in the link.")
+            };
+            let enabled = value.eq_ignore_ascii_case("true");
+            let percent = || {
+                value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.)
+                    .map(|v| (100. * v).round() as u16)
+                    .ok_or("Check the scale in the link.")
+            };
+            match key.as_ref() {
+                "size" => style.size = number()?.saturating_sub(1),
+                "height" => style.spacing = number()?,
+                "weight" => style.weight = number()?.saturating_sub(1),
+                "shadow" => style.shadow = number()?,
+                "stroke" => style.stroke = number()?,
+                "font" => {
+                    style.font = match value.as_ref() {
+                        "0" => 0,
+                        "1" => 1,
+                        _ => return Err(
+                            "Use a Baloo or Segoe UI link, or choose a font file under Appearance.",
+                        ),
+                    }
+                }
+                "scale" => style.scale = percent()?.min(150) as u8,
+                "emoteScale" => style.emote_scale = percent()?,
+                "animate" => style.animate = enabled,
+                "readable" => style.readable = enabled,
+                "hide_badges" => style.badges = !enabled,
+                "hide_colon" => style.colon = !enabled,
+                "hide_paints" if enabled => style.effect = 0,
+                "center" => style.centre = enabled,
+                "invert" => style.reverse = enabled,
+                "hide_commands" => style.commands = !enabled,
+                "bots" => style.bots = enabled,
+                "platform_indicator" => {
+                    style.indicator = match value.as_ref() {
+                        "badge" => 1,
+                        "minimal" => 2,
+                        _ => 0,
+                    }
+                }
+                _ => {}
+            }
+        }
+        style.clean();
+        Ok(style)
+    }
+}
+
+#[derive(Default)]
+pub struct Preview {
+    renderer: ChatRenderer,
+    started: Option<Instant>,
+    lines: Vec<LineRef>,
+}
+impl Preview {
+    pub fn draw(&mut self, style: &ChatStyle) -> tiny_skia::Pixmap {
+        let start = *self.started.get_or_insert_with(Instant::now);
+        if self.lines.is_empty() {
+            for i in (0..8).rev() {
+                let mut l = super::simulation::sample_chat(i, start);
+                if i == 6 {
+                    l.name = "starbowler99".into();
+                    l.text = "Nice play!".into();
+                }
+                self.lines.push(std::sync::Arc::new(l));
+            }
+        }
+        let lines: Vec<_> = self
+            .lines
+            .iter()
+            .filter(|l| style.visible(l, start))
+            .take(style.messages)
+            .cloned()
+            .collect();
+        let motion = Motion::at(style, &lines, start.elapsed(), Duration::from_secs(1));
+        self.renderer.paint(style, &lines, motion)
+    }
+}

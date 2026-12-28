@@ -108,7 +108,7 @@ fn private_default_simulcast_override_and_alert_expiry() {
         opts.style = style;
         let display = b.display(opts, true, now).unwrap();
         assert_eq!(display.alert.as_ref().unwrap().name, "Terry");
-        assert_eq!(display.messages[0].as_ref().unwrap().name, "Jordan");
+        assert_eq!(display.messages[0].name, "Jordan");
         let tile = paint(&display);
         assert!(tile.bitmap.data().len() < 500_000);
         for (w, h) in [(720, 1280), (1280, 720), (2560, 1440)] {
@@ -305,7 +305,7 @@ fn live_chat_and_alerts_use_different_textures_and_canvas_positions() {
     };
     let display = b.display(options, false, Instant::now()).unwrap();
     let tiles = Tiles::new(&display, None);
-    assert_eq!(tiles.chat.as_ref().unwrap().bitmap.height(), 48);
+    assert_eq!(tiles.chat.as_ref().unwrap().bitmap.height(), 78);
     assert_eq!(tiles.alerts.as_ref().unwrap().bitmap.height(), 80);
     for (w, h) in [(720, 1280), (1280, 720)] {
         let side = (w < h) as usize;

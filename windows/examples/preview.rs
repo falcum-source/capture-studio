@@ -39,6 +39,12 @@ fn main() {
         ("overlays", 1180, 720, Page::Studio),
         ("simulation", 1440, 900, Page::Studio),
         (
+            "chat-designer",
+            920,
+            560,
+            Page::Audience(capture_studio::audience::Tab::ChatDesign),
+        ),
+        (
             "chat",
             1180,
             720,

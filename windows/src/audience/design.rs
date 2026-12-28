@@ -123,7 +123,9 @@ impl Settings {
             options: self.resolve(n),
             design: self.design(n),
             alert: Some(std::sync::Arc::new(line)),
-            messages: Default::default(),
+            messages: Vec::new(),
+            chat_style: self.chat_style.clone(),
+            motion: Default::default(),
         }
     }
 }
