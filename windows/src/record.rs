@@ -300,6 +300,29 @@ impl Recorder {
         counters: &[Arc<Counters>; crate::outputs::MAX_FILES],
         notes: &Sender<String>,
     ) -> io::Result<Vec<Option<Self>>> {
+        Self::prepare_writers(dir, doc, groups, counters, notes, true)
+    }
+
+    /// Use a separate subscriber for the replay so it can outlive a file.
+    /// Include its disk budget in this combined check even when already open.
+    pub fn movies(
+        dir: &Path,
+        doc: &Studio,
+        groups: &[Group],
+        counters: &[Arc<Counters>; crate::outputs::MAX_FILES],
+        notes: &Sender<String>,
+    ) -> io::Result<Vec<Option<Self>>> {
+        Self::prepare_writers(dir, doc, groups, counters, notes, false)
+    }
+
+    fn prepare_writers(
+        dir: &Path,
+        doc: &Studio,
+        groups: &[Group],
+        counters: &[Arc<Counters>; crate::outputs::MAX_FILES],
+        notes: &Sender<String>,
+        include_ring: bool,
+    ) -> io::Result<Vec<Option<Self>>> {
         let seconds = |i| if i == 0 { SECONDS[doc.replay] } else { 0 };
         let budget = groups
             .iter()
@@ -331,7 +354,7 @@ impl Recorder {
                 Self::create(
                     dir.to_owned(),
                     doc.full,
-                    seconds(i),
+                    if include_ring { seconds(i) } else { 0 },
                     q,
                     counters
                         .get(i)

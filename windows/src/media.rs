@@ -28,6 +28,12 @@ impl Drop for Packet {
 }
 #[derive(Default)]
 pub struct Counters {
+    pub frames: AtomicU64,
+    pub repeated: AtomicU64,
+    pub encoder_late: AtomicU64,
+    pub encoder_limited: AtomicU64,
+    pub encoder_busy: AtomicU64,
+    pub encoder_invalid: AtomicU64,
     pub dropped: AtomicU64,
     pub sent: AtomicU64,
     pub pressure: AtomicBool,
@@ -128,6 +134,15 @@ impl Fanout {
             config_failed: false,
         });
         rx
+    }
+    /// Move staged subscriptions onto an existing encoder after preflight.
+    pub fn attach(&mut self, mut staged: Self) {
+        self.sinks.append(&mut staged.sinks);
+    }
+    /// Closing a single queue lets that writer finish already accepted
+    /// packets, without interrupting other consumers of the same encoder.
+    pub fn remove(&mut self, stats: &Arc<Counters>) {
+        self.sinks.retain(|s| !Arc::ptr_eq(&s.stats, stats));
     }
     pub fn all_failed(&self) -> bool {
         self.sinks.iter().all(|s| s.stats.failed.load(Relaxed))
@@ -323,45 +338,49 @@ impl Avc {
     pub fn parse(&mut self, data: &[u8]) -> bool {
         self.key = false;
         self.sample.clear();
-        // Prefer valid length-prefixed packets when both formats start with
-        // 00 00 01 xx. Validate the entire chain before consuming it.
-        let mut i = 0;
-        while i + 4 <= data.len() {
-            let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
-            if n == 0 || n > data.len() - i - 4 {
-                break;
-            }
-            i += n + 4;
-        }
-        if i == data.len() && i > 0 {
-            i = 0;
-            while i < data.len() {
-                let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
-                if !self.nal(&data[i + 4..i + 4 + n]) {
-                    return false;
-                }
-                i += n + 4;
-            }
-            return true;
-        }
-        let Some((prefix, mut offset)) = start_code(data, 0) else {
-            return false;
-        };
-        if prefix > 3 {
-            return false;
-        }
-        while let Some((end, next)) = start_code(data, offset) {
-            if !self.nal(&data[offset..end]) {
-                return false;
-            }
-            offset = next;
-        }
-        self.nal(&data[offset..])
+        visit_nals(data, |unit| self.nal(unit))
     }
 }
 
-/// Destinova's half-second hard cap (wmf_rate_cap.h). Applied before the
-/// hardware encoder, so an omitted frame can't break a decoder's reference chain.
+pub(crate) fn visit_nals<'a>(data: &'a [u8], mut visit: impl FnMut(&'a [u8]) -> bool) -> bool {
+    // Prefer valid length-prefixed packets when both formats start with
+    // 00 00 01 xx. Validate the entire chain before consuming it.
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+        if n == 0 || n > data.len() - i - 4 {
+            break;
+        }
+        i += n + 4;
+    }
+    if i == data.len() && i > 0 {
+        i = 0;
+        while i < data.len() {
+            let n = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+            if !visit(&data[i + 4..i + 4 + n]) {
+                return false;
+            }
+            i += n + 4;
+        }
+        return true;
+    }
+    let Some((prefix, mut offset)) = start_code(data, 0) else {
+        return false;
+    };
+    if prefix > 3 {
+        return false;
+    }
+    while let Some((end, next)) = start_code(data, offset) {
+        if !visit(&data[offset..end]) {
+            return false;
+        }
+        offset = next;
+    }
+    visit(&data[offset..])
+}
+
+/// Destinova's upload cap (wmf_rate_cap.h). Applied before the hardware
+/// encoder, so an omitted frame can't break a decoder's reference chain.
 #[derive(Default)]
 pub struct RateCap {
     level: u64,
@@ -370,8 +389,19 @@ pub struct RateCap {
     step: usize,
     stepped: u64,
     limit: u32,
+    local: bool,
 }
 impl RateCap {
+    /// Uploads retain the strict half-second burst budget. A local-only
+    /// encoder need not shed frames over a single large IDR. Allow up to
+    /// two seconds of headroom while still bounding sustained overshoot.
+    pub fn new(streaming: bool) -> Self {
+        Self {
+            local: !streaming,
+            ..Self::default()
+        }
+    }
+
     pub fn allow(&mut self, now_us: u64, limit: u32) -> bool {
         self.limit = limit;
         let drained = now_us.saturating_sub(self.last).min(60_000_000) * limit as u64 / 1_000_000;
@@ -398,7 +428,8 @@ impl RateCap {
         self.level <= room
     }
     fn room(&self) -> u64 {
-        (self.limit as u64 / 2).max(200000)
+        let bps = self.limit as u64;
+        (if self.local { bps * 2 } else { bps / 2 }).max(200000)
     }
     pub fn sent(&mut self, size: usize, key: bool) {
         let bits = size as u64 * 8;
@@ -460,6 +491,25 @@ mod tests {
         assert!(c.ceiling(4_000_000) < 4_000_000);
         assert!(c.allow(2000000, 4_000_000));
         assert_eq!(c.ceiling(4_000_000), 4_000_000);
+    }
+
+    #[test]
+    fn a_local_keyframe_burst_has_room_but_sustained_excess_is_still_bounded() {
+        let mut upload = RateCap::new(true);
+        let mut local = RateCap::new(false);
+        let bps = 4_000_000;
+        for cap in [&mut upload, &mut local] {
+            assert!(cap.allow(0, bps));
+            cap.sent(350_000, true);
+        }
+        assert!(!upload.allow(16_667, bps));
+        assert!(local.allow(16_667, bps));
+        assert_eq!(local.ceiling(bps), bps);
+        local.sent(800_000, false);
+        assert!(!local.allow(33_334, bps));
+        assert!(local.ceiling(bps) < bps);
+        assert!(local.allow(3_000_000, bps));
+        assert_eq!(local.ceiling(bps), bps);
     }
 }
 

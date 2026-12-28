@@ -290,7 +290,7 @@ fn formats_save_independently_and_follow_the_selected_recording() {
     assert_eq!(groups[2].quality.height, 1920);
     ui.open(Page::Profile(0));
     ui.action(Action::Resolution(1080), "");
-    ui.action(Action::Bitrate(-10000), "");
+    ui.action(Action::Bitrate(-18_000), "");
     ui.open(Page::Profile(3));
     ui.action(Action::Follow(Some(2)), "");
     let draft = ui.draft.take().unwrap();
@@ -1686,7 +1686,7 @@ fn recording_sets_are_opt_in_and_deduplicate_formats_without_going_live() {
         Action::RecordingSet(Single),
         Action::RecordingSet(BothCanvases),
         Action::RecordingSet(EachFormat),
-        Action::Toggle(Toggle::Full),
+        Action::Follow(None),
         Action::Apply,
         Action::Close,
     ] {
@@ -1706,20 +1706,30 @@ fn recording_sets_are_opt_in_and_deduplicate_formats_without_going_live() {
     let draft = ui.draft.as_ref().unwrap();
     let mut saved = Studio::read(&serde_json::to_string(draft).unwrap(), || panic!());
     assert_eq!(saved.outputs.files, EachFormat);
-    // Custom defaults match the first 1440p stream despite the auto flag.
-    assert_eq!(saved.outputs.recordings().len(), 3);
+    // Custom recording has more bitrate than the 1440p YouTube stream.
+    assert_eq!(saved.outputs.recordings().len(), MAX_FILES);
+    assert_eq!(saved.outputs.record.kbps, 32_000);
     saved.outputs.record.automatic = false;
     saved.outputs.record.kbps = 18_000;
     saved.normalise();
     let stream = Mode::Stream.plan(&saved).unwrap();
     let local = Mode::Record.plan(&saved).unwrap();
     assert_eq!(stream.groups().len(), MAX_FILES);
+    assert_eq!(Live::new(Mode::Stream, &stream).file_count(), 0);
+    assert_eq!(
+        stream
+            .groups()
+            .iter()
+            .filter_map(|g| g.recording)
+            .collect::<Vec<_>>(),
+        [0]
+    );
     assert_eq!(stream.outputs.active().count(), 3);
     assert_eq!(local.outputs.active().count(), 0);
     assert!(local.groups().iter().all(|g| g.slots.is_empty()));
     assert_eq!(local.outputs.recordings(), stream.outputs.recordings());
     assert_eq!(Live::new(Mode::Record, &local).file_count(), MAX_FILES);
-    assert_eq!(local.outputs.recording_mb_per_minute(local.tier), 373);
+    assert_eq!(local.outputs.recording_mb_per_minute(local.tier), 433);
     let buffer = Mode::Buffer.plan(&saved).unwrap();
     assert_eq!(buffer.groups().len(), 1);
     assert_eq!(buffer.outputs.active().count(), 0);
@@ -1970,6 +1980,138 @@ fn click_setting(ui: &mut Editor, canvas: &mut Canvas, a: Action) -> Effect {
 }
 
 #[test]
+fn recording_controls_and_shortcut_only_toggle_the_selected_output() {
+    use capture_studio::live::{Live, Mode, Mode::*};
+    let mut doc = Studio::read("", || 2);
+    doc.outputs.example();
+    doc.replay = 1;
+    doc.normalise();
+    let mut ui = Editor::new(doc);
+    let mut canvas = Canvas::new(850, 520, 1.);
+    for (first, second) in [
+        (Stream, Record),
+        (Record, Stream),
+        (Buffer, Record),
+        (Buffer, Stream),
+    ] {
+        let plan = first.plan(&ui.doc).unwrap();
+        let mut live = Live::new(first, &plan);
+        live.started = true;
+        live.buffered = 5;
+        ui.live = Some(live);
+        assert_eq!(ui.output_action(first), Action::Stop);
+        assert_eq!(
+            click_setting(&mut ui, &mut canvas, Action::Start(second)),
+            Effect::Start(second)
+        );
+        assert_eq!(ui.action(Action::Start(first), ""), Effect::None);
+        let live = ui.live.as_mut().unwrap();
+        let next = live.change(&ui.doc, second, true).unwrap();
+        live.changing = true;
+        assert_eq!(ui.action(Action::Start(second), ""), Effect::None);
+        assert_eq!(ui.action(Action::Visible(0), ""), Effect::None);
+        assert_eq!(ui.action(Action::SelectScene(0), ""), Effect::None);
+        ui.live.as_mut().unwrap().reconfigure(&next);
+        // A failed full-file writer is independent of the replay buffer.
+        ui.live.as_mut().unwrap().disk_failed = true;
+        assert_eq!(
+            click_setting(&mut ui, &mut canvas, Action::SaveReplay),
+            Effect::SaveReplay
+        );
+        ui.live.as_mut().unwrap().disk_failed = false;
+        assert_eq!(
+            click_setting(&mut ui, &mut canvas, Action::Stop),
+            Effect::Stop
+        );
+        for mode in [Record, Stream] {
+            if mode == first || mode == second {
+                let action = ui.output_action(mode);
+                assert_eq!(action, Action::StopOutput(mode));
+                assert_eq!(
+                    click_setting(&mut ui, &mut canvas, action),
+                    Effect::StopOutput(mode)
+                );
+            }
+        }
+        let live = ui.live.as_mut().unwrap();
+        let end = live.change(&ui.doc, second, false).unwrap();
+        live.reconfigure(&end);
+        assert_eq!(live.mode, first);
+        assert_eq!(live.active(Mode::Record), first == Record);
+        assert_eq!(ui.output_action(first), Action::Stop);
+        assert_eq!(ui.output_action(second), Action::Start(second));
+    }
+}
+
+#[test]
+fn matching_stream_quality_requires_a_shared_canvas_and_codec() {
+    use capture_studio::codec::Codec;
+    let mut doc = Studio::read("", || 2);
+    doc.outputs.example();
+    doc.outputs.streams[0].codec = Codec::Av1;
+    doc.replay = 1;
+    doc.normalise();
+    let mut ui = Editor::new(doc);
+    let mut canvas = Canvas::new(756, 512, 1.);
+    ui.open(Page::Output);
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::MatchQuality).is_none());
+    click_setting(&mut ui, &mut canvas, Action::Open(Page::Profile(0)));
+    click_setting(&mut ui, &mut canvas, Action::Codec(Codec::H264));
+    click_setting(&mut ui, &mut canvas, Action::Open(Page::Output));
+    click_setting(&mut ui, &mut canvas, Action::MatchQuality);
+    assert_eq!(ui.preview_doc().outputs.streams[0].profile.kbps, 6000);
+}
+
+#[test]
+fn youtube_hardware_codecs_and_1440p_rates_are_explicit_and_saved_per_output() {
+    use capture_studio::{codec::Codec::*, outputs::RECORDING};
+    let mut ui = Editor::new(Studio::read("", || 2));
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::Output);
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    click_setting(&mut ui, &mut c, Action::Site(2));
+    let credential = ui.preview_doc().outputs.streams[0].credential(0);
+    for (codec, rate) in [(H264, 24_000), (Hevc, 18_000), (Av1, 18_000)] {
+        click_setting(&mut ui, &mut c, Action::Automatic);
+        click_setting(&mut ui, &mut c, Action::Codec(codec));
+        click_setting(&mut ui, &mut c, Action::Resolution(1440));
+        let d = &ui.preview_doc().outputs.streams[0];
+        assert_eq!(d.profile.kbps, rate);
+        assert_eq!(d.credential(0), credential);
+        let restored = Studio::read(
+            &serde_json::to_string(ui.preview_doc()).unwrap(),
+            || panic!(),
+        );
+        assert_eq!(restored.outputs.streams[0].video_codec(), codec);
+        assert_eq!(restored.outputs.streams[1].video_codec(), H264);
+        assert_eq!(restored.outputs.streams[0].profile.kbps, rate);
+        assert!(ui.area(Action::Field(Field::Key)).is_some());
+        click_setting(&mut ui, &mut c, Action::Bitrate(-1000));
+        click_setting(&mut ui, &mut c, Action::Resolution(1440));
+        assert_eq!(
+            ui.preview_doc().outputs.streams[0].profile.kbps,
+            rate - 1000
+        );
+        click_setting(&mut ui, &mut c, Action::SuggestedBitrate);
+        assert_eq!(ui.preview_doc().outputs.streams[0].profile.kbps, rate);
+    }
+    for site in [1, 3] {
+        click_setting(&mut ui, &mut c, Action::Site(site));
+        ui.render(&mut c);
+        assert!(ui.area(Action::Codec(Av1)).is_none());
+        assert_eq!(ui.action(Action::Codec(Av1), ""), Effect::None);
+        assert_eq!(ui.preview_doc().outputs.streams[0].codec, H264);
+        assert_eq!(ui.area(Action::Field(Field::Server)).is_some(), site == 3);
+    }
+    ui.open(Page::Profile(RECORDING));
+    click_setting(&mut ui, &mut c, Action::Follow(None));
+    click_setting(&mut ui, &mut c, Action::Resolution(1440));
+    assert_eq!(ui.preview_doc().outputs.record.kbps, 32_000);
+    assert!(ui.area(Action::Codec(Av1)).is_none());
+}
+
+#[test]
 fn multistream_starts_on_the_current_canvas_and_preserves_the_composed_scene() {
     use capture_studio::{
         editor::{Artwork, SourceList::*},
@@ -2058,8 +2200,12 @@ fn multistream_switches_control_routes_and_reused_slots_get_new_keys() {
     let restored = Studio::read(&serde_json::to_string(draft).unwrap(), || panic!());
     assert!(restored.outputs.streams[0].paused);
     assert_eq!(restored.outputs.streams[0].credential(0), first);
-    assert!(!restored.full);
+    assert!(serde_json::to_value(&restored)
+        .unwrap()
+        .get("full")
+        .is_none());
     click_setting(&mut ui, &mut c, Action::ToggleOutput(0));
+    assert!(!Mode::Stream.plan(ui.preview_doc()).unwrap().full);
     for (i, site) in [(1, 1), (2, 2)] {
         click_setting(&mut ui, &mut c, Action::AddOutput);
         assert_eq!(ui.page, Page::Profile(i));
@@ -2069,9 +2215,11 @@ fn multistream_switches_control_routes_and_reused_slots_get_new_keys() {
         }
         click_setting(&mut ui, &mut c, Action::Open(Page::Output));
     }
-    assert!(ui.stream_vertical);
+    // Editing a channel's canvas leaves the new-output default unchanged.
+    assert!(!ui.stream_vertical);
     ui.render(&mut c);
     assert!(ui.area(Action::AddOutput).is_none());
+    assert!(ui.area(Action::StreamCanvas(false)).is_none());
     assert_eq!(ui.action(Action::AddOutput, ""), Effect::None);
     let draft = ui.draft.as_ref().unwrap();
     assert_eq!(draft.groups()[0].slots, vec![0, 1]);
@@ -2087,7 +2235,6 @@ fn multistream_switches_control_routes_and_reused_slots_get_new_keys() {
     })
     .unwrap();
     assert!(planned[0].is_some() && planned[1].is_some() && planned[2].is_none());
-    click_setting(&mut ui, &mut c, Action::StreamCanvas(false));
     assert_eq!(ui.action(Action::RemoveOutput(0), ""), Effect::None);
     click_setting(&mut ui, &mut c, Action::ConfirmRemoval(Some(0)));
     click_setting(&mut ui, &mut c, Action::ConfirmRemoval(None));
@@ -2103,6 +2250,50 @@ fn multistream_switches_control_routes_and_reused_slots_get_new_keys() {
     assert_ne!(out.streams[0].credential(0), first);
     assert_eq!(out.streams[2].credential(2), portrait.credential(2));
     assert!(out.streams[2].paused);
+}
+
+#[test]
+fn multistream_shows_both_canvases_and_uses_the_selector_only_when_adding() {
+    let mut doc = Studio::read("", || 2);
+    doc.outputs.example();
+    doc.outputs.streams[1] = Default::default();
+    doc.normalise();
+    let mut ui = Editor::new(doc);
+    ui.open(Page::Output);
+    for (width, height, scale) in [(756, 512, 1.), (960, 648, 1.), (1134, 768, 1.5)] {
+        let mut canvas = Canvas::new(width, height, scale);
+        for vertical in [true, false] {
+            click_setting(&mut ui, &mut canvas, Action::StreamCanvas(vertical));
+            ui.render(&mut canvas);
+            assert!(ui.area(Action::Open(Page::Profile(1))).is_none());
+            let add = ui.area(Action::AddOutput).unwrap();
+            for i in [0, 2] {
+                assert_eq!(ui.preview_doc().outputs.streams[i].profile.vertical, i == 2);
+                for action in [
+                    Action::Open(Page::Profile(i)),
+                    Action::ToggleOutput(i),
+                    Action::ConfirmRemoval(Some(i)),
+                ] {
+                    let r = ui.area(action).unwrap();
+                    assert_eq!(ui.hit(r.cx(), r.cy()), Some(action));
+                    assert!(r.b() <= add.y);
+                }
+            }
+        }
+    }
+    let mut canvas = Canvas::new(756, 512, 1.);
+    click_setting(&mut ui, &mut canvas, Action::Open(Page::Profile(2)));
+    click_setting(&mut ui, &mut canvas, Action::Open(Page::Output));
+    assert!(!ui.stream_vertical);
+    click_setting(&mut ui, &mut canvas, Action::ConfirmRemoval(Some(2)));
+    click_setting(&mut ui, &mut canvas, Action::RemoveOutput(2));
+    assert_eq!(ui.preview_doc().outputs.streams[2].site, 0);
+    click_setting(&mut ui, &mut canvas, Action::StreamCanvas(true));
+    click_setting(&mut ui, &mut canvas, Action::AddOutput);
+    assert_eq!(ui.page, Page::Profile(1));
+    click_setting(&mut ui, &mut canvas, Action::Site(2));
+    assert!(ui.preview_doc().outputs.streams[1].profile.vertical);
+    assert!(!ui.preview_doc().outputs.streams[0].profile.vertical);
 }
 
 #[test]
@@ -2158,7 +2349,7 @@ fn settings_have_one_control_for_each_shared_preference() {
             (Action::Tier(2), Page::Hardware),
             (Action::CheckPc, Page::Hardware),
             (Action::ToggleCursor, Page::View),
-            (Action::Toggle(Toggle::Full), recording),
+            (Action::Follow(None), recording),
         ] {
             assert_eq!(
                 ui.area(action).is_some(),
@@ -2169,13 +2360,13 @@ fn settings_have_one_control_for_each_shared_preference() {
     }
     click_setting(&mut ui, &mut c, Action::Tier(2));
     click_setting(&mut ui, &mut c, Action::Open(recording));
-    click_setting(&mut ui, &mut c, Action::Toggle(Toggle::Full));
+    click_setting(&mut ui, &mut c, Action::Follow(None));
     click_setting(&mut ui, &mut c, Action::Open(Page::Output));
     assert_eq!(ui.preview_doc().tier, 2);
-    assert!(!ui.preview_doc().full);
+    assert_eq!(ui.preview_doc().outputs.followed(), None);
     click_setting(&mut ui, &mut c, Action::Close);
     assert_eq!(ui.doc.tier, 1);
-    assert!(ui.doc.full);
+    assert!(ui.doc.outputs.active().next().is_none());
 }
 
 #[test]

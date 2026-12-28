@@ -1,6 +1,124 @@
-//! Monotonic preview and meter deadlines. Rendering never makes up a backlog. Capture
-//! and audio have their own clocks and never depend on this scheduler.
+//! Independent monotonic clocks for capture and preview. Neither plays a
+//! backlog after a stall. Audio and capture use the same session origin.
 use std::time::{Duration, Instant};
+
+/// One observation of the capture clock shared by every active encoder.
+/// The supported 30 and 60 fps rates lie on the same integral 60 Hz grid.
+/// Derive each deadline from the origin to avoid drift and rounding errors.
+#[derive(Clone, Copy)]
+pub struct CaptureTick {
+    index: u64,
+    stride: u64,
+}
+
+impl CaptureTick {
+    pub fn at(elapsed_us: u64, fps: u32) -> Self {
+        let stride = if fps == 60 { 1 } else { 2 };
+        let index = elapsed_us * 60 / 1_000_000;
+        Self {
+            index: index - index % stride,
+            stride,
+        }
+    }
+
+    pub fn next_us(self) -> u64 {
+        // Round up when sleeping so we cannot wake up in the same slot.
+        ((self.index + self.stride) * 1_000_000).div_ceil(60)
+    }
+}
+
+pub struct FrameTime {
+    pub us: u64,
+    pub duration_us: u64,
+    pub missed: u64,
+}
+
+#[derive(Default)]
+pub struct Cadence {
+    previous: Option<CaptureTick>,
+}
+
+impl Cadence {
+    /// Timestamp exactly one sample per due slot even when the source has
+    /// not changed. Missed slots keep their elapsed time in the A/V timeline.
+    pub fn take(&mut self, tick: CaptureTick, fps: u32) -> Option<FrameTime> {
+        let stride = if fps == 60 { 1 } else { 2 };
+        let index = tick.index - tick.index % stride;
+        let mut missed = 0;
+        if let Some(last) = self.previous {
+            if index <= last.index {
+                return None;
+            }
+            if last.stride == stride {
+                missed = (index - last.index) / stride - 1;
+            }
+        }
+        self.previous = Some(CaptureTick { index, stride });
+        let us = index * 1_000_000 / 60;
+        Some(FrameTime {
+            us,
+            duration_us: (index + stride) * 1_000_000 / 60 - us,
+            missed,
+        })
+    }
+}
+
+// Keep a single high-resolution synchronization timer on the capture
+// thread. Avoid spin waits and process-wide changes to timer resolution.
+#[cfg(windows)]
+mod timer {
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        System::Threading::*,
+    };
+
+    pub struct CaptureTimer(Option<HANDLE>);
+
+    impl Default for CaptureTimer {
+        fn default() -> Self {
+            Self(unsafe {
+                CreateWaitableTimerExW(
+                    None,
+                    None,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS.0,
+                )
+                .ok()
+            })
+        }
+    }
+
+    impl CaptureTimer {
+        pub fn sleep(&self, us: u64) {
+            if us == 0 {
+                return;
+            }
+            if let Some(timer) = self.0 {
+                let due = -(us as i64 * 10);
+                unsafe {
+                    if SetWaitableTimer(timer, &due, 0, None, None, false).is_ok()
+                        && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0
+                    {
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_micros(us));
+        }
+    }
+
+    impl Drop for CaptureTimer {
+        fn drop(&mut self) {
+            if let Some(timer) = self.0 {
+                unsafe {
+                    let _ = CloseHandle(timer);
+                }
+            }
+        }
+    }
+}
+#[cfg(windows)]
+pub use timer::CaptureTimer;
 
 /// One wakeup for all visible editor animations, independent of output profiles.
 pub const EDITOR_FPS: u32 = 60;
@@ -119,6 +237,60 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn simultaneous_capture_rates_stay_on_time_over_a_long_session() {
+        let mut fast = Cadence::default();
+        let mut slow = Cadence::default();
+        let mut elapsed = 0;
+        let mut fast_end = 0;
+        let mut slow_end = 0;
+        for i in 0..60 * 60 * 60 {
+            // Alternating wake-up jitter exceeded the old 1 ms early cutoff.
+            let tick = CaptureTick::at(elapsed + (i % 7) * 1200, 60);
+            let frame = fast.take(tick, 60).unwrap();
+            assert_eq!(frame.missed, 0);
+            assert_eq!(frame.us, fast_end);
+            assert!(matches!(frame.duration_us, 16_666 | 16_667));
+            fast_end += frame.duration_us;
+            assert!(fast.take(tick, 60).is_none());
+            if i % 2 == 0 {
+                let frame = slow.take(tick, 30).unwrap();
+                assert_eq!(frame.missed, 0);
+                assert_eq!(frame.us, slow_end);
+                assert!(matches!(frame.duration_us, 33_333 | 33_334));
+                slow_end += frame.duration_us;
+            } else {
+                assert!(slow.take(tick, 30).is_none());
+            }
+            elapsed = tick.next_us();
+        }
+        assert_eq!(elapsed, 3_600_000_000);
+        assert_eq!(elapsed, fast_end);
+        assert_eq!(elapsed, slow_end);
+    }
+
+    #[test]
+    fn capture_counts_late_slots_and_changes_rates_without_catching_up() {
+        let mut cadence = Cadence::default();
+        let mut take = |us, fps| cadence.take(CaptureTick::at(us, fps), fps);
+        assert_eq!(take(0, 60).unwrap().us, 0);
+        assert!(take(16_666, 60).is_none());
+        assert_eq!(take(16_667, 60).unwrap().us, 16_666);
+        let after_stall = take(100_001, 60).unwrap();
+        assert_eq!((after_stall.us, after_stall.missed), (100_000, 4));
+        assert_eq!(CaptureTick::at(100_001, 60).next_us(), 116_667);
+        assert!(take(116_667, 30).is_none());
+        assert_eq!(take(133_334, 30).unwrap().missed, 0);
+        assert_eq!(CaptureTick::at(133_334, 30).next_us(), 166_667);
+        assert_eq!(take(166_667, 60).unwrap().missed, 0);
+        assert_eq!(take(183_334, 60).unwrap().us, 183_333);
+        // A newly enabled encoder joins the current session, not a backlog.
+        let joined = Cadence::default()
+            .take(CaptureTick::at(900_000, 60), 60)
+            .unwrap();
+        assert_eq!((joined.us, joined.missed), (900_000, 0));
+    }
+
     #[test]
     fn preview_and_meters_share_sixty_deadlines_and_sleep_when_idle() {
         let start = Instant::now();

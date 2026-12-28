@@ -55,10 +55,16 @@ fn path() -> std::io::Result<PathBuf> {
     Ok(dir.join("settings.txt"))
 }
 
+fn recording_path() -> std::io::Result<PathBuf> {
+    Ok(
+        PathBuf::from(std::env::var_os("USERPROFILE").ok_or(std::io::ErrorKind::NotFound)?)
+            .join("Videos")
+            .join("Capture Studio"),
+    )
+}
+
 fn recordings() -> std::io::Result<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("USERPROFILE").ok_or(std::io::ErrorKind::NotFound)?)
-        .join("Videos")
-        .join("Capture Studio");
+    let dir = recording_path()?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -195,7 +201,7 @@ const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
 const RESTORE_BROWSER_TIMER: usize = 33;
 const PICK: u32 = WM_APP + 1;
-const FIELDS: [Field; 15] = [
+const FIELDS: [Field; 16] = [
     Field::Name,
     Field::Server,
     Field::Key,
@@ -211,6 +217,7 @@ const FIELDS: [Field; 15] = [
     Field::CropTop,
     Field::CropRight,
     Field::CropBottom,
+    Field::Bitrate,
 ];
 
 struct RepairJob {
@@ -268,6 +275,7 @@ impl Window {
         for (i, field) in FIELDS.iter().enumerate() {
             let style = match field {
                 Field::Key => ES_AUTOHSCROLL | ES_PASSWORD,
+                Field::Bitrate => ES_NUMBER | ES_CENTER,
                 Field::BrowserCss => ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                 _ => ES_AUTOHSCROLL,
             };
@@ -294,6 +302,7 @@ impl Window {
                     Field::Name => 80,
                     Field::Server => capture_studio::editor::URL_LIMIT + 1,
                     Field::Key => 1025,
+                    Field::Bitrate => 9,
                     Field::BrowserWidth | Field::BrowserHeight => 5,
                     Field::BrowserFps => 3,
                     Field::BrowserCss => capture_studio::editor::CSS_LIMIT + 1,
@@ -592,19 +601,43 @@ impl Window {
         events::clear_samples();
         self.redraw();
     }
+    unsafe fn set_output(&mut self, mode: Mode, enabled: bool) {
+        let Some(capture) = self.capture.as_mut() else {
+            return;
+        };
+        if mode == Mode::Record && enabled && recordings().is_err() {
+            self.ui.notice("Can’t open the recording folder.", true);
+            return;
+        }
+        match capture.set_output(&mut self.ui, mode, enabled) {
+            Ok(()) => self.timer(self.focused()),
+            Err(message) => self.ui.notice(&message, true),
+        }
+    }
     unsafe fn start(&mut self, mode: Mode) {
-        // Global capture shortcuts can bypass the editor action handler.
         if self.ui.simulation.is_some() {
             self.end_simulation();
         }
         if self.capture.is_some() {
+            self.set_output(mode, true);
             return;
         }
         if self.ui.checking {
             self.ui.notice("Wait for the PC check to finish.", true);
             return;
         }
-        let (Ok(dir), Ok(config)) = (recordings(), path()) else {
+        // A stream without replay needs no access to Videos. Optional replay
+        // reports its own disk errors and lets the network outputs continue.
+        let directory = if mode == Mode::Stream {
+            recording_path().inspect(|dir| {
+                if self.ui.doc.replay != 0 {
+                    let _ = fs::create_dir_all(dir);
+                }
+            })
+        } else {
+            recordings()
+        };
+        let (Ok(dir), Ok(config)) = (directory, path()) else {
             self.ui.notice("Can’t open the recording folder.", true);
             return;
         };
@@ -627,7 +660,7 @@ impl Window {
                 self.monitor = Default::default();
                 self.ui.performance = Default::default();
                 if mode == Mode::Stream {
-                    self.ui.audience.board = c.state.board.clone();
+                    self.ui.audience.board = c.board();
                     self.ui.audience.offset = 0;
                     self.view_audience();
                 }
@@ -794,6 +827,14 @@ impl Window {
     fn background_status(&self) -> bool {
         self.capture.is_some() || self.ui.audience.listening()
     }
+    fn output_pending(&self) -> bool {
+        self.capture.is_some()
+            && self
+                .ui
+                .live
+                .as_ref()
+                .is_some_and(|l| !l.stopping && (!l.started || l.changing))
+    }
     unsafe fn timer(&mut self, focused: bool) {
         let minimized = IsIconic(self.h).as_bool();
         if minimized || (!focused && self.ui.testing_audio) {
@@ -808,14 +849,21 @@ impl Window {
         let foreground_status = (self.repair_worker.is_some() && self.ui.page == Page::Replay)
             || (self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty());
         // Elapsed time and bitrate belong to the visible preview even after Alt+Tab.
-        if !minimized && (self.background_status() || (focused && foreground_status)) {
+        // A recording shortcut must finish switching even while minimized,
+        // so the next keypress operates on the confirmed outputs.
+        if self.output_pending() {
+            SetTimer(self.h, STATUS, 100, None);
+        } else if !minimized && (self.background_status() || (focused && foreground_status)) {
             SetTimer(self.h, STATUS, 1000, None);
         } else {
             let _ = KillTimer(self.h, STATUS);
         }
     }
     unsafe fn tick(&mut self) {
-        if IsIconic(self.h).as_bool() || (!self.background_status() && !self.focused()) {
+        let pending = self.output_pending();
+        if !pending
+            && (IsIconic(self.h).as_bool() || (!self.background_status() && !self.focused()))
+        {
             self.timer(false);
             return;
         }
@@ -838,17 +886,34 @@ impl Window {
                 .ui
                 .live
                 .as_ref()
-                .is_some_and(|l| l.mode == Mode::Stream))
+                .is_some_and(|l| l.active(Mode::Stream)))
             && self.view_audience()
             && matches!(self.ui.page, Page::Audience(_))
         {
             self.redraw();
         }
         if let (Some(c), Some(live)) = (&mut self.capture, &mut self.ui.live) {
+            let streaming = live.active(Mode::Stream);
             c.update(live, &mut self.ui.performance);
+            let audience_changed = streaming != live.active(Mode::Stream);
+            if audience_changed {
+                self.ui.audience.board = if live.active(Mode::Stream) {
+                    c.board()
+                } else {
+                    Default::default()
+                };
+                self.ui.audience.offset = 0;
+            }
             self.monitor.sample(&mut self.ui.performance);
             if let Some(note) = c.notes.try_iter().last() {
                 self.ui.notice(&note, false);
+            }
+            if audience_changed {
+                self.sync_audience();
+                self.view_audience();
+            }
+            if pending && !self.output_pending() {
+                self.timer(self.focused());
             }
             self.redraw();
         } else if self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty() {
@@ -1249,7 +1314,7 @@ impl Window {
         // Scale layout and hit targets together on save. Do not shift the
         // controls under the mouse while the slider is being dragged.
         let scale = if settings {
-            settings::scale(w, h)
+            settings::scale(w, h, self.settings_scale(hwnd))
         } else {
             (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32 / 100.)
                 .min(w as f32 / self.ui.doc.panels.min_width())
@@ -1580,6 +1645,18 @@ impl Window {
         let old_site =
             old_slot.and_then(|i| self.ui.draft.as_ref().map(|d| d.outputs.streams[i].site));
         if let Some(i) = old_slot {
+            if self.ui.area(Action::Field(Field::Bitrate)).is_some()
+                && !matches!(
+                    a,
+                    Action::Close | Action::Automatic | Action::SuggestedBitrate | Action::Field(_)
+                )
+            {
+                if let Err(message) = self.ui.set_stream_bitrate(&self.read(Field::Bitrate)) {
+                    self.ui.notice(message, true);
+                    self.redraw();
+                    return;
+                }
+            }
             if self.ui.area(Action::Field(Field::Key)).is_some() {
                 self.pending[i] = self.read(Field::Key);
             }
@@ -1634,6 +1711,7 @@ impl Window {
                 }
             }
             Effect::Start(mode) => self.start(mode),
+            Effect::StopOutput(mode) => self.set_output(mode, false),
             Effect::Stop => self.stop(),
             Effect::SaveReplay => self.replay(),
             Effect::Audience(cmd) => self.audience_action(cmd),
@@ -1806,6 +1884,12 @@ impl Window {
         if self.ui.draft.is_none() || a == Action::Example {
             self.pending = Default::default();
         }
+        if new_slot.is_some() && !matches!(a, Action::Field(_)) {
+            let rate = self.ui.edit_value(Field::Bitrate);
+            if self.read(Field::Bitrate) != rate {
+                self.set(Field::Bitrate, &rate);
+            }
+        }
         if old_site != new_site || old_slot != new_slot {
             if let Some(i) = new_slot.filter(|_| new_slot == old_slot) {
                 self.pending[i].clear();
@@ -1961,14 +2045,15 @@ impl Window {
             MIC => self.act(Action::Toggle(Toggle::Mic)),
             DEVICE => self.act(Action::Toggle(Toggle::Device)),
             REPLAY => self.replay(),
-            RECORD => match self.capture.as_ref().map(|c| c.mode) {
-                Some(Mode::Record) => self.stop(),
-                Some(_) => self.ui.notice(
-                    "Finish the current capture before starting a separate recording.",
-                    true,
-                ),
-                None => self.start(Mode::Record),
-            },
+            RECORD
+                if !self
+                    .ui
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| l.changing || l.stopping) =>
+            {
+                self.act(self.ui.output_action(Mode::Record))
+            }
             _ => return,
         }
         self.redraw();

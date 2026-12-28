@@ -9,8 +9,12 @@ impl View<'_> {
         let right = box_.r() - 24.;
         let w = right - x;
         let p = &ui.performance;
-        let title = if ui.live.is_some() {
-            "Current capture"
+        let title = if let Some(live) = &ui.live {
+            if live.active(Mode::Record) {
+                "Current capture · Recording on"
+            } else {
+                "Current capture · Recording off"
+            }
         } else if p.encoder.is_empty() {
             "Capture Studio"
         } else {
@@ -38,8 +42,12 @@ impl View<'_> {
             self.c.text(at + 14., y + 97., label, 13., false, MUTED);
             self.c.text(at + 14., y + 127., &value, 19., true, ink);
         }
+        let mut encoder = p.encoder_label();
+        if self.c.measure(&encoder, 14., true) > w - 131. {
+            encoder = format!("{} · {}", p.codecs, p.encoder);
+        }
         let rows = [
-            ("Encoder", p.encoder_label()),
+            ("Encoder", encoder),
             (
                 "Video bitrate",
                 format!("{} kbps  ·  {} kbps average", p.rate, p.average),
@@ -49,8 +57,15 @@ impl View<'_> {
                 format!("{} at encoder  ·  {} to disk", p.dropped, p.disk_drops),
             ),
         ];
+        // Keep all stream and disk statistics visible at minimum window
+        // height. Larger sets use the encoder numbers from the text report.
+        let detailed = p.encoders.len() <= 4;
+        let columns = if detailed { 2 } else { 4 };
+        let line_height = 102. / (rows.len() + p.encoders.len().div_ceil(columns)) as f32;
+        let line = |i: usize| y + 154. + (i as f32 + 0.5) * line_height;
+        let first_fps = rows.len();
         for (i, (label, value)) in rows.into_iter().enumerate() {
-            let at = y + 175. + i as f32 * 32.;
+            let at = line(i);
             self.c.text(x, at, label, 13., false, MUTED);
             self.c.fit_text(
                 rect(x + 131., at - 13., w - 131., 26.),
@@ -59,6 +74,33 @@ impl View<'_> {
                 true,
                 WHITE,
             );
+        }
+        if !p.encoders.is_empty() {
+            self.c
+                .text(x, line(first_fps), "FPS avg / target", 13., false, MUTED);
+            let width = (w - 131.) / columns as f32;
+            for (index, encoder) in p.encoders.iter().enumerate() {
+                let id = if detailed {
+                    format!(
+                        "#{}  {}  {}p",
+                        index + 1,
+                        encoder.codec,
+                        encoder.width.min(encoder.height)
+                    )
+                } else {
+                    format!("#{}", index + 1)
+                };
+                let rate = format!("{id}  {:.1} / {}", encoder.fps, encoder.target);
+                let left = x + 131. + (index % columns) as f32 * width;
+                let at = line(first_fps + index / columns);
+                self.c.fit_text(
+                    rect(left, at - 10., width - 4., 20.),
+                    &rate,
+                    13.,
+                    true,
+                    WHITE,
+                );
+            }
         }
         self.c.fill(rect(x, y + 260., w, 1.), BORDER);
         let preview = ui.live.is_none()

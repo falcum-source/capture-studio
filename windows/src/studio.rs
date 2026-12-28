@@ -347,6 +347,9 @@ pub struct Studio {
     site: usize,
     pub tier: usize,
     pub replay: usize,
+    /// Settings and PC check model simultaneous outputs. Only the explicit
+    /// Record action may enable full files in an actual session plan.
+    #[serde(skip)]
     pub full: bool,
     pub device: bool,
     pub mic: bool,
@@ -441,7 +444,6 @@ impl Studio {
                 site,
                 tier,
                 replay,
-                full: flags & 1 != 0,
                 device: flags & 2 != 0,
                 game: flags & 4 != 0,
                 mic: flags & 8 != 0,
@@ -540,10 +542,6 @@ impl Studio {
         self.routing.normalise();
         self.outputs.normalise(self.tier);
         self.vertical |= self.outputs.has_vertical();
-        // Pausing the last destination must preserve Record while streaming.
-        if self.outputs.streams.iter().all(|d| d.site == 0) && self.replay == 0 {
-            self.full = true;
-        }
         for gain in &mut self.gains {
             *gain = (*gain).min(100);
         }

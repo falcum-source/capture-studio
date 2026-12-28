@@ -52,7 +52,7 @@ impl Editor {
         }
         let preview = self.doc.preview
             && self.doc.audience.streamerbot.is_some()
-            && !self.live.as_ref().is_some_and(|l| l.mode == Mode::Stream)
+            && !self.live.as_ref().is_some_and(|l| l.active(Mode::Stream))
             && self.doc.audience_options().chat;
         if preview {
             desk.scene_chat.get_or_insert_with(Default::default);
@@ -61,7 +61,7 @@ impl Editor {
         }
         let panels = self.doc.panels.feeds_visible()
             && self.doc.audience.configured()
-            && !self.live.as_ref().is_some_and(|l| l.mode == Mode::Stream);
+            && !self.live.as_ref().is_some_and(|l| l.active(Mode::Stream));
         let needed = preview || desk.testing || panels;
         if needed == desk.listening() {
             return false;

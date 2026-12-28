@@ -90,8 +90,13 @@ impl Routing {
 }
 
 impl Studio {
-    /// Used only when preparing the audio worker. Local modes have already
-    /// detached network destinations, including their VOD tracks.
+    /// Commit the new subscription set atomically when an output is attached
+    /// or detached. The microphone, app capture and retained AAC clocks continue.
+    pub fn audio_track_mask(&self) -> u32 {
+        self.active_audio_tracks()
+            .fold(0, |mask, track| mask | (1 << track))
+    }
+    /// Local modes have already detached network destinations and VOD tracks.
     pub fn active_audio_tracks(&self) -> impl Iterator<Item = usize> {
         let mut used = [false; TRACKS];
         if self.full || self.replay != 0 || self.outputs.active().next().is_none() {
@@ -109,7 +114,7 @@ impl Studio {
 
 use super::SAMPLES;
 
-/// Only subscribed tracks allocate accumulators, once at startup. Keep the
+/// Allocate accumulators only when the subscribed tracks change. Keep the
 /// gain products wide until all sources have contributed, then saturate once.
 pub struct Mixes(Vec<(usize, [i32; SAMPLES])>);
 

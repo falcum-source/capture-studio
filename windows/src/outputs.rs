@@ -1,4 +1,5 @@
 //! Settings are independent of credentials and the lifetime of an encoder.
+use crate::codec::Codec;
 use crate::sound::routing::TRACKS;
 use crate::studio::{Quality, Studio, SITES};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,18 @@ use serde::{Deserialize, Serialize};
 pub const SLOTS: usize = 3;
 pub const RECORDING: usize = SLOTS;
 pub const MAX_FILES: usize = SLOTS + 1;
+
+/// High-motion 1440p60 presets. Keep saved manual rates and custom server
+/// budgets intact. Network presets are applied only on explicit selection.
+pub fn recommended_1440_kbps(site: usize, codec: Codec) -> u32 {
+    match (site, codec) {
+        (0, _) => 32_000,
+        (2, Codec::H264) => 24_000,
+        (2, _) => 18_000,
+        (1, _) => 6_000,
+        _ => 12_000,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordingSet {
@@ -36,7 +49,7 @@ impl Profile {
         let (lines, fps, kbps) = match (site, tier) {
             (0, 0) => (720, 30, 4000),
             (0, 1) => (1080, 30, 8000),
-            (0, _) => (1440, 60, 16000),
+            (0, _) => (1440, 60, recommended_1440_kbps(0, Codec::H264)),
             (_, 0) => (720, 30, 2500),
             (_, 1) => (1080, 30, 6000),
             (1, _) => (1080, 60, 6000),
@@ -99,6 +112,7 @@ impl Profile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Destination {
+    pub codec: Codec,
     pub site: usize,
     pub paused: bool,
     // Existing slots keep their Credential Manager entry. Reusing an empty
@@ -110,6 +124,14 @@ pub struct Destination {
     pub vod: Option<usize>,
 }
 impl Destination {
+    pub fn video_codec(&self) -> Codec {
+        if self.site == 2 {
+            self.codec
+        } else {
+            Codec::H264
+        }
+    }
+
     pub fn vod_track(&self) -> Option<usize> {
         self.vod
             .filter(|&t| self.site == 1 && t < TRACKS && t != self.track)
@@ -260,6 +282,7 @@ impl Outputs {
             if d.site >= SITES.len() {
                 d.site = 0;
             }
+            d.codec = d.video_codec();
             if d.track >= TRACKS {
                 d.track = 0;
             }
@@ -295,11 +318,16 @@ impl Outputs {
         self.record.vertical = false;
     }
     pub fn example(&mut self) {
-        for (i, (site, lines, kbps)) in [(2, 1440, 16000), (1, 1080, 6000), (2, 1080, 9000)]
-            .into_iter()
-            .enumerate()
+        for (i, (site, lines, kbps)) in [
+            (2, 1440, recommended_1440_kbps(2, Codec::H264)),
+            (1, 1080, 6000),
+            (2, 1080, 9000),
+        ]
+        .into_iter()
+        .enumerate()
         {
             self.streams[i] = Destination {
+                codec: Codec::H264,
                 site,
                 paused: false,
                 track: 0,
@@ -329,10 +357,16 @@ impl Outputs {
 /// Each distinct format has exactly one encoder. Its packets fan out to all consumers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
+    pub codec: Codec,
     pub quality: Quality,
     pub slots: Vec<usize>,
     /// Zero is the primary recording or replay buffer.
     pub recording: Option<usize>,
+}
+impl Group {
+    pub fn same_encoder(&self, other: &Self) -> bool {
+        self.codec == other.codec && self.quality == other.quality
+    }
 }
 impl Studio {
     /// Merge profiles on the same canvas without increasing bitrate, size
@@ -342,32 +376,36 @@ impl Studio {
         let out = &mut self.outputs;
         let main = out.local();
         for vertical in [false, true] {
-            let mut profiles = out
-                .active()
-                .map(|(_, d)| d.profile)
-                .chain(include_main.then_some(main))
-                .filter(|p| p.vertical == vertical);
-            let Some(first) = profiles.next() else {
-                continue;
-            };
-            let common = profiles.fold(first, |a, b| Profile {
-                vertical,
-                automatic: false,
-                lines: a.lines.min(b.lines),
-                fps: a.fps.min(b.fps),
-                kbps: a.kbps.min(b.kbps),
-            });
-            let apply = |p: &mut Profile| {
-                if p.vertical == vertical && p.quality(self.tier) != common.quality(self.tier) {
-                    *p = common;
+            for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+                let include_main = include_main && codec == Codec::H264;
+                let mut profiles = out
+                    .active()
+                    .filter(|(_, d)| d.video_codec() == codec)
+                    .map(|(_, d)| d.profile)
+                    .chain(include_main.then_some(main))
+                    .filter(|p| p.vertical == vertical);
+                let Some(first) = profiles.next() else {
+                    continue;
+                };
+                let common = profiles.fold(first, |a, b| Profile {
+                    vertical,
+                    automatic: false,
+                    lines: a.lines.min(b.lines),
+                    fps: a.fps.min(b.fps),
+                    kbps: a.kbps.min(b.kbps),
+                });
+                let apply = |p: &mut Profile| {
+                    if p.vertical == vertical && p.quality(self.tier) != common.quality(self.tier) {
+                        *p = common;
+                    }
+                };
+                if include_main && out.followed().is_none() {
+                    apply(&mut out.record);
                 }
-            };
-            if include_main && out.followed().is_none() {
-                apply(&mut out.record);
-            }
-            for d in &mut out.streams {
-                if d.enabled() {
-                    apply(&mut d.profile);
+                for d in &mut out.streams {
+                    if d.enabled() && d.video_codec() == codec {
+                        apply(&mut d.profile);
+                    }
                 }
             }
         }
@@ -376,12 +414,14 @@ impl Studio {
     pub fn groups(&self) -> Vec<Group> {
         let mut groups: Vec<Group> = vec![];
         let mut attach = |p: Profile, slot: Option<usize>, recording: Option<usize>| {
+            let codec = slot.map_or(Codec::H264, |i| self.outputs.streams[i].video_codec());
             let quality = p.quality(self.tier);
             let j = groups
                 .iter()
-                .position(|g| g.quality == quality)
+                .position(|g| g.quality == quality && g.codec == codec)
                 .unwrap_or_else(|| {
                     groups.push(Group {
+                        codec,
                         quality,
                         slots: vec![],
                         recording: None,

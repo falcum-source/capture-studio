@@ -14,20 +14,20 @@ pub enum Mode {
 }
 impl Mode {
     pub fn plan(self, source: &Studio) -> Result<Studio, &'static str> {
+        Self::outputs(source, self == Self::Stream, self == Self::Record)
+    }
+    pub fn outputs(source: &Studio, stream: bool, record: bool) -> Result<Studio, &'static str> {
         let mut doc = source.clone();
-        match self {
-            Self::Stream => {
-                if doc.outputs.active().next().is_none() {
-                    return Err("Set up a stream output first.");
-                }
+        doc.full = record;
+        if stream {
+            if doc.outputs.active().next().is_none() {
+                return Err("Set up a stream output first.");
             }
-            Self::Record | Self::Buffer => {
-                if self == Self::Buffer && SECONDS[doc.replay] == 0 {
-                    return Err("Choose a replay length first.");
-                }
-                doc.full = self == Self::Record;
-                doc.outputs.detach_streams(doc.full);
+        } else {
+            if !record && SECONDS[doc.replay] == 0 {
+                return Err("Choose a replay length first.");
             }
+            doc.outputs.detach_streams(record);
         }
         if doc.tier == 0 && doc.groups().len() > 1 {
             return Err("Potato mode needs matching output formats. Use PC check to review them.");
@@ -55,7 +55,9 @@ pub struct Live {
     pub other_disk_failures: usize,
     pub replay_failed: bool,
     pub audio_failed: bool,
-    full: bool,
+    pub full: bool,
+    pub buffer_only_start: bool,
+    pub changing: bool,
     pub groups: Vec<Group>,
 }
 impl Live {
@@ -79,9 +81,64 @@ impl Live {
             other_disk_failures: 0,
             replay_failed: false,
             audio_failed: false,
-            full: plan.full,
+            full: mode == Mode::Record || (mode == Mode::Stream && plan.full),
+            buffer_only_start: mode == Mode::Buffer,
+            changing: false,
             groups: plan.groups(),
         }
+    }
+    pub fn active(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::Record => self.full,
+            Mode::Stream => self.mode == Mode::Stream,
+            Mode::Buffer => self.buffer_only_start,
+        }
+    }
+
+    /// Keep a separately started replay buffer alive after the last output.
+    /// A replay enabled in settings alone ends along with its parent capture.
+    pub fn change(
+        &self,
+        source: &Studio,
+        mode: Mode,
+        enabled: bool,
+    ) -> Result<Studio, &'static str> {
+        if self.stopping
+            || self.changing
+            || !self.started
+            || mode == Mode::Buffer
+            || self.active(mode) == enabled
+        {
+            return Err("Wait for the current capture change to finish.");
+        }
+        let stream = if mode == Mode::Stream {
+            enabled
+        } else {
+            self.active(Mode::Stream)
+        };
+        let record = if mode == Mode::Record {
+            enabled
+        } else {
+            self.full
+        };
+        if !stream && !record && !self.buffer_only_start {
+            return Err("Stop capture to finish the last output.");
+        }
+        Mode::outputs(source, stream, record)
+    }
+    pub fn reconfigure(&mut self, plan: &Studio) {
+        self.groups = plan.groups();
+        self.full = plan.full;
+        self.outputs = plan.outputs.active().count();
+        self.services = plan.outputs.streams.each_ref().map(|d| SITES[d.site]);
+        self.mode = if self.outputs > 0 {
+            Mode::Stream
+        } else if self.full {
+            Mode::Record
+        } else {
+            Mode::Buffer
+        };
+        self.changing = false;
     }
     pub fn update_outputs(&mut self, report: &Performance) {
         self.connected = 0;
@@ -163,7 +220,11 @@ impl Live {
         } else if self.audio_failed {
             Some("Audio encoder unavailable. Capturing silent video.")
         } else if self.replay_failed {
-            Some("Replay unavailable. Full recording continues.")
+            Some(if self.full {
+                "Replay unavailable. Full recording continues."
+            } else {
+                "Replay unavailable."
+            })
         } else {
             None
         }

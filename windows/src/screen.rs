@@ -485,9 +485,17 @@ impl CaptureItem {
     }
     pub fn fps(&mut self, fps: u32) {
         let rate = self.browser_fps.map_or(fps, |limit| limit.min(fps));
-        let applied = self.session.SetMinUpdateInterval(TimeSpan {
-            Duration: 10_000_000 / rate as i64,
-        });
+        // A 60 Hz window can present a little before 16.667 ms. Give WGC
+        // sub-millisecond tolerance so a slightly early frame isn't delayed
+        // another refresh. Output cadence and explicit browser caps stay exact.
+        let duration = if rate == 60 && self.browser_fps.is_none() {
+            160_000
+        } else {
+            10_000_000 / rate as i64
+        };
+        let applied = self
+            .session
+            .SetMinUpdateInterval(TimeSpan { Duration: duration });
         // Windows 10 can lack the session control. Limit just this input
         // using the existing deadline clock without slowing the output.
         self.browser_clock = (applied.is_err() && rate < fps)
@@ -737,7 +745,11 @@ impl Screen {
         self.source = Source::Waiting;
     }
     pub fn acquire(&mut self) -> Result<bool> {
-        self.acquire_with_cache(false)
+        // A WGC pool resize or suspension can remove a texture without
+        // delivering another frame. Invalidate retained encoder pixels too.
+        let had_texture = self.texture.is_some();
+        let changed = self.acquire_with_cache(false)?;
+        Ok(changed || (had_texture && self.texture.is_none()))
     }
     pub fn acquire_with_cache(&mut self, cached: bool) -> Result<bool> {
         if self.target.kind() != SourceList::Displays {
