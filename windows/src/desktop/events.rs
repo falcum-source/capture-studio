@@ -3,8 +3,8 @@
 use super::*;
 use capture_studio::{
     audience::{
-        chat::{ChatRenderer, ChatStyle, Motion},
-        Snapshot, ORIGINS, ROWS,
+        chat::{ChatRenderer, ChatStyle, Motion, ENTRY_DURATION},
+        LineRef, Snapshot, ORIGINS, ROWS,
     },
     draw::{rect, BASE, BORDER, CARD, MUTED, WHITE},
 };
@@ -25,6 +25,8 @@ struct Data {
     chat: ChatStyle,
     renderer: ChatRenderer,
     start: Option<std::time::Instant>,
+    arriving: Option<std::time::Instant>,
+    trailing: Vec<LineRef>,
     simulated: bool,
     style: capture_studio::studio::Appearance,
     offset: usize,
@@ -44,10 +46,7 @@ pub(super) unsafe fn animated_chat() -> Option<HWND> {
             return None;
         }
         let data = p.data.try_borrow().ok()?;
-        data.page
-            .lines
-            .iter()
-            .any(|l| data.chat.animated_name(l))
+        (data.arriving.is_some() || data.page.lines.iter().any(|l| data.chat.animated_name(l)))
             .then_some(h)
     })
 }
@@ -61,6 +60,8 @@ pub(super) unsafe fn clear_samples() {
                 data.simulated = false;
                 data.offset = 0;
                 data.page = Snapshot::default();
+                data.arriving = None;
+                data.trailing.clear();
                 drop(data);
                 let _ = InvalidateRect(h, None, false);
                 let _ = UpdateWindow(h);
@@ -119,7 +120,8 @@ pub(super) unsafe fn show(feed: Feed) {
         ] {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
-        SetTimer(h, 1, 1000, None);
+        // This only samples the local board. Frame timing stays on the editor clock.
+        SetTimer(h, 1, if feed == Feed::Chat { 50 } else { 1000 }, None);
         let _ = PostMessageW(h, WM_TIMER, WPARAM(1), LPARAM(0));
         let _ = ShowWindow(h, SW_SHOW);
     }
@@ -167,6 +169,8 @@ unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
             data.simulated = simulation.is_some();
             data.offset = 0;
             data.page = Snapshot::default();
+            data.arriving = None;
+            data.trailing.clear();
             let _ = InvalidateRect(h, None, false);
         }
         let mut show = |board: &capture_studio::audience::Board| {
@@ -185,8 +189,26 @@ unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
             }
             let page = board.page(alerts, data.offset);
             if page != data.page {
+                // Scroll live arrivals only. Opening the window, navigating
+                // history and moderation should show the new page immediately.
+                if !alerts && (page.lines.first() != data.page.lines.first() || delta != 0) {
+                    let fresh = data.chat.animate
+                        && delta == 0
+                        && data.offset == 0
+                        && data
+                            .page
+                            .lines
+                            .first()
+                            .is_some_and(|old| page.lines.contains(old));
+                    data.arriving = fresh.then(std::time::Instant::now);
+                }
                 data.page = page;
                 let _ = InvalidateRect(h, None, false);
+            }
+            data.trailing.clear();
+            if data.arriving.is_some() {
+                data.trailing
+                    .extend(board.chat.iter().rev().skip(ROWS).take(ROWS).cloned());
             }
         };
         if let Some(sim) = simulation {
@@ -293,17 +315,18 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
     }
     if chat && !page.lines.is_empty() {
         // Keep the private history scrollable, including filtered messages.
-        let elapsed = data
-            .start
-            .get_or_insert_with(std::time::Instant::now)
-            .elapsed();
-        let motion = Motion::at(
-            &data.chat,
-            &page.lines,
-            elapsed,
-            std::time::Duration::from_secs(1),
-        );
-        let bitmap = data.renderer.paint(&data.chat, &page.lines, motion);
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(*data.start.get_or_insert(now));
+        let age = data
+            .arriving
+            .map_or(ENTRY_DURATION, |start| now.duration_since(start));
+        let motion = Motion::at(&data.chat, &page.lines, elapsed, age);
+        if !motion.entering() {
+            data.arriving = None;
+        }
+        let bitmap = data
+            .renderer
+            .paint_with_tail(&data.chat, &page.lines, &data.trailing, motion);
         let width = (b.w - 26.)
             .min((height * ROWS as f32) * bitmap.width() as f32 / bitmap.height() as f32);
         let h = width * bitmap.height() as f32 / bitmap.width() as f32;

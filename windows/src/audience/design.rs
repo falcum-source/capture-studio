@@ -124,6 +124,7 @@ impl Settings {
             design: self.design(n),
             alert: Some(std::sync::Arc::new(line)),
             messages: Vec::new(),
+            trailing: Vec::new(),
             chat_style: self.chat_style.clone(),
             motion: Default::default(),
         }

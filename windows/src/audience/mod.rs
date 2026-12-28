@@ -232,7 +232,7 @@ pub struct Board {
     pub chat: VecDeque<Arc<Line>>,
     pub alerts: VecDeque<Arc<Line>>,
     clock: Option<Instant>,
-    newest: Option<(String, Instant)>,
+    newest: Option<(LineRef, Instant)>,
     ids: HashSet<(bool, String)>,
     order: VecDeque<(bool, String)>,
     queue: VecDeque<Arc<Line>>,
@@ -263,6 +263,8 @@ pub struct Display {
     pub options: Options,
     pub alert: Option<LineRef>,
     pub messages: Vec<LineRef>,
+    // Only an already displayed, still permitted line can scroll out.
+    pub(crate) trailing: Vec<LineRef>,
     pub chat_style: ChatStyle,
     pub motion: Motion,
 }
@@ -380,15 +382,13 @@ impl Board {
         }
         let style = &settings.chat_style;
         let mut messages = Vec::new();
+        let mut visible = self
+            .chat
+            .iter()
+            .rev()
+            .filter(|l| l.recent && style.visible(l, now));
         if allowed && options.chat {
-            messages.extend(
-                self.chat
-                    .iter()
-                    .rev()
-                    .filter(|l| l.recent && style.visible(l, now))
-                    .take(style.messages)
-                    .cloned(),
-            );
+            messages.extend(visible.by_ref().take(style.messages).cloned());
         }
         if self.showing.is_none() && messages.is_empty() {
             self.newest = None;
@@ -396,20 +396,41 @@ impl Board {
         }
         let elapsed = now.saturating_duration_since(*self.clock.get_or_insert(now));
         let entering = if let Some(first) = messages.first() {
-            if self.newest.as_ref().is_none_or(|(id, _)| id != &first.id) {
-                self.newest = Some((first.id.clone(), now));
+            if self
+                .newest
+                .as_ref()
+                .is_none_or(|(line, _)| !Arc::ptr_eq(line, first))
+            {
+                // Removing or filtering the newest message reveals an older
+                // one. It should not animate as a fresh arrival.
+                let older = self
+                    .newest
+                    .as_ref()
+                    .is_some_and(|(line, _)| first.received < line.received);
+                let start = if older {
+                    now.checked_sub(chat::ENTRY_DURATION).unwrap_or(now)
+                } else {
+                    now
+                };
+                self.newest = Some((first.clone(), start));
             }
             now.saturating_duration_since(self.newest.as_ref().unwrap().1)
         } else {
+            self.newest = None;
             Duration::ZERO
         };
         let motion = Motion::at(style, &messages, elapsed, entering);
+        let mut trailing = Vec::new();
+        if motion.entering() {
+            trailing.extend(visible.take(style.messages).cloned());
+        }
         let n = self.showing.as_ref().map_or(0, |(l, _)| l.kind);
         Some(Display {
             options: settings.resolve(n),
             design: settings.design(n),
             alert: self.showing.as_ref().map(|v| v.0.clone()),
             messages,
+            trailing,
             chat_style: style.clone(),
             motion,
         })
