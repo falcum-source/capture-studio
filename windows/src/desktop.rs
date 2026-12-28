@@ -1137,12 +1137,17 @@ impl Window {
         }
     }
     fn prune_sessions(&mut self) {
-        self.sessions.retain(|key, _| {
-            self.ui.doc.scenes.iter().any(|scene| {
+        self.sessions.retain(|key, (_, browser)| {
+            let active = self.ui.doc.scenes.iter().any(|scene| {
                 scene
                     .videos()
                     .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key))
-            })
+            });
+            let keep = active || self.ui.history_uses_session(*key);
+            if let Some(view) = browser.as_mut().filter(|_| keep) {
+                view.set_active(active);
+            }
+            keep
         });
     }
     unsafe fn persist(&mut self) {
@@ -1453,7 +1458,10 @@ impl Window {
             Effect::Persist => {
                 if self.meter.is_some()
                     && (old_scene != self.ui.doc.active
-                        || matches!(a, Action::Visible(_) | Action::Move(..)))
+                        || matches!(
+                            a,
+                            Action::Visible(_) | Action::Move(..) | Action::Undo | Action::Redo
+                        ))
                 {
                     self.stop_meter();
                 }
@@ -1461,7 +1469,7 @@ impl Window {
                     if let Some(c) = &self.capture {
                         if let Err(msg) = c.scene(&self.ui, self.plan()) {
                             if matches!(a, Action::Visible(_)) {
-                                self.ui.action(a, "");
+                                self.ui.reject_visibility();
                             } else {
                                 self.ui.action(Action::SelectScene(old_scene), "");
                             }
@@ -1696,6 +1704,17 @@ impl Window {
         }
         let focused = GetFocus();
         let in_edit = self.fields.contains(&focused);
+        if !in_edit
+            && self.ui.page == Page::Studio
+            && self.ui.live.is_none()
+            && GetKeyState(VK_LWIN.0 as i32) >= 0
+            && GetKeyState(VK_RWIN.0 as i32) >= 0
+        {
+            if let Some(action) = crate::hotkeys::pressed(key).and_then(|b| b.canvas_action()) {
+                self.act(action);
+                return true;
+            }
+        }
         match key {
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),
@@ -1789,7 +1808,7 @@ impl Window {
                 self.ui.pressed = None;
                 if self.ui.drag.is_some() {
                     self.ui.motion(x, y);
-                    self.ui.drag = None;
+                    self.ui.finish_drag();
                     if self.ui.draft.is_none() {
                         self.persist();
                     }
@@ -1896,7 +1915,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return DefWindowProcW(h,msg,w,l);
         }
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
-        WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.drag.take().is_some() && window.ui.draft.is_none(){window.persist();}}),
+        WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.finish_drag() && window.ui.draft.is_none(){window.persist();}}),
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;

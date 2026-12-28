@@ -1,3 +1,4 @@
+mod history;
 use crate::{
     draw::*,
     studio::*,
@@ -114,6 +115,8 @@ pub enum StyleSlider {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Undo,
+    Redo,
     Accent(usize),
     Typeface(usize),
     Rounded,
@@ -316,6 +319,7 @@ impl WindowVisibility {
     }
 }
 pub struct Editor {
+    history: history::History,
     pub preview_stats: crate::pacing::Stats,
     pub preview: Preview,
     pub visibility: WindowVisibility,
@@ -399,6 +403,7 @@ impl Editor {
 
     pub fn new(doc: Studio) -> Self {
         let mut ui = Self {
+            history: Default::default(),
             obs: Default::default(),
             preview_stats: Default::default(),
             preview: Preview::Paused,
@@ -594,6 +599,7 @@ impl Editor {
         if self.draft.is_some() {
             return false;
         }
+        let before = self.snapshot();
         let scene = self.doc.scene_mut();
         let index = if let Some(i) = self.editing_video {
             let Some(layer) = scene.layers.get_mut(i) else {
@@ -611,6 +617,7 @@ impl Editor {
             self.doc.add_layer(Source::Video(input));
             0
         };
+        self.record_edit(before);
         self.select_source(SourceId::Video(index));
         self.open(Page::Studio);
         true
@@ -644,7 +651,7 @@ impl Editor {
         self.listening = None;
         self.focus = None;
         self.hover = None;
-        self.drag = None;
+        self.finish_drag();
         self.notice("", false);
         if matches!(
             page,
@@ -732,7 +739,7 @@ impl Editor {
         self.select_scene(self.doc.active);
     }
     fn select_scene(&mut self, i: usize) {
-        self.drag = None;
+        self.finish_drag();
         self.simulation = None;
         self.doc.active = i;
         self.selected = None;
@@ -751,6 +758,7 @@ impl Editor {
             self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
             return Effect::Redraw;
         }
+        let before = self.snapshot();
         self.doc.add_layer(Source::Picture(path.clone()));
         self.load_images();
         if self.image(&path).is_none() || self.images.iter().any(|p| p.1.is_none()) {
@@ -759,12 +767,13 @@ impl Editor {
             self.notice("Check missing pictures or use smaller images.", true);
             return Effect::Redraw;
         }
+        self.record_edit(before);
         self.source_offset = 0;
         self.selected = Some(SourceId::Layer(0));
         self.open(Page::Studio);
         Effect::Persist
     }
-    pub fn action(&mut self, action: Action, input: &str) -> Effect {
+    fn apply_action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
         let visibility = matches!(action, Visible(i) if i < self.doc.scene().layers.len());
         if self.live.is_some()
@@ -828,6 +837,7 @@ impl Editor {
         }
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
+            Undo | Redo => return self.restore_edit(action == Redo),
             Obs(cmd) => {
                 return self.obs_command(cmd).unwrap_or_else(|e| {
                     self.notice(&e, true);
@@ -1277,6 +1287,7 @@ impl Editor {
             Delete => {
                 match self.page {
                     Page::RemoveScene if doc.scenes.len() > 1 => {
+                        self.history.remove_scene(doc.active);
                         doc.scenes.remove(doc.active);
                         let i = doc.active.min(doc.scenes.len() - 1);
                         self.select_scene(i);
@@ -1433,6 +1444,7 @@ impl Editor {
             crop,
             handle,
         };
+        self.history.dragging = Some(self.snapshot());
         self.drag = Some(Drag::Source {
             drag,
             original,

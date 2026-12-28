@@ -9,6 +9,14 @@ pub struct Binding {
     pub key: u16,
 }
 impl Binding {
+    pub fn canvas_action(self) -> Option<crate::editor::Action> {
+        use crate::editor::Action;
+        match (self.key, self.mods) {
+            (0x5a, 2) => Some(Action::Undo),
+            (0x5a, 4 | 6) => Some(Action::Redo),
+            _ => None,
+        }
+    }
     pub fn valid(self) -> bool {
         self.mods<=7 && self.key != 0x7b && // F12 is reserved for the debugger.
         (matches!(self.key,0x70..=0x87) || self.mods & 3 != 0 &&
@@ -102,6 +110,9 @@ impl Studio {
     }
     pub fn bind(&mut self, index: usize, b: Option<Binding>) -> Result<(), String> {
         if let Some(key) = b {
+            if key.canvas_action().is_some() {
+                return Err("That shortcut is reserved for the canvas.".into());
+            }
             if !key.valid() {
                 return Err("Use Ctrl or Alt with a key, or a function key other than F12.".into());
             }

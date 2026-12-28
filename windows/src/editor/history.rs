@@ -1,0 +1,162 @@
+//! Store only scene edits, never settings, decoded pictures or capture frames.
+use super::{Action, Drag, Editor, Effect, Layer, Page, Source, SourceId};
+use std::collections::VecDeque;
+
+const LIMIT: usize = 64;
+
+pub(super) struct Snapshot {
+    scene: usize,
+    layers: Vec<Layer>,
+    selected: Option<SourceId>,
+    side: usize,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    undo: VecDeque<Snapshot>,
+    redo: VecDeque<Snapshot>,
+    pub(super) dragging: Option<Snapshot>,
+}
+
+impl History {
+    pub(super) fn remove_scene(&mut self, index: usize) {
+        for stack in [&mut self.undo, &mut self.redo] {
+            stack.retain_mut(|entry| {
+                if entry.scene == index {
+                    return false;
+                }
+                if entry.scene > index {
+                    entry.scene -= 1;
+                }
+                true
+            });
+        }
+    }
+}
+
+impl Editor {
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            scene: self.doc.active,
+            layers: self.doc.scene().layers.clone(),
+            selected: self.selected,
+            side: self.side,
+        }
+    }
+
+    pub(super) fn record_edit(&mut self, before: Snapshot) {
+        if before.scene != self.doc.active || before.layers == self.doc.scene().layers {
+            return;
+        }
+        let history = &mut self.history;
+        history.redo.retain(|entry| entry.scene != before.scene);
+        if history.undo.len() + history.redo.len() == LIMIT {
+            // Evict the oldest undo, or the furthest redo if everything was undone.
+            if history.undo.pop_front().is_none() {
+                history.redo.pop_front();
+            }
+        }
+        history.undo.push_back(before);
+    }
+
+    pub fn finish_drag(&mut self) -> bool {
+        let drag = self.drag.take();
+        if let (Some(Drag::Source { .. }), Some(before)) = (drag, self.history.dragging.take()) {
+            self.record_edit(before);
+        }
+        drag.is_some()
+    }
+
+    pub fn action(&mut self, action: Action, input: &str) -> Effect {
+        use Action::*;
+        let edit = match action {
+            Apply => matches!(self.page, Page::AddText | Page::EditText(_)),
+            Delete => matches!(self.page, Page::RemoveLayer(_)),
+            ResetCapture | Visible(_) | Lock(_) | Move(..) | AddFeed(_) => true,
+            _ => false,
+        };
+        let before = (edit && self.draft.is_none()).then(|| self.snapshot());
+        let effect = self.apply_action(action, input);
+        if let Some(before) = before.filter(|_| effect == Effect::Persist) {
+            self.record_edit(before);
+        }
+        effect
+    }
+
+    /// When capture rejects a visibility change, roll it back without creating
+    /// another edit that could later bring the rejected state back.
+    pub fn reject_visibility(&mut self) {
+        if let Some(before) = self.history.undo.pop_back() {
+            self.doc.scene_mut().layers = before.layers;
+        }
+    }
+
+    pub(crate) fn has_edit(&self, redo: bool) -> bool {
+        let stack = if redo {
+            &self.history.redo
+        } else {
+            &self.history.undo
+        };
+        stack.iter().any(|entry| entry.scene == self.doc.active)
+    }
+
+    pub(super) fn restore_edit(&mut self, redo: bool) -> Effect {
+        if self.page != Page::Studio || self.live.is_some() || self.drag.is_some() {
+            return Effect::None;
+        }
+        let history = &mut self.history;
+        let (from, to) = if redo {
+            (&mut history.redo, &mut history.undo)
+        } else {
+            (&mut history.undo, &mut history.redo)
+        };
+        let Some(index) = from.iter().rposition(|s| s.scene == self.doc.active) else {
+            return Effect::None;
+        };
+        let mut entry = from.remove(index).unwrap();
+        let layers = &mut self.doc.scene_mut().layers;
+        fn picture(layer: &Layer) -> Option<&std::path::PathBuf> {
+            match &layer.source {
+                Source::Picture(path) => Some(path),
+                _ => None,
+            }
+        }
+        let reload = layers
+            .iter()
+            .filter_map(picture)
+            .ne(entry.layers.iter().filter_map(picture));
+        std::mem::swap(layers, &mut entry.layers);
+        std::mem::swap(&mut self.selected, &mut entry.selected);
+        std::mem::swap(&mut self.side, &mut entry.side);
+        to.push_back(entry);
+        if !self.doc.vertical {
+            self.side = 0;
+        }
+        if let Some(id) = self.selected {
+            self.select_source(id);
+        }
+        if reload {
+            self.load_images();
+        }
+        self.simulation = None;
+        self.focus = None;
+        self.hover = None;
+        self.layer_frames.iter_mut().for_each(Vec::clear);
+        Effect::Persist
+    }
+
+    /// A window or browser may still be reachable via undo or redo.
+    pub fn history_uses_session(&self, key: usize) -> bool {
+        self.history
+            .undo
+            .iter()
+            .chain(&self.history.redo)
+            .any(|entry| {
+                entry
+                    .layers
+                    .iter()
+                    .filter_map(Layer::video)
+                    .any(|v| v.session.as_ref().is_some_and(|(id, _)| *id == key))
+            })
+    }
+}
