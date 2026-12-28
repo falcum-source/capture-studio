@@ -97,13 +97,37 @@ fn fade_keeps_both_layouts_fixed_and_blends_complete_scenes_on_the_clock() {
     }
     let mut timeline = Timeline::new(fade, None);
     let now = Instant::now();
-    for (ms, expected) in [(0, 0.), (100, 0.15625), (200, 0.5), (400, 1.), (2000, 1.)] {
+    for (ms, expected) in [
+        (0, 0.),
+        (100, 53. / 512.),
+        (200, 0.5),
+        (400, 1.),
+        (2000, 1.),
+    ] {
         assert_eq!(
             timeline.sample(now + Duration::from_millis(ms), true),
             expected
         );
     }
     assert_eq!(Transition::Cut.progress(Duration::ZERO), 1.);
+}
+
+#[test]
+fn fade_and_move_ease_symmetrically_without_overshooting() {
+    for mode in [Transition::Fade, Transition::Move] {
+        let at = |ms| mode.progress(Duration::from_millis(ms));
+        let mut previous = at(0);
+        assert_eq!(previous, 0.);
+        for ms in 1..=400 {
+            let progress = at(ms);
+            assert!((previous..=1.).contains(&progress));
+            assert!((progress + at(400 - ms) - 1.).abs() < 1e-6);
+            previous = progress;
+        }
+        assert!(at(40) < 0.01 && at(360) > 0.99);
+        assert_eq!(at(200), 0.5);
+        assert_eq!(at(400), 1.);
+    }
 }
 
 #[test]

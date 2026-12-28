@@ -7,8 +7,10 @@ The main canvas is always horizontal (16:9). Open **Controls → Settings → Pr
 At the bottom of **Scenes**, choose **Cut**, **Fade** or **Move**, then click a scene or use its shortcut. You can change the choice during capture. Capture Studio remembers it after you close the app.
 
 - **Cut** switches instantly and is the default.
-- **Fade** blends the complete pictures over 0.4 seconds.
-- **Move** takes 0.4 seconds to slide, resize and crop shared sources into place. Sources that appear in only one scene fade in or out.
+- **Fade** blends the complete pictures.
+- **Move** slides, resizes and crops shared sources into place. Sources that appear in only one scene fade in or out.
+
+Both transitions ease in and out over 0.4 seconds. Switch back halfway through to reverse the motion from its current position.
 
 For a fullscreen facecam that shrinks into a corner, add your display and webcam to **Gameplay**. Put the webcam above the display and size it in the corner. Duplicate the scene, name the copy **Facecam**, hide the display and choose **Fit to canvas** on the webcam. Choose **Move**, then switch to **Gameplay** and back. Keep the same camera visible in both scenes. Each canvas uses its own saved positions.
 

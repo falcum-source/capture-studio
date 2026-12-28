@@ -29,8 +29,10 @@ impl Transition {
         if self == Self::Cut {
             return 1.;
         }
-        let t = (elapsed.as_secs_f32() / DURATION.as_secs_f32()).min(1.);
-        t * t * (3. - 2. * t)
+        // Quintic smootherstep starts and ends with zero speed and acceleration.
+        // Ease once so placement, crop and opacity stay in sync on reversal.
+        let t = elapsed.div_duration_f64(DURATION).min(1.);
+        (t * t * t * (10. + t * (6. * t - 15.))) as f32
     }
 }
 

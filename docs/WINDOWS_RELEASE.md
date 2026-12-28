@@ -1,6 +1,7 @@
-# Capture Studio 0.1.32 for Windows
+# Capture Studio 0.1.33 for Windows
 
 - Choose **Fade** or **Move** at the bottom of **Scenes**. **Cut** keeps instant switching.
+- Both transitions start gently, speed up through the middle and slow down as they finish. Each takes 0.4 seconds.
 - With **Move**, a fullscreen facecam slides and shrinks into its saved gameplay corner. Use the same camera in both scenes.
 - Click a scene or press its shortcut to switch. Your choice applies to preview, recording, replay and streaming.
 
