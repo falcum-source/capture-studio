@@ -1,12 +1,13 @@
 use capture_studio::{
     audience::{
-        network::{Connection, StreamerBot},
+        network::{Connection, Shared, StreamerBot},
         Board, Command, Options, Settings, Tab,
     },
     draw::Canvas,
     editor::{Action, Editor, Effect, Field, Page},
     live::{Live, Mode},
-    studio::Studio,
+    studio::{Feed, Studio},
+    transition::{Snapshot, Switch, Transition},
 };
 use serde_json::{json, Value};
 use std::{
@@ -143,8 +144,12 @@ fn subscribed(ws: &mut Socket) {
 }
 
 fn wait(connection: &Connection, done: impl Fn(&Board) -> bool) {
+    wait_for_board(&connection.board, done)
+}
+
+fn wait_for_board(board: &Shared, done: impl Fn(&Board) -> bool) {
     let start = Instant::now();
-    while !done(&connection.board.lock().unwrap()) {
+    while !done(&board.lock().unwrap()) {
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "timed out waiting for audience event"
@@ -158,6 +163,176 @@ fn emit(ws: &mut Socket, source: &str, tag: &str, data: Value) {
         ws,
         json!({"timeStamp":"2026-02-01T10:00:00Z", "event":{"source":source, "type":tag}, "data":data}),
     );
+}
+
+#[test]
+fn streamerbot_updates_both_canvases_before_during_and_after_a_test() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.audience.streamerbot = Some(StreamerBot {
+        port: server.local_addr().unwrap().port(),
+        ..Default::default()
+    });
+    ui.doc.audience.chat_style.animate = false;
+    ui.doc.vertical = true;
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    let draw = |ui: &Editor, side: usize| {
+        let (w, h) = [(640, 360), (360, 640)][side];
+        let mut canvas = Canvas::new(w, h, 1.);
+        let stage = canvas.bounds();
+        ui.draw_layer(&mut canvas, stage, 0, side);
+        canvas.pixels
+    };
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    // Opening the scene starts a single connection without pressing Test.
+    assert!(
+        ui.sync_chat_preview(|board, settings| Connection::streamerbot(
+            board,
+            settings.streamerbot.clone().unwrap(),
+            None
+        ))
+    );
+    let mut ws = accept(&server, false);
+    subscribed(&mut ws);
+    let empty = [draw(&ui, 0), draw(&ui, 1)];
+    for (i, text) in ["before", "during", "after"].into_iter().enumerate() {
+        ui.audience.testing = i == 1;
+        ui.open(if i == 1 {
+            Page::Audience(Tab::Chat)
+        } else {
+            Page::Studio
+        });
+        assert!(!ui.sync_chat_preview(|_, _| panic!("duplicate listener")));
+        emit(
+            &mut ws,
+            "Twitch",
+            "ChatMessage",
+            json!({
+                "internal":true, "user":{"name":"Host"}, "text":text
+            }),
+        );
+        wait_for_board(&ui.audience.board, |b| b.chat.len() == i + 1);
+        let frame = ui.audience.chat_frame();
+        assert!(ui.chat_preview_tick(Instant::now()));
+        assert_ne!(frame, ui.audience.chat_frame());
+        assert!(!ui.chat_preview_tick(Instant::now()));
+        for (side, blank) in empty.iter().enumerate() {
+            assert_ne!(draw(&ui, side).data(), blank.data());
+        }
+    }
+
+    // Transforming pre-stream chat changes only the active canvas, and undo
+    // restores the original pixels without losing the live conversation.
+    let original = [draw(&ui, 0), draw(&ui, 1)];
+    ui.select_source(capture_studio::transform::SourceId::Layer(0));
+    for command in [
+        capture_studio::editor::TransformCommand::Clockwise,
+        capture_studio::editor::TransformCommand::Stretch,
+    ] {
+        ui.action(Action::Transform(command), "");
+        let transformed = draw(&ui, 0);
+        assert!(transformed.data() != original[0].data());
+        assert!(transformed.data() != empty[0].data());
+        assert!(draw(&ui, 1).data() == original[1].data());
+        assert!(ui.overlay_at(640, 360).unwrap().is_none());
+        ui.action(Action::Undo, "");
+        assert!(draw(&ui, 0).data() == original[0].data());
+    }
+
+    // Samples temporarily replace the preview without consuming real messages.
+    let real = draw(&ui, 0);
+    ui.action(Action::Simulate, "");
+    assert_ne!(draw(&ui, 0).data(), real.data());
+    assert!(!ui.chat_preview_tick(Instant::now()));
+    ui.action(Action::StopSimulation, "");
+    assert_eq!(draw(&ui, 0).data(), real.data());
+    assert_eq!(serde_json::to_string(&ui.doc).unwrap(), saved);
+    for mode in [Mode::Record, Mode::Buffer] {
+        ui.live = Some(Live::new(mode, &ui.doc));
+        assert!(!ui.sync_chat_preview(|_, _| panic!("duplicate listener")));
+        assert_eq!(draw(&ui, 0).data(), real.data());
+        assert!(ui.overlay_at(640, 360).unwrap().is_none());
+    }
+    let mut transition = Switch {
+        mode: Transition::Fade,
+        scenes: [Snapshot::new(&ui), Snapshot::new(&ui)],
+    };
+    assert!(transition.scenes[0].planes[0].art.is_some());
+    transition.prepare_capture();
+    assert!(transition.scenes.iter().all(|s| s.planes[0].art.is_none()));
+    ui.live = None;
+    ui.doc.audience.chat_style.blocked = "Host".into();
+    assert!(ui.chat_preview_tick(Instant::now()));
+    assert_eq!(draw(&ui, 0).data(), empty[0].data());
+    ui.doc.audience.chat_style.blocked.clear();
+    assert!(ui.chat_preview_tick(Instant::now()));
+    assert_eq!(draw(&ui, 0).data(), real.data());
+    emit(&mut ws, "Twitch", "ChatCleared", json!({}));
+    wait_for_board(&ui.audience.board, |b| b.chat.is_empty());
+    assert!(ui.chat_preview_tick(Instant::now()));
+    assert_eq!(draw(&ui, 0).data(), empty[0].data());
+
+    ui.doc.audience.chat_style.animate = true;
+    ui.doc.audience.chat_style.lifetime = 1;
+    emit(
+        &mut ws,
+        "YouTube",
+        "Message",
+        json!({"user":{"name":"Sky"},"text":"hello"}),
+    );
+    wait_for_board(&ui.audience.board, |b| b.chat.len() == 1);
+    let now = Instant::now();
+    assert!(ui.chat_preview_tick(now));
+    assert!(ui.chat_preview_tick(now + Duration::from_millis(100)));
+    let moving = draw(&ui, 1);
+    assert_ne!(moving.data(), empty[1].data());
+    assert!(ui.chat_preview_tick(now + Duration::from_millis(400)));
+    assert_ne!(draw(&ui, 1).data(), moving.data());
+    assert!(ui.chat_preview_tick(now + Duration::from_secs(6)));
+    assert_eq!(draw(&ui, 1).data(), empty[1].data());
+    assert_eq!(ui.audience.board.lock().unwrap().chat.len(), 1);
+}
+
+#[test]
+fn auto_chat_requires_a_visible_source_and_yields_to_the_stream_board() {
+    let mut ui = Editor::new(Studio::default());
+    let unexpected = |_: Shared, _: &Settings| panic!("unexpected connection");
+    ui.doc.audience.streamerbot = Some(StreamerBot::default());
+    assert!(!ui.sync_chat_preview(unexpected));
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.preview = false;
+    assert!(!ui.sync_chat_preview(unexpected));
+    ui.doc.preview = true;
+    ui.doc.scene_mut().layers[0].visible = false;
+    assert!(!ui.sync_chat_preview(unexpected));
+    ui.doc.scene_mut().layers[0].visible = true;
+    ui.doc.audience.streamerbot = None;
+    ui.doc.audience.twitch = true;
+    assert!(!ui.sync_chat_preview(unexpected));
+    ui.doc.audience.streamerbot = Some(StreamerBot::default());
+    ui.audience.testing = true;
+    assert!(ui.sync_chat_preview(|_, _| Connection::default()));
+    ui.audience.testing = false;
+    assert!(!ui.sync_chat_preview(unexpected));
+    assert!(ui.audience.chat_frame().is_some());
+    ui.doc.scene_mut().layers[0].visible = false;
+    assert!(ui.sync_chat_preview(unexpected));
+    assert!(!ui.audience.listening() && ui.audience.chat_frame().is_none());
+    ui.doc.scene_mut().layers[0].visible = true;
+    assert!(ui.sync_chat_preview(|_, _| Connection::default()));
+    let stream = Shared::default();
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.audience.board = stream.clone();
+    assert!(ui.sync_chat_preview(unexpected));
+    assert!(!ui.audience.listening() && ui.audience.chat_frame().is_none());
+    assert!(std::sync::Arc::ptr_eq(&ui.audience.board, &stream));
+    ui.live = None;
+    assert!(ui.sync_chat_preview(|_, _| Connection::default()));
+    assert!(!std::sync::Arc::ptr_eq(&ui.audience.board, &stream));
+    ui.doc.audience.streamerbot = None;
+    ui.audience.reset_listener();
+    assert!(!ui.sync_chat_preview(unexpected));
+    assert!(!ui.audience.listening() && ui.audience.chat_frame().is_none());
 }
 
 #[test]

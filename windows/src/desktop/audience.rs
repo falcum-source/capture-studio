@@ -1,13 +1,12 @@
 use super::*;
 use crate::watch;
 use capture_studio::audience::{
-    network::{pair, Cancel, Connection, Pairing, StreamerBot},
+    network::{pair, Cancel, Pairing, StreamerBot},
     video_ids, Command,
 };
 
 #[derive(Default)]
 pub(super) struct Guests {
-    test: Option<Connection>,
     owner: Option<Link>,
     pairing: Option<(Cancel, std::sync::mpsc::Receiver<Pairing>)>,
 }
@@ -33,22 +32,15 @@ impl Window {
             .audience
             .view(self.ui.page == Page::Audience(Tab::Alerts))
     }
-    unsafe fn start_test(&mut self) {
-        self.ui.audience.board = Default::default();
-        self.ui.audience.offset = 0;
-        self.guests.test = Some(watch::listen(
-            self.ui.audience.board.clone(),
-            &self.ui.doc.audience,
-        ));
-        self.ui.audience.testing = true;
-        self.view_audience();
-        self.timer(GetForegroundWindow() == self.h);
+    pub(super) unsafe fn sync_audience(&mut self) {
+        if self.ui.sync_chat_preview(watch::listen) {
+            self.view_audience();
+            self.timer(self.focused());
+        }
     }
-    unsafe fn end_test(&mut self) {
-        self.guests.test = None;
-        self.ui.audience.testing = false;
-        self.view_audience();
-        self.timer(GetForegroundWindow() == self.h);
+    unsafe fn set_test(&mut self, testing: bool) {
+        self.ui.audience.testing = testing;
+        self.sync_audience();
     }
     unsafe fn end_pair(&mut self) {
         if let Some((cancel, _)) = self.guests.pairing.take() {
@@ -62,20 +54,20 @@ impl Window {
             self.cancel_link();
         }
         if self.ui.page == Page::Audience(Tab::Subscribers) {
-            self.end_test();
+            self.set_test(false);
             self.ui.audience.owners =
                 std::array::from_fn(|i| watch::owner(i).map_or_else(String::new, |o| o.name));
         }
         let accounts = |page| matches!(page, Page::Audience(Tab::Accounts | Tab::Direct));
         if matches!(old, Page::Audience(_)) && !matches!(self.ui.page, Page::Audience(_)) {
-            self.end_test();
+            self.set_test(false);
         }
         if accounts(old) || accounts(self.ui.page) {
             self.end_pair();
             self.set(Field::Key, "");
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
             if accounts(self.ui.page) {
-                self.end_test();
+                self.set_test(false);
             }
             if self.ui.page == Page::Audience(Tab::Accounts) {
                 self.ui.audience.bot_password = watch::bot_password().is_some();
@@ -184,9 +176,9 @@ impl Window {
         }
         if cmd == Test && matches!(self.ui.page, Page::Audience(Tab::Chat | Tab::Alerts)) {
             if self.ui.audience.testing {
-                self.end_test();
+                self.set_test(false);
             } else if self.ui.doc.audience.configured() {
-                self.start_test();
+                self.set_test(true);
             }
             return;
         }
@@ -236,9 +228,11 @@ impl Window {
                         return;
                     }
                     self.ui.doc.audience.streamerbot = Some(bot);
+                    // A saved password can change without changing the address.
+                    self.ui.audience.reset_listener();
                     self.ui.open(Page::Audience(Tab::Chat));
                     self.persist();
-                    self.start_test();
+                    self.set_test(true);
                 }
                 ForgetStreamerBot => {
                     if !watch::set_bot_password(None) {
@@ -250,7 +244,8 @@ impl Window {
                     }
                     self.ui.doc.audience.streamerbot = None;
                     self.ui.audience.bot_password = false;
-                    self.ui.audience.board = Default::default();
+                    self.ui.audience.reset_listener();
+                    self.timer(self.focused());
                     self.view_audience();
                     self.set(Field::Key, "");
                     self.set(Field::Name, &self.ui.edit_value(Field::Name));

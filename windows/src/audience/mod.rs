@@ -3,6 +3,7 @@
 pub mod chat;
 use chat::{Author, ChatStyle, Motion};
 mod desk;
+mod preview;
 mod simulation;
 pub use desk::{Command, Desk, Tab};
 pub use simulation::Simulation;
