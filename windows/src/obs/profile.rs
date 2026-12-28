@@ -1,6 +1,6 @@
 use super::read_limit;
 use crate::{
-    outputs::{Profile, RECORDING},
+    outputs::{Profile, RECORDING, RESOLUTIONS},
     studio::Studio,
 };
 use std::{collections::BTreeMap, path::Path};
@@ -105,13 +105,12 @@ impl ObsProfile {
         let (w, h) = self.output;
         let short = w.min(h);
         let mut p = Profile {
-            lines: if short >= 1260 {
-                1440
-            } else if short >= 900 {
-                1080
-            } else {
-                720
-            },
+            // In a tie, keep the previous preference for the larger size.
+            lines: RESOLUTIONS
+                .into_iter()
+                .rev()
+                .min_by_key(|n| n.abs_diff(short))
+                .unwrap(),
             fps: if self.fps >= 45. { 60 } else { 30 },
             kbps: self.kbps.unwrap_or(doc.outputs.get(slot).kbps),
             vertical: h > w,
@@ -137,5 +136,7 @@ fn import_profile_into_one_output_only() {
     let custom = p.suggested(&doc, 0);
     assert!(custom.vertical && custom.fps == 60 && custom.kbps == 16000 && custom.lines == 1440);
     assert_eq!(before, doc.outputs);
+    let motion = ObsProfile::parse("[Video]\nOutputCX=1664\nOutputCY=936\nFPSCommon=60").unwrap();
+    assert_eq!(motion.suggested(&doc, 1).lines, 936);
     assert!(ObsProfile::parse("[Output]\nMode=Simple").is_err());
 }

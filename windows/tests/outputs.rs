@@ -265,6 +265,74 @@ fn typed_rate_validates_the_destination_and_only_updates_the_draft() {
 }
 
 #[test]
+fn twitch_motion_preserves_routing_and_saves_exact_dimensions() {
+    use capture_studio::editor::{Action, Editor, Field, Page};
+    for (tier, width, height, fps, kbps) in [
+        (0, 1280, 720, 30, 4000),
+        (1, 1280, 720, 60, 6000),
+        (2, 1664, 936, 60, 6000),
+    ] {
+        let mut doc = Studio::read("", || tier);
+        let d = &mut doc.outputs.streams[1];
+        d.site = 1;
+        d.vod = Some(2);
+        d.delay_seconds = 10;
+        d.key_id = Some(42);
+        d.profile.vertical = true;
+        doc.normalise();
+        let mut ui = Editor::new(doc);
+        ui.open(Page::Profile(1));
+        ui.set_stream_bitrate("1750").unwrap();
+        ui.action(Action::TwitchMotion, "");
+        assert_eq!(ui.edit_value(Field::Bitrate), kbps.to_string());
+        let mut expected = ui.doc.outputs.clone();
+        expected.streams[1].profile = Profile::twitch_motion(tier, true);
+        assert_eq!(ui.preview_doc().outputs, expected);
+        let restored = Studio::read(
+            &serde_json::to_string(ui.preview_doc()).unwrap(),
+            || panic!(),
+        );
+        assert_eq!(restored.outputs, expected);
+        let groups = Mode::outputs(&restored, true, true).unwrap().groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].codec, Codec::H264);
+        assert_eq!(groups[0].recording, Some(0));
+        let q = groups[0].quality;
+        assert_eq!(
+            (q.width, q.height, q.fps, q.bitrate),
+            (height, width, fps, kbps * 1000)
+        );
+        ui.action(Action::Close, "");
+        assert!(ui.doc.outputs.streams[1].profile.automatic);
+    }
+}
+
+#[test]
+fn twitch_automatic_and_manual_profiles_stay_independent() {
+    let mut doc = Studio::read("", || 2);
+    doc.outputs.streams[0].site = 1;
+    doc.outputs.streams[1].site = 2;
+    doc.normalise();
+    let q = doc.quality();
+    assert_eq!(
+        (q.width, q.height, q.fps, q.bitrate),
+        (1664, 936, 60, 6_000_000)
+    );
+    assert_eq!(doc.outputs.streams[1].profile.kbps, 12_000);
+    doc.match_output_quality();
+    doc.normalise();
+    assert_eq!(doc.groups().len(), 1);
+    assert_eq!(doc.outputs.streams[1].profile.lines, 936);
+    let p = &mut doc.outputs.streams[0].profile;
+    p.automatic = false;
+    p.lines = 1080;
+    p.kbps = 4800;
+    let saved = Studio::read(&serde_json::to_string(&doc).unwrap(), || panic!());
+    assert_eq!(saved.outputs, doc.outputs);
+    assert_eq!(saved.groups().len(), 2);
+}
+
+#[test]
 fn destination_form_scales_without_obscuring_video_or_credentials() {
     use capture_studio::{
         draw::Canvas,
@@ -298,6 +366,7 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
                 Action::Orientation(false),
                 Action::Orientation(true),
                 Action::Resolution(720),
+                Action::Resolution(936),
                 Action::Resolution(1080),
                 Action::Fps(60),
                 Action::Fps(30),
@@ -312,6 +381,7 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
             assert_eq!(ui.area(Action::Codec(Codec::Hevc)).is_some(), site == 2);
             assert_eq!(ui.area(Action::Field(Field::Server)).is_some(), site == 3);
             assert_eq!(ui.area(Action::Resolution(1440)).is_some(), site != 1);
+            assert_eq!(ui.area(Action::TwitchMotion).is_some(), site == 1);
             let bounds = canvas.bounds();
             for hit in &ui.hits {
                 let r = hit.area;

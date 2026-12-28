@@ -37,6 +37,7 @@ fn main() {
         ("multi", 1150, 720, Page::Output),
         ("multi-vertical", 1150, 720, Page::Output),
         ("profile", 1150, 720, Page::Profile(2)),
+        ("twitch-motion", 756, 512, Page::Profile(1)),
         ("tier", 756, 512, Page::Hardware),
         ("check", 756, 512, Page::Hardware),
         ("replay", 756, 512, Page::Replay),
@@ -200,6 +201,9 @@ fn main() {
             );
         }
         ui.open(page);
+        if name == "twitch-motion" {
+            ui.action(Action::TwitchMotion, "");
+        }
         if name == "chat-motion" {
             ui.audience.chat_section = 5;
             ui.doc.audience.chat_style.glass = true;
