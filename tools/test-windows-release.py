@@ -2,6 +2,8 @@
 import io
 import json
 import runpy
+import subprocess
+from contextlib import chdir
 from urllib.error import HTTPError
 from urllib.request import Request
 import tempfile
@@ -29,9 +31,50 @@ def blocked(code, **headers):
 
 
 class WindowsRelease(unittest.TestCase):
-    def test_release_snapshot_keeps_agent_instructions(self):
+    def test_release_includes_agent_instructions(self):
         self.assertIn("AGENTS.md", ship["PUBLIC"])
         self.assertTrue((ship["ROOT"] / "AGENTS.md").is_file())
+
+    def test_publish_exact_merge_and_refuse_stale_branches(self):
+        # Exercise real merges and pushes against a disposable local remote.
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True, stderr=subprocess.PIPE).strip()
+
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            git("init", "--bare", "remote.git")
+            git("init", "-b", "main")
+            git("config", "user.name", "Release test")
+            git("config", "user.email", "release@example.invalid")
+            git("remote", "add", "origin", str(Path("remote.git").resolve()))
+            Path("windows").mkdir()
+            Path("docs").mkdir()
+            for guide in ("README.md", "docs/STUDIO.md"):
+                Path(guide).write_text("guide")
+            cargo = Path("windows/Cargo.toml")
+            cargo.write_text('[package]\nversion = "1.2.2"')
+            git("add", "windows", "docs", "README.md")
+            git("commit", "-m", "base")
+            git("push", "origin", "main", "main:windows-stable")
+            git("switch", "-c", "fix/source")
+            cargo.write_text('[package]\nversion = "1.2.3"')
+            git("commit", "-am", "topic")
+            with self.assertRaisesRegex(SystemExit, "two-parent merge"):
+                ship["push_merge"](git("rev-parse", "HEAD"), (1, 2, 3))
+            git("switch", "main")
+            git("merge", "--no-ff", "fix/source", "-m", "integrate")
+            tested = git("rev-parse", "HEAD")
+            with self.assertRaisesRegex(SystemExit, "pending Windows version"):
+                ship["push_merge"](tested, (1, 2, 2))
+            ship["push_merge"](tested, (1, 2, 3))
+            for branch in ("main", "windows-stable"):
+                self.assertEqual(git("ls-remote", "origin", f"refs/heads/{branch}").split()[0], tested)
+            git("commit", "--allow-empty", "-m", "concurrent change")
+            for branch in ("windows-stable", "main"):
+                git("push", "origin", f"HEAD:refs/heads/{branch}")
+                with self.assertRaisesRegex(SystemExit, f"Merge origin/{branch}"):
+                    ship["push_merge"](tested, (1, 2, 4))
+                self.assertEqual(git("ls-remote", "origin", f"refs/heads/{branch}").split()[0],
+                                 git("rev-parse", "HEAD"))
 
     def test_updater_contract(self):
         ship["verify"](release, tag, assets, False)

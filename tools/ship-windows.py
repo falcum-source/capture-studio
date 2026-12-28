@@ -44,24 +44,28 @@ def version(text):
     return tuple(map(int, text.split(".")))
 
 
-def snapshot(head, tag, work):
-    # Publish only the Windows source and its dependencies. Use a temporary
-    # index to leave the full development branch and working files alone.
-    ref = f"refs/heads/{BRANCH}"
-    base = BRANCH if output("git", "ls-remote", "origin", ref) else "main"
-    sp.run(["git", "fetch", "--no-tags", "origin", f"refs/heads/{base}"], check=True)
-    parent = output("git", "rev-parse", "FETCH_HEAD")
-    env = dict(os.environ, GIT_INDEX_FILE=str(work / "index"))
-    entries = sp.check_output(["git", "ls-tree", "-r", "-z", head, "--", *PUBLIC])
-    guide = output("git", "rev-parse", f"{head}:docs/STUDIO.md")
-    entries += f"100644 blob {guide}\tREADME.md\0".encode()
-    sp.run(["git", "update-index", "-z", "--index-info"], input=entries, env=env, check=True)
-    tree = sp.check_output(["git", "write-tree"], env=env, text=True).strip()
-    if tree == output("git", "rev-parse", parent + "^{tree}"):
-        return parent
-    commit = output("git", "commit-tree", tree, "-p", parent, "-m", f"Capture Studio Windows {tag}")
-    sp.run(["git", "push", "origin", f"{commit}:{ref}"], check=True)
-    return commit
+def push_merge(head, number):
+    # Never attach a stale source tree to a freshly fetched parent. Publish the
+    # very commit we tested, or let the caller merge the new work and retest.
+    branches = ("main", BRANCH)
+    sp.run(["git", "fetch", "--tags", "origin",
+            *(f"refs/heads/{b}:refs/remotes/origin/{b}" for b in branches)], check=True)
+    check(len(output("git", "rev-list", "--parents", "-1", head).split()) == 3,
+          "Release from a reviewed two-parent merge (git merge --no-ff)")
+    for branch in branches:
+        tip = f"refs/remotes/origin/{branch}"
+        check(sp.run(["git", "merge-base", "--is-ancestor", tip, head]).returncode == 0,
+              f"Merge origin/{branch} and rerun the checks")
+    stable = tomllib.loads(output("git", "show", f"origin/{BRANCH}:windows/Cargo.toml"))
+    check(number > version(stable["package"]["version"]), "Bump the pending Windows version")
+    check(output("git", "rev-parse", f"{head}:README.md") ==
+          output("git", "rev-parse", f"{head}:docs/STUDIO.md"), "Sync README.md and docs/STUDIO.md")
+    # Reject unexpected paths instead of silently dropping them from history.
+    extra = output("git", "diff", "--name-only", "origin/main", head, "--", ".",
+                   *(f":(exclude){path}" for path in [*PUBLIC, "README.md"]))
+    check(not extra, f"Review non-release changes before merging into main: {extra}")
+    sp.run(["git", "push", "--atomic", "origin",
+            *(f"{head}:refs/heads/{b}" for b in branches)], check=True)
 
 
 def package(binary, work):
@@ -278,9 +282,8 @@ def main():
         sp.run(["cargo", *command], cwd="windows", check=True)
     check(head == output("git", "rev-parse", "HEAD") and not output("git", "status", "--porcelain"),
           "Source changed while testing")
-    with tempfile.TemporaryDirectory() as tmp:
-        commit = snapshot(head, tag, Path(tmp))
-        print(f"Windows release source {commit}. Check the Windows stable update run and verify {tag}.")
+    push_merge(head, number)
+    print(f"Windows release source {head}. Check the Windows stable update run and verify {tag}.")
 
 
 if __name__ == "__main__":
