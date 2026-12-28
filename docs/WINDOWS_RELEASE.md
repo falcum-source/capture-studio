@@ -1,8 +1,13 @@
-# Capture Studio 0.1.54 for Windows
+# Capture Studio 0.1.55 for Windows
 
 - **Browser** sources now reopen local HTML files by default after a restart. This works with **Browse**, pasted Windows paths and file URLs.
 - If an existing source says **Choose source again**, use **⋯ → Change source** to select the file once more and click **Apply**.
 - Turn off **Reopen on startup** to use a file only for this session. Web addresses still require you to turn it on.
+
+### Also included from 0.1.54
+
+- The editor stays frosted when you switch apps or open Settings. You can still see movement behind the blur. The Windows title bar changes shade to show which window has focus.
+- If you already use **Frosted**, keep your current settings. To turn it on, open **Settings → Appearance**, raise **Transparency** above 0% and choose **Frosted → Yes**. On supported Windows 11 systems, turn on **Transparency effects** and turn off energy saver to see the blur.
 
 ### Also included from 0.1.53
 
