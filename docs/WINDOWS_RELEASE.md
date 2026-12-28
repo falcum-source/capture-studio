@@ -1,4 +1,4 @@
-# Capture Studio 0.1.35 for Windows
+# Capture Studio 0.1.36 for Windows
 
 - Incoming chat messages ease in and out over a third of a second. The text starts at its previous position and accelerates gently before slowing to a stop.
 - When several messages arrive together, the stack keeps moving smoothly. The same timing applies to the overlay, simulation and chat popout.
