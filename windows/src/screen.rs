@@ -11,7 +11,7 @@ mod pointer;
 pub use pointer::{CursorMode, Pointer};
 
 /// Logical layers can reference the same exclusive camera or DXGI output.
-/// The preview and encoder each open one handle per distinct visible input.
+/// During capture the preview borrows GPU snapshots from these same inputs.
 #[derive(Default)]
 pub struct Plan {
     pub targets: Vec<(usize, Target)>,
@@ -71,7 +71,7 @@ impl Plan {
 pub struct Track<T> {
     pub target: Target,
     pub layers: Vec<usize>,
-    previous: Vec<usize>,
+    pub previous: Vec<usize>,
     pub value: T,
 }
 
@@ -603,6 +603,26 @@ pub struct Screen {
     pub texture: Option<ID3D11Texture2D>,
 }
 impl Screen {
+    #[cfg(test)]
+    pub(crate) fn still_frame(device: ID3D11Device, texture: ID3D11Texture2D) -> Self {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe {
+            texture.GetDesc(&mut desc);
+        }
+        Self {
+            source: Source::Waiting,
+            access: DisplayAccess::new(Instant::now()),
+            device,
+            target: Target::default(),
+            fps: 30,
+            cursor: CursorMode::Hidden,
+            size: SizeInt32 {
+                Width: desc.Width as i32,
+                Height: desc.Height as i32,
+            },
+            texture: Some(texture),
+        }
+    }
     pub fn video_device(&self) -> bool {
         matches!(self.source, Source::Camera(_))
     }

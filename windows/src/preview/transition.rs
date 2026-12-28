@@ -78,7 +78,16 @@ impl Animation {
 }
 
 impl Preview {
-    pub fn select(&mut self, switch: Option<Switch>) {
+    pub fn select(&mut self, mut switch: Option<Switch>) {
+        if let Some(switch) = &mut switch {
+            for plane in switch.scenes.iter_mut().flat_map(|s| &mut s.planes) {
+                if let Some((image, _)) = &mut plane.art {
+                    for pixel in image.data_mut().as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
+        }
         // Two hotkeys can arrive before the first WM_PAINT reconciles inputs.
         self.pending = if self.pending.is_some() { None } else { switch };
         if self.pending.is_none() {
@@ -93,6 +102,10 @@ impl Preview {
     pub(super) fn end_animation(&mut self) {
         if self.animation.take().is_some() {
             Track::finish(&mut self.tracks);
+            if let Some(feed) = &self.feed {
+                // Outgoing-only readers are appended after all destination readers.
+                feed.frames.lock().unwrap().truncate(self.tracks.len());
+            }
             self.layout = None;
         }
     }
@@ -156,7 +169,6 @@ impl Preview {
             self.overlays = [None, None];
             for t in &mut self.tracks {
                 t.value.cursors.clear();
-                t.value.pointer = None;
             }
             let black = self.sprite(1, 1, &[0, 0, 0, 255])?;
             let fade = self.device.CreateEffectGroup()?;
@@ -244,7 +256,7 @@ impl Preview {
                 }
             }
             for track in &mut self.tracks {
-                track.value.move_pointer()?;
+                track.value.position_pointer(true)?;
             }
             let ready = self.ready();
             let animation = self.animation.as_mut().unwrap();
@@ -263,6 +275,6 @@ impl Preview {
         self.tracks
             .iter()
             .filter(|t| !t.layers.is_empty())
-            .all(|t| t.value.frame.is_some() || t.value.screen.is_none())
+            .all(|t| t.value.frame.is_some() || matches!(t.value.status, VideoStatus::Failed(_)))
     }
 }

@@ -3,6 +3,7 @@ use super::{chat::ChatRenderer, Display};
 use crate::draw::{rect, Canvas, Icon};
 use tiny_skia::Pixmap;
 
+#[derive(Clone)]
 pub struct Tile {
     pub bitmap: Pixmap,
     pub anchor: usize,
@@ -89,7 +90,7 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
 }
 
 /// Independent textures can be positioned and hidden on each canvas.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tiles {
     pub chat: Option<Tile>,
     pub alerts: Option<Tile>,

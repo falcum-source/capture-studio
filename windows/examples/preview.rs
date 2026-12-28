@@ -87,6 +87,8 @@ fn main() {
         ("obs", 1000, 610, Page::Obs(capture_studio::obs::Tab::Home)),
         ("live", 1180, 715, Page::Studio),
         ("tiny-live", 850, 520, Page::Studio),
+        ("live-menu", 1180, 715, Page::Studio),
+        ("live-disabled", 1180, 715, Page::Studio),
         ("performance", 900, 560, Page::Performance),
         ("live-audio", 1000, 665, Page::LiveAudio),
     ] {
@@ -211,6 +213,15 @@ fn main() {
             live.kbps = 7600;
             live.buffered = 60;
             ui.live = Some(live);
+            ui.preview = capture_studio::editor::Preview::Visible;
+            ui.video_status
+                .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
+            if name == "live-menu" {
+                ui.render(&mut c);
+                ui.preview_menu(440., 180.);
+            } else if name == "live-disabled" {
+                ui.action(Action::TogglePreview, "");
+            }
         }
         if name == "performance" {
             let p = &mut ui.performance;
@@ -236,5 +247,8 @@ fn main() {
             ui.preview = capture_studio::editor::Preview::Paused;
         }
         c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();
+        if name == "live-disabled" {
+            ui.action(Action::TogglePreview, "");
+        }
     }
 }

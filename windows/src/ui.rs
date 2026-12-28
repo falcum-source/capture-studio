@@ -174,63 +174,67 @@ impl View<'_> {
             if icon == Icon::Plus { ACCENT } else { MUTED },
         );
     }
+    fn capture_bar(&mut self, ui: &Editor, live: &crate::live::Live, b: Rect) {
+        let bar = rect(b.x, b.y, b.w, MENU_HEIGHT);
+        self.c.fill(bar, RAIL);
+        let y = bar.cy();
+        self.c.icon(Icon::Record, 15., y, 14., RED);
+        let state = format!("{}   {}", live.label(), live.elapsed());
+        self.c.text(30., y, &state, 13., true, WHITE);
+        let rate = if live.outputs > 0 { "Upload" } else { "Video" };
+        let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
+        if live.outputs > 0 {
+            info.push_str(&format!(
+                "    ·    {} of {} connected",
+                live.connected, live.outputs
+            ));
+        }
+        if live.mode == Mode::Stream {
+            if let Some(total) = ui.audience.snapshot.viewers() {
+                info.push_str(&format!("    ·    {total} watching"));
+            }
+        }
+        if live.file_count() > 1 {
+            info.push_str(&format!("    ·    {} MP4 files", live.file_count()));
+        }
+        if ui.doc.replay > 0 && !live.replay_failed && !live.disk_failed {
+            info.push_str(&format!("    ·    Replay  {} s", live.buffered));
+        }
+        self.c.right(bar.r() - 12., y, &info, 12.5, false, MUTED);
+        let x = 56. + self.c.measure(&state, 13., true);
+        let w = bar.r() - self.c.measure(&info, 12.5, false) - x - 30.;
+        self.c.fit_text(
+            rect(x, bar.y, w, bar.h),
+            &ui.doc.scene().name,
+            13.,
+            true,
+            ACCENT,
+        );
+    }
+
     fn stage(&mut self, ui: &mut Editor, r: Rect) {
-        if let Some(live) = &ui.live {
+        ui.preview_area = r;
+        if !ui.doc.preview {
             ui.stages = [Rect::default(); 2];
-            let line = |y: f32, h: f32| rect(r.x + 18., r.cy() + y - h / 2., r.w - 36., h);
-            self.c
-                .centre(line(-75., 27.), &ui.doc.scene().name, 17., true, ACCENT);
-            self.c
-                .centre(line(-24., 60.), &live.elapsed(), 44., true, WHITE);
-            let rate = if live.outputs > 0 { "Upload" } else { "Video" };
-            let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
-            if live.outputs > 0 {
-                info.push_str(&format!(
-                    "    ·    {} of {} connected",
-                    live.connected, live.outputs
-                ));
-            }
-            if live.mode == Mode::Stream {
-                if let Some(total) = ui.audience.snapshot.viewers() {
-                    info.push_str(&format!("    ·    {total} watching"));
-                }
-            }
-            if ui.doc.replay > 0 && !live.replay_failed && !live.disk_failed {
-                info.push_str(&format!("    ·    Replay  {} s", live.buffered));
-            }
-            self.c.centre(line(27., 27.), &info, 16., false, MUTED);
-            if let Some(warning) = ui.visibility.warning().or_else(|| live.warning()) {
-                self.c.centre(line(67., 25.), warning, 14., true, RED);
-                if let Some(detail) = live.failure_detail() {
-                    self.c.centre(line(94., 24.), &detail, 14., false, WHITE);
-                }
-            } else if let Some(retry) = live.retry_detail() {
-                self.c.centre(line(67., 25.), &retry, 14., true, MUTED);
-            } else if live.hot {
-                self.c.centre(
-                    line(67., 25.),
-                    "Cooling down  ·  30 fps  ·  Noise filters paused",
-                    14.,
-                    true,
-                    RED,
-                );
+            ui.layer_frames.iter_mut().for_each(Vec::clear);
+            self.c.fill(r, DIALOG);
+            self.c.centre(
+                rect(r.x, r.cy() - 25., r.w, 20.),
+                "Preview is currently disabled",
+                13.,
+                false,
+                WHITE,
+            );
+            let button = rect(r.cx() - 65., r.cy() - 3., 130., 28.);
+            let action = Action::TogglePreview;
+            let bg = if self.over(action) {
+                0x4b5060
             } else {
-                self.c.centre(
-                    line(67., 25.),
-                    &if live.file_count() > 1 {
-                        format!(
-                            "Saving {} MP4 files  ·  {} encoders",
-                            live.file_count(),
-                            live.groups.len()
-                        )
-                    } else {
-                        "Preview paused during capture".to_owned()
-                    },
-                    14.,
-                    false,
-                    DIM,
-                );
-            }
+                0x3c404d
+            };
+            self.c.round(button, bg, 4.);
+            self.c.centre(button, "Enable Preview", 13., false, WHITE);
+            self.hit(button, action);
             return;
         }
         let wide = 16. / 9.;
@@ -247,7 +251,7 @@ impl View<'_> {
         } else {
             Rect::default()
         };
-        if x - r.x > 142. {
+        if ui.live.is_none() && x - r.x > 142. {
             self.c.icon(Icon::Layers, r.x + 20., r.y + 29., 17., MUTED);
             self.c.fit_text(
                 rect(r.x + 36., r.y + 16., x - r.x - 50., 26.),
@@ -288,10 +292,8 @@ impl View<'_> {
         } else {
             c.fill(stage, 0x0d0e10);
             let name = match ui.preview {
-                _ if !ui.doc.preview => "Preview off",
-                Preview::Starting => "Opening preview…",
                 Preview::Failed => "Preview unavailable",
-                _ => "Preview paused",
+                _ => "Opening preview…",
             };
             c.icon(Icon::Layers, stage.cx(), stage.cy() - 28., 34., DIM);
             c.centre(
@@ -304,10 +306,11 @@ impl View<'_> {
             let area = rect(stage.cx() - 67., stage.cy() + 25., 134., 31.);
             let (action, label) = if ui.preview == Preview::Failed {
                 (Action::RetryPreview, "Retry preview")
-            } else if ui.doc.preview {
-                (Action::Open(Page::AddSource), "Add source")
+            } else if ui.live.is_some() {
+                ui.layer_frames[side].clear();
+                return;
             } else {
-                (Action::TogglePreview, "Show preview")
+                (Action::Open(Page::AddSource), "Add source")
             };
             let colour = if self.over(action) { WHITE } else { ACCENT };
             self.c.centre(area, label, 13., true, colour);
@@ -322,14 +325,14 @@ impl View<'_> {
         for i in (0..n).rev() {
             let frame = ui.draw_layer(self.c, stage, i, side);
             ui.layer_frames[side][i] = frame;
-            if ui.doc.scene().layers[i].visible {
+            if ui.live.is_none() && ui.doc.scene().layers[i].visible {
                 self.hit(
                     frame.clip(stage),
                     Action::Select(ui.doc.scene().layers[i].id(i)),
                 );
             }
         }
-        if side != ui.side {
+        if ui.live.is_some() || side != ui.side {
             return;
         }
         let Some(r) = ui.selection_bounds(side) else {
@@ -702,7 +705,12 @@ impl View<'_> {
             let meter = rect(r.x + 12., y + 15., r.w - 78., 7.);
             let track = rect(r.x + 12., y + 33., r.w - 24., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
-            self.c.meter(i, meter, peak, on && ui.page == Page::Studio);
+            self.c.meter(
+                i,
+                meter,
+                peak,
+                on && matches!(ui.page, Page::Studio | Page::PreviewMenu(..)),
+            );
             self.c.right(
                 r.r() - 8.,
                 meter.cy(),
@@ -870,7 +878,18 @@ impl View<'_> {
             Action::Open(Page::Performance),
             false,
         );
-        let warning = ui.visibility.warning().filter(|_| ui.message.is_empty());
+        let live = ui.live.as_ref();
+        let detail = live.and_then(|l| l.failure_detail().or_else(|| l.retry_detail()));
+        let warning = ui
+            .visibility
+            .warning()
+            .or(detail.as_deref())
+            .or_else(|| live.and_then(|l| l.warning()))
+            .or_else(|| {
+                live.filter(|l| l.hot)
+                    .map(|_| "Cooling down  ·  30 fps  ·  Noise filters paused")
+            })
+            .filter(|_| ui.message.is_empty() || live.is_some());
         if (warning.is_some() || !ui.message.is_empty()) && ui.page == Page::Studio {
             self.c.fit_text(
                 rect(369., y - 12., b.w - 528., 24.),
@@ -964,7 +983,10 @@ pub struct PreviewOverlay {
 
 impl Page {
     fn dims_preview(self) -> bool {
-        !matches!(self, Page::Studio | Page::Menu(_) | Page::Appearance)
+        !matches!(
+            self,
+            Page::Studio | Page::Menu(_) | Page::PreviewMenu(..) | Page::Appearance
+        )
     }
 }
 
@@ -974,7 +996,7 @@ impl Editor {
             return [None; 2];
         }
         let dimmed = self.draft.is_none() && self.page.dims_preview();
-        let has_art = self.selected.is_some()
+        let has_art = (self.live.is_none() && self.selected.is_some())
             || self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
                 l.visible
                     && (l.video().is_none()
@@ -1046,45 +1068,55 @@ impl Editor {
             pressed: self.pressed.filter(|_| !editing),
         };
 
-        let bar = if self.live.is_none() { MENU_HEIGHT } else { 0. };
-        if self.doc.preview || self.live.is_some() {
-            let h = (b.h * 0.22).clamp(176., 204.);
-            let dock_y = b.b() - h - 36.;
-            self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
-            v.stage(self, rect(GUTTER, bar, b.w - 2. * GUTTER, dock_y - bar));
-            let width = b.w - GUTTER * 5.;
-            let w1 = (width * 0.19).max(168.);
-            let w2 = width * 0.28;
-            let w4 = (width * 0.23).max(198.);
-            let w3 = width - w1 - w2 - w4;
-            v.list(self, rect(GUTTER, dock_y, w1, h), true);
-            v.list(self, rect(2. * GUTTER + w1, dock_y, w2, h), false);
-            v.mixer(self, rect(3. * GUTTER + w1 + w2, dock_y, w3, h));
-            v.controls(self, rect(b.w - GUTTER - w4, dock_y, w4, h));
-        } else {
-            self.stages = [Rect::default(); 2];
-            self.layer_frames.iter_mut().for_each(Vec::clear);
-            let top = GUTTER + bar;
-            let h = b.h - top - 36.;
-            self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
-            let width = b.w - 4. * GUTTER;
-            let left = width * 0.26;
-            let right = width * 0.34;
-            let mid = width - left - right;
-            let x = b.w - GUTTER - right;
-            let mix = (h - GUTTER) * 0.5;
-            v.list(self, rect(GUTTER, top, left, h), true);
-            v.list(self, rect(2. * GUTTER + left, top, mid, h), false);
-            v.mixer(self, rect(x, top, right, mix));
-            v.controls(self, rect(x, top + mix + GUTTER, right, mix));
+        let bar = MENU_HEIGHT;
+        if let Some(live) = &self.live {
+            v.capture_bar(self, live, b);
         }
+        let h = (b.h * 0.22).clamp(176., 204.);
+        let dock_y = b.b() - h - 36.;
+        self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
+        v.stage(self, rect(GUTTER, bar, b.w - 2. * GUTTER, dock_y - bar));
+        let width = b.w - GUTTER * 5.;
+        let w1 = (width * 0.19).max(168.);
+        let w2 = width * 0.28;
+        let w4 = (width * 0.23).max(198.);
+        let w3 = width - w1 - w2 - w4;
+        v.list(self, rect(GUTTER, dock_y, w1, h), true);
+        v.list(self, rect(2. * GUTTER + w1, dock_y, w2, h), false);
+        v.mixer(self, rect(3. * GUTTER + w1 + w2, dock_y, w3, h));
+        v.controls(self, rect(b.w - GUTTER - w4, dock_y, w4, h));
         v.status(b, self);
         if editing {
             v.menu(self, b, None);
             self.popup = None;
             return;
         }
-        if self.page != Page::Studio {
+        if let Page::PreviewMenu(x, y) = self.page {
+            if self.live.is_none() {
+                v.menu(self, b, None);
+            }
+            v.hits.clear();
+            v.hit(b, Action::Close);
+            let area = self.preview_area;
+            let panel = rect(
+                (x as f32).min(area.r() - 164.),
+                (y as f32).min(area.b() - 36.),
+                164.,
+                36.,
+            );
+            v.popup(panel);
+            let row = panel.inset(3.);
+            if v.over(Action::TogglePreview) {
+                v.c.round(row, LIGHT, 5.);
+            }
+            let label = if self.doc.preview {
+                "Disable Preview"
+            } else {
+                "Enable Preview"
+            };
+            v.c.text(row.x + 12., row.cy(), label, 13., false, WHITE);
+            v.hit(row, Action::TogglePreview);
+        } else if self.page != Page::Studio {
             v.hits.clear();
             if self.page.dims_preview() {
                 v.c.tint(b, 0x030407, 165);
@@ -1159,7 +1191,9 @@ impl View<'_> {
             }
             EditText(_) => ("Edit text", 220.),
             AddText => ("Add text", 220.),
-            Studio | Menu(_) | Obs(_) | Performance | Updates | Audience(_) => return,
+            Studio | Menu(_) | PreviewMenu(..) | Obs(_) | Performance | Updates | Audience(_) => {
+                return
+            }
         };
         let settings = ui.draft.as_ref();
         let rail = if settings.is_some() { 190. } else { 0. };
@@ -1474,12 +1508,13 @@ impl View<'_> {
                             doc.vertical as usize,
                             |i| Action::Layout(i == 1),
                         );
-                        self.switch(
-                            small(53.),
-                            "Show editor preview",
-                            doc.preview,
-                            Action::TogglePreview,
-                            true,
+                        self.c.text(
+                            x,
+                            y + 72.,
+                            "Right-click the preview to disable or enable it.",
+                            13.,
+                            false,
+                            MUTED,
                         );
                         self.c.text(x, y + 129., "Resolution", 14., true, WHITE);
                         self.segments(

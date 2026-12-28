@@ -34,6 +34,7 @@ impl Transition {
     }
 }
 
+#[derive(Clone)]
 pub struct Plane {
     pub index: usize,
     pub source: Source,
@@ -76,6 +77,7 @@ impl Plane {
     }
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub scene: usize,
     pub planes: Vec<Plane>,
@@ -90,18 +92,8 @@ impl Snapshot {
             }
             let art = match layer.source {
                 Source::Video(_) => None,
-                Source::Audience(_) if ui.live.is_some() => None,
-                _ => {
-                    let (mut pixels, aspect) = ui.transition_art(index);
-                    if ui.live.is_some() {
-                        crate::audience::to_bgra(&mut pixels);
-                    } else {
-                        for p in pixels.data_mut().as_chunks_mut::<4>().0 {
-                            p.swap(0, 2);
-                        }
-                    }
-                    Some((pixels, aspect))
-                }
+                Source::Audience(_) if ui.live.is_some() && !ui.doc.preview => None,
+                _ => Some(ui.transition_art(index)),
             };
             planes.push(Plane {
                 index,
@@ -118,12 +110,25 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone)]
 pub struct Switch {
     pub mode: Transition,
     pub scenes: [Snapshot; 2],
 }
 
 impl Switch {
+    /// Only static art crosses this boundary. Camera and display pixels stay
+    /// on the GPU. Live chat and alerts are supplied by the output's own feed.
+    pub fn prepare_capture(&mut self) {
+        for plane in self.scenes.iter_mut().flat_map(|s| &mut s.planes) {
+            if matches!(plane.source, Source::Audience(_)) {
+                plane.art = None;
+            } else if let Some((image, _)) = &mut plane.art {
+                crate::audience::to_bgra(image);
+            }
+        }
+    }
+
     /// Match each occurrence once, front to back. Video identity comes from
     /// the actual reader, so Webcam and Device can share the same camera.
     pub fn match_sources(&mut self, same_reader: impl Fn(usize, usize) -> bool) {
