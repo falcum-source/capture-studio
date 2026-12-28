@@ -1188,7 +1188,7 @@ impl View<'_> {
                 534.,
             ),
             HorizontalSources(_) => ("Use from Horizontal", 440.),
-            SourceEffects(_) => ("Source effects", 344.),
+            SourceEffects(_) => ("Source effects", 414.),
             Browser => ("Browser", 526.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),

@@ -1,3 +1,4 @@
+mod blur;
 mod layout;
 use crate::{editor::SourceList, outputs::Outputs};
 pub use layout::{Effects, Layout, Row, Scope};

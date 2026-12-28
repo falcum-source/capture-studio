@@ -21,6 +21,8 @@ mod preview;
 #[cfg(windows)]
 mod samples;
 #[cfg(windows)]
+mod scaler;
+#[cfg(windows)]
 mod screen;
 #[cfg(windows)]
 mod secrets;
