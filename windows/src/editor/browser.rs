@@ -1,5 +1,6 @@
 //! Widget tokens and local paths must never become saved layer names.
-//! Only the desktop host can protect and restore explicitly remembered pages.
+//! Only the desktop host can protect and restore remembered pages.
+use super::Editor;
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -52,6 +53,29 @@ pub struct BrowserPage {
     pub width: i32,
     pub height: i32,
     pub fps: Option<u32>,
+}
+
+impl Editor {
+    pub fn edit_browser(&mut self, address: &str, options: BrowserDraft) {
+        self.browser_file = browser_url(address).is_some_and(|url| url.scheme() == "file");
+        self.browser = options;
+    }
+
+    pub fn browser_address_changed(&mut self, address: &str) {
+        if let Some(url) = browser_url(address) {
+            self.browser_kind_changed(&url);
+        }
+    }
+
+    // Apply the default only when switching between local files and web pages.
+    // Incomplete edits and Apply must not undo the user's choice.
+    pub(super) fn browser_kind_changed(&mut self, url: &Url) {
+        let file = url.scheme() == "file";
+        if self.browser_file != file {
+            self.browser_file = file;
+            self.browser.remember = file;
+        }
+    }
 }
 
 impl BrowserDraft {
