@@ -133,16 +133,35 @@ impl Output {
 
 pub fn with_bytes<T>(
     sample: &IMFSample,
-    scratch: &IMFMediaBuffer,
+    scratch: &mut Option<IMFMediaBuffer>,
+    limit: u32,
     read: impl FnOnce(&[u8]) -> T,
 ) -> Result<T> {
     unsafe {
         let buffer = if sample.GetBufferCount()? == 1 {
             sample.GetBufferByIndex(0)?
         } else {
-            scratch.SetCurrentLength(0)?;
-            sample.CopyToBuffer(scratch)?;
-            scratch.clone()
+            // Only fragmented samples need a contiguous scratch buffer.
+            // Grow geometrically and keep the original hard size limit.
+            let size = sample.GetTotalLength()?;
+            if size > limit {
+                return Err(MF_E_BUFFERTOOSMALL.into());
+            }
+            if scratch
+                .as_ref()
+                .map(|b| b.GetMaxLength())
+                .transpose()?
+                .unwrap_or(0)
+                < size.max(1)
+            {
+                *scratch = Some(MFCreateMemoryBuffer(
+                    size.max(1).next_power_of_two().min(limit),
+                )?);
+            }
+            let buffer = scratch.as_ref().unwrap();
+            buffer.SetCurrentLength(0)?;
+            sample.CopyToBuffer(buffer)?;
+            buffer.clone()
         };
         let mut data = std::ptr::null_mut();
         let mut size = 0;

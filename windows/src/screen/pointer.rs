@@ -416,7 +416,13 @@ mod tests {
         let stationary = bounds(-980, 100);
         assert!(p.place(sample(-780, 260), stationary, size, None));
         assert!(p.shown());
-        assert!(p.sprite.pixels.chunks_exact(4).any(|px| px[3] != 0));
+        assert!(p
+            .sprite
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] != 0));
         let state = p.state();
         for _ in 0..120 {
             assert!(!p.place(sample(-780, 260), stationary, size, None));
@@ -540,7 +546,14 @@ fn interactive_cursor_with_stationary_and_dragged_window() {
         last = r;
         if start.elapsed() > Duration::from_millis(450) {
             counts[stage] += 1;
-            if p.shown() && p.sprite.pixels.chunks_exact(4).any(|px| px[3] != 0) {
+            if p.shown()
+                && p.sprite
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|px| px[3] != 0)
+            {
                 visible[stage] += 1;
             }
         }

@@ -104,7 +104,7 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
 
 impl Tile {
     pub fn to_bgra(&mut self) {
-        for p in self.bitmap.data_mut().chunks_exact_mut(4) {
+        for p in self.bitmap.data_mut().as_chunks_mut::<4>().0 {
             let a = p[3] as u32;
             if a != 0 && a < 255 {
                 for c in &mut p[..3] {

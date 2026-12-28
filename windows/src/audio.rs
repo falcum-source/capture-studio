@@ -271,7 +271,7 @@ struct Aac {
     mft: IMFTransform,
     inputs: Inputs,
     out: Output,
-    scratch: IMFMediaBuffer,
+    scratch: Option<IMFMediaBuffer>,
     tx: Sender<AudioPacket>,
     pcm: [i16; 2048],
     used: usize,
@@ -308,14 +308,13 @@ impl Aac {
                 .collect::<Result<Vec<_>>>()?;
             let inputs = Inputs::new(buffers)?;
             let out = Output::new(&mft, 0, 8192)?;
-            let scratch = MFCreateMemoryBuffer(8192)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
                 mft,
                 inputs,
                 out,
-                scratch,
+                scratch: None,
                 tx,
                 pcm: [0; 2048],
                 used: 0,
@@ -328,7 +327,7 @@ impl Aac {
         while let Some(sample) = self.out.read(&self.mft)? {
             let raw = unsafe { sample.GetSampleTime().unwrap_or((self.time * 10) as i64) };
             let us = (raw.max(0) as u64 / 10).max(self.previous.map_or(0, |t| t + 21_333));
-            samples::with_bytes(&sample, &self.scratch, |data| {
+            samples::with_bytes(&sample, &mut self.scratch, 8192, |data| {
                 if data.is_empty() || data.len() > 6144 {
                     return;
                 }

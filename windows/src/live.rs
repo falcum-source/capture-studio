@@ -23,11 +23,8 @@ impl Mode {
                 if self == Self::Buffer && SECONDS[doc.replay] == 0 {
                     return Err("Choose a replay length first.");
                 }
-                let local = doc.outputs.local();
-                doc.outputs.streams = Default::default();
-                doc.outputs.record = local;
-                doc.outputs.follow = None;
                 doc.full = self == Self::Record;
+                doc.outputs.detach_streams(doc.full);
             }
         }
         if doc.tier == 0 && doc.groups().len() > 1 {
@@ -50,6 +47,7 @@ pub struct Live {
     pub connected: usize,
     pub failed: usize,
     pub disk_failed: bool,
+    pub other_disk_failures: usize,
     pub replay_failed: bool,
     pub audio_failed: bool,
     full: bool,
@@ -70,6 +68,7 @@ impl Live {
             connected: 0,
             failed: 0,
             disk_failed: false,
+            other_disk_failures: 0,
             replay_failed: false,
             audio_failed: false,
             full: plan.full,
@@ -91,8 +90,17 @@ impl Live {
             }
         }
     }
+    pub fn file_count(&self) -> usize {
+        if self.full {
+            self.groups.iter().filter(|g| g.recording.is_some()).count()
+        } else {
+            0
+        }
+    }
     pub fn warning(&self) -> Option<&'static str> {
-        if self.disk_failed {
+        if self.other_disk_failures > 0 || (self.disk_failed && self.file_count() > 1) {
+            Some("Recording error. Check the recording folder and free space.")
+        } else if self.disk_failed {
             Some("Local capture stopped. Check the recording folder.")
         } else if self.outputs > 0 && self.failed == self.outputs {
             Some(if self.full {
@@ -114,7 +122,13 @@ impl Live {
     // At stop, a transient note (e.g. a successful replay save) must
     // never stand in for the result of finalising the full recording.
     pub fn completion(&self, saved: Option<&str>, note: Option<String>) -> (String, bool) {
-        if self.disk_failed {
+        if self.disk_failed || self.other_disk_failures > 0 {
+            if let Some(name) = saved {
+                return (
+                    format!("Saved {name} · Another recording failed. Check free space."),
+                    true,
+                );
+            }
             return (
                 "Local capture failed. Check disk space and try Repair on the MP4.".into(),
                 true,

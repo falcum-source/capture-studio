@@ -109,6 +109,7 @@ fn recording_survives_replay_failure_and_remains_seekable() {
     let recording = dir.join(rx.recv().unwrap().strip_prefix("Saved ").unwrap());
     timeline(&fs::read(&recording).unwrap(), 22.);
     probe(&recording, 22.);
+    check_sync(&recording, 22);
     can_seek(&recording, 16.4);
     can_seek(&recording, 21.9);
     assert_eq!(dir.read_dir().unwrap().count(), 1);
@@ -194,6 +195,10 @@ fn can_seek(path: &Path, time: f64) {
 // Compare actual decoded markers on the playback timeline, not just track
 // lengths. The raw AAC fixture includes one 1024-sample priming packet.
 fn check_sync(path: &Path, seconds: usize) {
+    check_sync_at(path, seconds, 30, 0.);
+}
+
+fn check_sync_at(path: &Path, seconds: usize, fps: usize, audio_start_ms: f64) {
     let decode = |options: &[&str]| {
         let output = Command::new("ffmpeg")
             .args(["-v", "error", "-xerror", "-i"])
@@ -212,7 +217,7 @@ fn check_sync(path: &Path, seconds: usize) {
     let video = decode(&[
         "-an",
         "-vf",
-        "fps=30:start_time=0,crop=2:2:8:8,format=gray",
+        &format!("fps={fps}:start_time=0,crop=2:2:8:8,format=gray"),
         "-f",
         "rawvideo",
     ]);
@@ -228,19 +233,23 @@ fn check_sync(path: &Path, seconds: usize) {
     let mut offsets = Vec::new();
     for i in 0..seconds {
         let flash = video
-            .chunks_exact(4)
-            .skip(i * 30)
-            .take(30)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .skip(i * fps)
+            .take(fps)
             .position(|frame| frame[0] > 180)
             .expect("missing flash");
         let beep = audio
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .skip(i * 48_000)
             .take(48_000)
             .position(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 900)
             .expect("missing beep");
-        assert_eq!(flash, 15);
-        offsets.push(beep as f64 / 48.0 - flash as f64 * 1000.0 / 30.);
+        assert_eq!(flash, fps / 2);
+        offsets.push(beep as f64 / 48.0 - flash as f64 * 1000.0 / fps as f64);
     }
     let min = offsets.iter().copied().reduce(f64::min).unwrap();
     let max = offsets.iter().copied().reduce(f64::max).unwrap();
@@ -249,13 +258,24 @@ fn check_sync(path: &Path, seconds: usize) {
         path.display()
     );
     assert!(
-        min >= -33.34 && max <= 33.34,
-        "more than one frame apart: {offsets:?}"
+        min >= audio_start_ms - 33.34 && max <= audio_start_ms + 33.34,
+        "unexpected A/V delay: {offsets:?}"
     );
+    // The test AAC encoder inserts 1024 priming samples at 48 kHz.
+    // Test the requested offset separately from the within-file drift.
+    for offset in &offsets {
+        assert!(
+            (offset - audio_start_ms - 1024. / 48.).abs() < 3.,
+            "unexpected onset: {offset} ms"
+        );
+    }
     assert!(max - min < 3.0, "marker drift: {offsets:?}");
 }
 
 fn probe(path: &Path, expected: f64) {
+    probe_size(path, expected, 320, 180)
+}
+fn probe_size(path: &Path, expected: f64, width: u32, height: u32) {
     let output = Command::new("ffprobe")
         .args(["-v", "error", "-of", "json", "-show_streams"])
         .arg(path)
@@ -272,8 +292,8 @@ fn probe(path: &Path, expected: f64) {
     assert_eq!(v["codec_name"], "h264");
     assert_eq!(a["codec_name"], "aac");
     assert_eq!(a["channels"], 2);
-    assert_eq!(v["width"], 320);
-    assert_eq!(v["height"], 180);
+    assert_eq!(v["width"], width);
+    assert_eq!(v["height"], height);
     let duration = |s: &serde_json::Value| s["duration"].as_str().unwrap().parse::<f64>().unwrap();
     eprintln!(
         "{} video {:.3}, audio {:.3}",
@@ -334,9 +354,43 @@ fn decode_full_and_replays() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-fn generate(seconds: usize, mut emit: impl FnMut(usize, Kind, u64, u32, &[u8])) {
+fn generate(seconds: usize, emit: impl FnMut(usize, Kind, u64, u32, &[u8])) {
+    generate_at(seconds, 30, emit)
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn sixty_fps_preserves_late_audio_and_decoded_sync() {
+    let dir = scratch("sync60");
+    let (notes, rx) = bounded(1);
+    let q = Quality {
+        fps: 60,
+        ..quality()
+    };
+    let mut recorder = Recorder::open(dir.clone(), true, 0, q, Arc::default(), notes).unwrap();
+    // A real, decoded edit-list gap in addition to the 26-hour header test.
+    generate_at(12, 60, |_, kind, pts, duration, data| {
+        let delay = if kind == Kind::Audio { 220_000 } else { 0 };
+        recorder.accept(kind, pts + delay, duration, data).unwrap();
+    });
+    recorder.finish().unwrap();
+    let path = dir.join(rx.recv().unwrap().strip_prefix("Saved ").unwrap());
+    check_sync_at(&path, 12, 60, 220.);
+    can_seek(&path, 10.5);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn generate_at(seconds: usize, fps: usize, emit: impl FnMut(usize, Kind, u64, u32, &[u8])) {
+    generate_size(seconds, fps, "320x180", emit);
+}
+fn generate_size(
+    seconds: usize,
+    fps: usize,
+    size: &str,
+    mut emit: impl FnMut(usize, Kind, u64, u32, &[u8]),
+) {
     let video = fixture(&[
-        "testsrc2=s=320x180:r=30,drawbox=0:0:24:24:black:fill,drawbox=0:0:24:24:white:fill:enable='between(mod(n,30),15,17)'",
+        &format!("testsrc2=s={size}:r={fps},drawbox=0:0:24:24:black:fill,drawbox=0:0:24:24:white:fill:enable='between(mod(n,{fps}),{},{})'", fps/2, fps/2+2),
         "-t",
         &seconds.to_string(),
         "-c:v",
@@ -344,7 +398,7 @@ fn generate(seconds: usize, mut emit: impl FnMut(usize, Kind, u64, u32, &[u8])) 
         "-preset",
         "ultrafast",
         "-x264-params",
-        "keyint=60:scenecut=0:aud=1:bframes=0",
+        &format!("keyint={}:scenecut=0:aud=1:bframes=0", fps * 2),
         "-pix_fmt",
         "yuv420p",
         "-f",
@@ -371,13 +425,14 @@ fn generate(seconds: usize, mut emit: impl FnMut(usize, Kind, u64, u32, &[u8])) 
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
     frames.push(video.len());
-    assert_eq!(frames.len(), seconds * 30 + 1);
+    assert_eq!(frames.len(), seconds * fps + 1);
     let mut offset = 0;
     let mut sample = 0;
     let clock = 9_000_000_000u64;
     let mut audio_us = clock;
     for (i, pair) in frames.windows(2).enumerate() {
-        let us = clock + (i as u64 * 1_000_000 / 30);
+        let us = clock + (i as u64 * 1_000_000 / fps as u64);
+        let duration = 1_000_000 / fps as u32;
         assert!(avc.parse(&video[pair[0]..pair[1]]));
         if avc.key {
             emit(i, Kind::Config, us, 0, &avc.config);
@@ -386,10 +441,10 @@ fn generate(seconds: usize, mut emit: impl FnMut(usize, Kind, u64, u32, &[u8])) 
             i,
             if avc.key { Kind::Key } else { Kind::Video },
             us,
-            33333,
+            duration,
             &avc.sample,
         );
-        while offset + 7 < audio.len() && audio_us < us + 33333 {
+        while offset + 7 < audio.len() && audio_us < us + duration as u64 {
             let adts = &audio[offset..];
             let size = (((adts[3] & 3) as usize) << 11)
                 | ((adts[4] as usize) << 3)
@@ -507,8 +562,14 @@ fn profile_full_with_replay() {
 
 #[test]
 #[ignore = "requires local FFmpeg RTMP listeners"]
-fn publish_to_two_loopback_servers() {
-    use capture_studio::{media::Pipe, rtmp::Endpoint};
+fn three_loopback_streams_and_two_simultaneous_recordings() {
+    use capture_studio::{
+        live::Mode,
+        media::Fanout,
+        outputs::{RecordingSet, MAX_FILES},
+        rtmp::Endpoint,
+        studio::Studio,
+    };
     use std::{
         net::TcpListener,
         process::Stdio,
@@ -519,7 +580,40 @@ fn publish_to_two_loopback_servers() {
     let dir = scratch("rtmp");
     let mut sinks = vec![];
     let mut servers = vec![];
-    for i in 0..2 {
+    let mut doc = Studio::default();
+    doc.tier = 1;
+    doc.outputs.files = RecordingSet::BothCanvases;
+    doc.replay = 1;
+    for d in &mut doc.outputs.streams {
+        d.site = 2;
+    }
+    doc.normalise();
+    let plan = Mode::Stream.plan(&doc).unwrap();
+    let mut groups = plan.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].slots, [0, 1, 2]);
+    // Scale down both encoder inputs for a fast, reproducible fixture.
+    groups[0].quality = quality();
+    groups[1].quality = Quality {
+        width: 180,
+        height: 320,
+        ..quality()
+    };
+    let files: [Arc<Counters>; MAX_FILES] = Default::default();
+    let (notes, messages) = bounded(12);
+    let writers = Recorder::prepare(&dir, &plan, &groups, &files, &notes).unwrap();
+    let mut outputs = [
+        Fanout::new(quality().bitrate),
+        Fanout::new(quality().bitrate),
+    ];
+    let mut disks = vec![];
+    for (i, writer) in writers.into_iter().enumerate() {
+        files[i].live.store(true, Relaxed);
+        let rx = outputs[i].add(files[i].clone());
+        let writer = writer.unwrap();
+        disks.push(thread::spawn(move || writer.run(rx)));
+    }
+    for i in 0..3 {
         let addr = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -551,46 +645,74 @@ fn publish_to_two_loopback_servers() {
             .unwrap();
         servers.push((child, path));
         let target = Endpoint::new(&server, &format!("test-{i}")).unwrap();
-        let (pipe, rx) = Pipe::new(quality().bitrate);
-        let stats = pipe.stats.clone();
+        let counters = Arc::<Counters>::default();
+        let stats = counters.clone();
+        let rx = outputs[0].add(counters.clone());
         let handle = thread::spawn(move || {
             thread::sleep(Duration::from_millis(400));
             target.publish(quality(), &rx, &stats, &AtomicBool::new(false))
         });
-        sinks.push((pipe, handle));
+        sinks.push((counters, handle));
     }
     let start = Instant::now();
     for (p, h) in &sinks {
-        while !h.is_finished()
-            && !p.stats.live.load(Relaxed)
-            && start.elapsed() < Duration::from_secs(8)
+        while !h.is_finished() && !p.live.load(Relaxed) && start.elapsed() < Duration::from_secs(8)
         {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    if sinks.iter().any(|(p, _)| !p.stats.live.load(Relaxed)) {
+    if sinks.iter().any(|(p, _)| !p.live.load(Relaxed)) {
         for (c, _) in &mut servers {
             let _ = c.kill();
             let _ = c.wait();
         }
-        for (p, h) in sinks {
-            drop(p);
+        drop(outputs);
+        for (_, h) in sinks {
             eprintln!("publish {:?}", h.join());
         }
         panic!("RTMP setup failed in {}", dir.display());
     }
-    generate(4, |_, kind, us, duration, data| {
-        for (pipe, _) in &mut sinks {
-            assert!(pipe.send(kind, us, duration, data));
+    let mut portrait = vec![];
+    generate_size(4, 30, "180x320", |_, kind, us, duration, data| {
+        if kind != Kind::Audio {
+            portrait.push((kind, us, duration, data.to_vec()));
+        }
+    });
+    let mut portrait = portrait.into_iter();
+    generate(4, |i, kind, us, duration, data| {
+        assert_eq!(outputs[0].send(kind, us, duration, data), 4);
+        if kind == Kind::Audio {
+            assert_eq!(outputs[1].send(kind, us, duration, data), 1);
+        } else {
+            let (k, t, d, encoded) = portrait.next().unwrap();
+            assert_eq!((k, t, d), (kind, us, duration));
+            assert_eq!(outputs[1].send(k, t, d, &encoded), 1);
+        }
+        if i == 90 {
+            files[0].save.store(true, Relaxed);
         }
         thread::sleep(Duration::from_millis(2));
     });
-    for (p, h) in sinks {
-        let counters = p.stats.clone();
-        drop(p);
+    drop(outputs);
+    for (counters, h) in sinks {
         h.join().unwrap().unwrap();
         assert_eq!(counters.dropped.load(Relaxed), 0);
     }
+    for (i, h) in disks.into_iter().enumerate() {
+        let path = dir.join(h.join().unwrap().unwrap().unwrap());
+        assert_eq!(files[i].dropped.load(Relaxed), 0);
+        let size = if i == 0 { "320x180" } else { "180x320" };
+        assert!(path.file_name().unwrap().to_string_lossy().contains(size));
+        probe_size(&path, 4., groups[i].quality.width, groups[i].quality.height);
+        check_sync(&path, 4);
+        can_seek(&path, 2.);
+    }
+    let replays = messages
+        .try_iter()
+        .filter(|s| s.starts_with("Saved Replay-"))
+        .collect::<Vec<_>>();
+    assert_eq!(replays.len(), 1);
+    check_sync(&dir.join(replays[0].strip_prefix("Saved ").unwrap()), 4);
     for (mut child, path) in servers {
         assert!(child.wait().unwrap().success(), "See {}", dir.display());
         probe(&path, 4.);
@@ -631,12 +753,14 @@ fn repair_original_without_replacing_it() {
     timeline(&repaired, 8.);
     assert_eq!(&repaired[48..original.len()], &original[48..]);
     probe(&new, 8.);
+    check_sync(&new, 8);
     can_seek(&new, 6.1);
     fs::write(&source, &original[..original.len() - 1]).unwrap();
     let result = Repair::default().copy(&source).unwrap();
     assert!(result.partial);
     let partial = dir.join(result.name);
     probe(&partial, 8.);
+    check_sync(&partial, 8);
     can_seek(&partial, 7.8);
     assert_eq!(fs::read(&source).unwrap(), &original[..original.len() - 1]);
     assert_eq!(dir.read_dir().unwrap().count(), 3);

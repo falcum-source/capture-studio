@@ -187,7 +187,15 @@ impl View<'_> {
             } else {
                 self.c.centre(
                     line(67., 25.),
-                    "Preview paused during capture",
+                    &if live.file_count() > 1 {
+                        format!(
+                            "Saving {} MP4 files  ·  {} encoders",
+                            live.file_count(),
+                            live.groups.len()
+                        )
+                    } else {
+                        "Preview paused during capture".to_owned()
+                    },
                     14.,
                     false,
                     DIM,
@@ -1037,17 +1045,17 @@ impl View<'_> {
                 self.c.right(right, y + 18., &p.label(), 13., false, ACCENT);
                 let mut editable = true;
                 if local {
-                    self.c
-                        .text(x, y + 64., "Recording quality", 14., true, WHITE);
+                    use crate::outputs::RecordingSet::*;
+                    self.c.text(x, y + 64., "Main file", 13., true, WHITE);
                     let mut labels = vec!["Custom".to_owned()];
                     let mut values = vec![None];
-                    for (i, d) in out.active() {
-                        labels.push(format!("{} · {}", i + 1, SITES[d.site]));
+                    for (i, _) in out.active() {
+                        labels.push(format!("Output {}", i + 1));
                         values.push(Some(i));
                     }
                     let choices: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
                     self.segments(
-                        small(82.),
+                        rect(x + 95., y + 44., width - 95., 40.),
                         &choices,
                         values
                             .iter()
@@ -1056,18 +1064,60 @@ impl View<'_> {
                         |i| Action::Follow(values[i]),
                     );
                     editable = out.followed().is_none();
-                    self.c.text(
-                        x,
-                        y + 151.,
-                        if editable {
-                            "Full recording and replay will use this profile."
-                        } else {
-                            "Shares the selected stream's video and sound."
-                        },
+                    self.c.text(x, y + 110., "Save", 13., true, WHITE);
+                    self.segments(
+                        rect(x + 95., y + 90., width - 95., 40.),
+                        &["Main only", "Wide + vertical", "Each format"],
+                        out.files as usize,
+                        |i| Action::RecordingSet([Single, BothCanvases, EachFormat][i]),
+                    );
+                    let files = out.recordings();
+                    let limited = doc.tier == 0 && files.len() > 1;
+                    let info = if limited {
+                        "Multiple formats need Normal or Strong mode. See PC check.".to_owned()
+                    } else {
+                        let description = match out.files {
+                            Single if editable => "Replay uses the main file quality",
+                            Single => "Shares the selected stream encoder",
+                            BothCanvases => "One MP4 per canvas",
+                            EachFormat => "Main plus distinct stream formats",
+                        };
+                        format!(
+                            "{description}  ·  {} MP4{}  ·  ~{} MB/min",
+                            files.len(),
+                            if files.len() == 1 { "" } else { "s" },
+                            out.recording_mb_per_minute(doc.tier)
+                        )
+                    };
+                    self.c.fit_text(
+                        mid(135., 30.),
+                        &info,
                         13.,
                         false,
-                        MUTED,
+                        if limited { RED } else { MUTED },
                     );
+                    if !editable {
+                        for (i, profile) in files.iter().enumerate() {
+                            let dy = 190. + 32. * i as f32;
+                            let name = if i == 0 {
+                                "Main & replay".into()
+                            } else {
+                                format!("File {}", i + 1)
+                            };
+                            self.c.text(x, y + dy, &name, 14., true, WHITE);
+                            self.c
+                                .right(right, y + dy, &profile.label(), 13., false, ACCENT);
+                        }
+                    }
+                    if out.active().next().is_some() {
+                        self.switch(
+                            rect(x, bottom, 238., 42.),
+                            "Record while streaming",
+                            doc.full,
+                            Action::Toggle(Toggle::Full),
+                            true,
+                        );
+                    }
                 } else {
                     self.segments(
                         small(53.),
@@ -1250,7 +1300,10 @@ impl View<'_> {
                             let local = i == crate::outputs::RECORDING;
                             let enabled = local || doc.outputs.streams[i].site != 0;
                             let name = if local {
-                                "Recording".to_owned()
+                                match doc.outputs.recordings().len() {
+                                    1 => "Recording".to_owned(),
+                                    n => format!("Recording · {n} files"),
+                                }
                             } else if !enabled {
                                 format!("Output {}", i + 1)
                             } else {
@@ -1287,7 +1340,8 @@ impl View<'_> {
                             );
                             self.hit(row, a);
                         }
-                        let count = doc.groups().len();
+                        let groups = doc.groups();
+                        let count = groups.len();
                         let limited = doc.tier == 0 && count > 1;
                         let info = if limited {
                             "Potato supports one profile. Match quality and canvas.".into()
@@ -1313,6 +1367,19 @@ impl View<'_> {
                                 None,
                                 "Try three-output example",
                                 Action::Example,
+                                false,
+                            );
+                        } else if groups.iter().enumerate().any(|(i, g)| {
+                            groups[..i].iter().any(|other| {
+                                (g.quality.width > g.quality.height)
+                                    == (other.quality.width > other.quality.height)
+                            })
+                        }) {
+                            self.button(
+                                rect(x, y + 343., 300., 36.),
+                                None,
+                                "Share encoders · match lowest quality",
+                                Action::MatchQuality,
                                 false,
                             );
                         }
@@ -1546,8 +1613,18 @@ impl View<'_> {
                                     dy += 24.;
                                 }
                                 if doc.full || doc.replay != 0 {
-                                    self.c
-                                        .text(x, y + dy, "Recording & replay", 13., true, WHITE);
+                                    self.c.text(
+                                        x,
+                                        y + dy,
+                                        if doc.full && plan.outputs.recordings().len() > 1 {
+                                            "Main file & replay"
+                                        } else {
+                                            "Recording & replay"
+                                        },
+                                        13.,
+                                        true,
+                                        WHITE,
+                                    );
                                     self.c.right(
                                         right,
                                         y + dy,
@@ -1674,9 +1751,8 @@ impl View<'_> {
                             x + 8.,
                             y + 318.,
                             &format!(
-                                "About {} MB per minute at this quality.",
-                                (doc.outputs.local().kbps + doc.quality().audio / 1000) * 60
-                                    / 8_000
+                                "Full recordings use about {} MB per minute in total.",
+                                doc.outputs.recording_mb_per_minute(doc.tier)
                             ),
                             13.,
                             false,

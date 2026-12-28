@@ -3,7 +3,8 @@
 use crate::{
     media::{Counters, Kind, Packet},
     mp4,
-    studio::Quality,
+    outputs::Group,
+    studio::{Quality, Studio, SECONDS},
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::{
@@ -19,7 +20,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn check_space(dir: &Path, q: Quality, seconds: u32) -> io::Result<()> {
+fn reserve(q: Quality, seconds: u32) -> u64 {
+    let rate = (q.bitrate as u64 + q.audio as u64) / 8 + 16_000;
+    rate * (seconds as u64 * 2 + 16)
+}
+
+fn check_space(dir: &Path, budget: u64) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(windows)]
     {
@@ -29,8 +35,7 @@ fn check_space(dir: &Path, q: Quality, seconds: u32) -> io::Result<()> {
         let mut available = 0;
         unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut available), None, None) }?;
         // Reserve headroom for fragment overhead and simultaneous clip export.
-        let rate = (q.bitrate as u64 + q.audio as u64) / 8 + 16_000;
-        let needed = 128 * 1024 * 1024 + rate * (seconds as u64 * 2 + 16);
+        let needed = 128 * 1024 * 1024 + budget;
         if available < needed {
             return Err(io::Error::other(format!(
                 "Free at least {} MB in Videos or shorten replay.",
@@ -39,7 +44,7 @@ fn check_space(dir: &Path, q: Quality, seconds: u32) -> io::Result<()> {
         }
     }
     #[cfg(not(windows))]
-    let _ = (q, seconds);
+    let _ = budget;
     Ok(())
 }
 
@@ -285,6 +290,60 @@ pub struct Recorder {
     notes: Sender<String>,
 }
 impl Recorder {
+    /// Budget all writers together, including just one replay ring and export.
+    /// Create every file before starting capture so a failed preflight leaves
+    /// no partial session. Results stay aligned with the encoder groups.
+    pub fn prepare(
+        dir: &Path,
+        doc: &Studio,
+        groups: &[Group],
+        counters: &[Arc<Counters>; crate::outputs::MAX_FILES],
+        notes: &Sender<String>,
+    ) -> io::Result<Vec<Option<Self>>> {
+        let seconds = |i| if i == 0 { SECONDS[doc.replay] } else { 0 };
+        let budget = groups
+            .iter()
+            .filter_map(|g| g.recording.map(|i| reserve(g.quality, seconds(i))))
+            .sum();
+        if budget > 0 {
+            check_space(dir, budget)?;
+        }
+        let multiple = groups.iter().filter(|g| g.recording.is_some()).count() > 1;
+        groups
+            .iter()
+            .map(|g| {
+                let Some(i) = g.recording else {
+                    return Ok(None);
+                };
+                let q = g.quality;
+                let name = if multiple {
+                    format!(
+                        "Recording-{}-{}x{}-{}fps-{}kbps",
+                        i + 1,
+                        q.width,
+                        q.height,
+                        q.fps,
+                        q.bitrate / 1000
+                    )
+                } else {
+                    "Recording".to_owned()
+                };
+                Self::create(
+                    dir.to_owned(),
+                    doc.full,
+                    seconds(i),
+                    q,
+                    counters
+                        .get(i)
+                        .ok_or_else(|| io::Error::other("Too many recording outputs."))?
+                        .clone(),
+                    notes.clone(),
+                    &name,
+                )
+                .map(Some)
+            })
+            .collect()
+    }
     pub fn open(
         dir: PathBuf,
         full: bool,
@@ -293,12 +352,23 @@ impl Recorder {
         stats: Arc<Counters>,
         notes: Sender<String>,
     ) -> io::Result<Self> {
+        check_space(&dir, reserve(q, seconds))?;
+        Self::create(dir, full, seconds, q, stats, notes, "Recording")
+    }
+    fn create(
+        dir: PathBuf,
+        full: bool,
+        seconds: u32,
+        q: Quality,
+        stats: Arc<Counters>,
+        notes: Sender<String>,
+        name: &str,
+    ) -> io::Result<Self> {
         if (!full && seconds == 0) || seconds > 600 {
             return Err(io::Error::other("Choose a recording or replay first."));
         }
-        check_space(&dir, q, seconds)?;
         let full = if full {
-            Some(Movie::new(&dir, "Recording")?)
+            Some(Movie::new(&dir, name)?)
         } else {
             None
         };

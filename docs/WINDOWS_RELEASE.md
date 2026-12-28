@@ -1,7 +1,10 @@
-Open **Settings → Updates → Get latest update**. On 0.1.0, use **Updates → Check for updates**. Choose **Install and restart** while idle.
+# Capture Studio 0.1.7 for Windows
 
-- Square windows and panels, smaller menus, tighter scene and source lists, and individual peak readings in the mixer. Existing profiles start with square controls.
-- **Settings → Appearance** now has separate **Transparency** and **Dark tint** percentages. Try 45% transparency with **Frosted → No** for a clear view through the editor. Choose **Yes** to request Windows Desktop Acrylic.
-- The editor starts opaque on new installations. Windows version, power settings and accessibility policy can limit effects. The Events window stays opaque. The appearance controls leave scene artwork and the capture pipeline unchanged.
+Open **Settings → Updates → Get latest update**. Choose **Install and restart** when capture is idle.
 
-Includes the 0.1.5 device selectors and preview timing improvements. Windows x64, unsigned.
+- In **Settings → Recording**, choose **Wide + vertical** to save both canvases or **Each format** to save the main file and every distinct stream format. Existing setups keep **Main only**.
+- Turn on **Record while streaming** to save the selected set alongside up to three streams. **Start recording** stays local. Replay uses the main file.
+- In **Settings → Streaming**, use **Share encoders · match lowest quality** to reduce hardware encoder use. Review the draft before saving. Lower settings can reduce image quality.
+- Matching destinations share encoded packet storage. Recording queues remain separate, and the app reuses same-size scene artwork. The recorder checks combined disk requirements before it starts.
+
+Run **Check my PC** before broadcasting with multiple formats. Capacity depends on the GPU, disk and network. Windows x64, unsigned.

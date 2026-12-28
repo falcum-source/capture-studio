@@ -63,7 +63,7 @@ impl Sprite {
                 row.copy_from_slice(&data[at..at + 4 * width]);
                 continue;
             }
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if mono {
                     let bit = 0x80 >> (x & 7);
                     let and = data[at + x / 8] & bit != 0;
@@ -82,7 +82,7 @@ impl Sprite {
                 } else {
                     let offset = at + x * 4;
                     pixel.copy_from_slice(&data[offset..offset + 4]);
-                    pixel[3] = if pixel == [0, 0, 0, 255] { 0 } else { 255 };
+                    pixel[3] = if *pixel == [0, 0, 0, 255] { 0 } else { 255 };
                 }
             }
         }
@@ -97,10 +97,12 @@ impl Sprite {
     pub fn premultiply(&mut self) {
         for row in self
             .pixels
-            .chunks_exact_mut(STRIDE)
+            .as_chunks_mut::<STRIDE>()
+            .0
+            .iter_mut()
             .take(self.height as usize)
         {
-            for pixel in row[..self.width as usize * 4].chunks_exact_mut(4) {
+            for pixel in row[..self.width as usize * 4].as_chunks_mut::<4>().0 {
                 let alpha = pixel[3] as u16;
                 for v in &mut pixel[..3] {
                     *v = ((*v as u16 * alpha + 127) / 255) as u8;
@@ -248,9 +250,11 @@ pub fn window_position(
 pub fn icon_alpha(dest: &mut [u8], raster: &[u8]) {
     let (black, white) = raster.split_at(dest.len());
     for ((out, b), w) in dest
-        .chunks_exact_mut(4)
-        .zip(black.chunks_exact(4))
-        .zip(white.chunks_exact(4))
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(black.as_chunks::<4>().0.iter())
+        .zip(white.as_chunks::<4>().0.iter())
     {
         let a = 255 - w[0].saturating_sub(b[0]);
         for i in 0..3 {

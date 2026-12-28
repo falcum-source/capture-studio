@@ -1,12 +1,12 @@
-//! Single hardware H.264 transform per unique format. All per-frame storage
-//! is reserved before capture. Poll async MFT events without blocking WGC.
+//! Single hardware H.264 transform per unique format. Reuse buffers across frames.
+//! Poll async MFT events without blocking WGC.
 use crate::{
     gpu::Processor,
     hardware::Encoder,
     samples::{self, Output},
 };
 use capture_studio::{
-    media::{Avc, Bandwidth, Counters, Kind, Pipe, RateCap},
+    media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
     studio::Quality,
 };
@@ -23,10 +23,10 @@ pub struct Video {
     events: Option<IMFMediaEventGenerator>,
     need: u32,
     out: Output,
-    scratch: IMFMediaBuffer,
+    scratch: Option<IMFMediaBuffer>,
     device: ID3D11Device,
     gpu: Processor,
-    layer: Option<Pixmap>,
+    layer: Option<Arc<Pixmap>>,
     tile: Option<Arc<capture_studio::audience::Tile>>,
     streaming: bool,
     q: Quality,
@@ -41,7 +41,7 @@ pub struct Video {
     avc: Avc,
     cap: RateCap,
     rate: Bandwidth,
-    pub sinks: Vec<Pipe>,
+    pub sinks: Fanout,
     stats: Arc<Counters>,
     pub drained: bool,
 }
@@ -51,12 +51,12 @@ impl Video {
         size: SizeInt32,
         enc: Encoder,
         group: &Group,
-        layer: Option<Pixmap>,
+        layer: Option<Arc<Pixmap>>,
         stats: Arc<Counters>,
     ) -> Result<Self> {
         let q = group.quality;
         let mut gpu = Processor::new(device, size, q)?;
-        gpu.layer(layer.as_ref())?;
+        gpu.layer(layer.as_deref())?;
         let events = unsafe {
             if enc
                 .mft
@@ -71,13 +71,12 @@ impl Video {
             }
         };
         let out = Output::new(&enc.mft, enc.output, 4 * 1024 * 1024)?;
-        let scratch = unsafe { MFCreateMemoryBuffer(8 * 1024 * 1024)? };
         Ok(Self {
             enc,
             events,
             need: 0,
             out,
-            scratch,
+            scratch: None,
             device: device.clone(),
             gpu,
             layer,
@@ -99,14 +98,14 @@ impl Video {
             avc: Avc::default(),
             cap: RateCap::default(),
             rate: Bandwidth::new(q.bitrate),
-            sinks: Vec::with_capacity(4),
+            sinks: Fanout::new(q.bitrate),
             stats,
             drained: false,
         })
     }
 
-    pub fn scene(&mut self, layer: Option<Pixmap>) -> Result<()> {
-        self.gpu.layer(layer.as_ref())?;
+    pub fn scene(&mut self, layer: Option<Arc<Pixmap>>) -> Result<()> {
+        self.gpu.layer(layer.as_deref())?;
         self.layer = layer;
         if self.gpu.audience(self.tile.as_deref()).is_err() {
             self.tile = None;
@@ -140,11 +139,11 @@ impl Video {
                 }
             }
         }
-        let ok = samples::with_bytes(s, &self.scratch, |data| self.avc.parse(data))?;
+        let ok = samples::with_bytes(s, &mut self.scratch, 8 * 1024 * 1024, |data| {
+            self.avc.parse(data)
+        })?;
         if !ok {
-            for sink in &mut self.sinks {
-                sink.wait_for_key();
-            }
+            self.sinks.wait_for_key();
             self.requested = true;
             self.stats.dropped.fetch_add(1, Relaxed);
             return Ok(());
@@ -182,20 +181,15 @@ impl Video {
         let data = &self.avc.sample;
         self.cap.sent(data.len(), key);
         self.stats.sent.fetch_add(data.len() as u64, Relaxed);
-        for pipe in &mut self.sinks {
-            if !pipe.stats.live.load(Relaxed) || pipe.stats.failed.load(Relaxed) {
-                continue;
-            }
-            if key && !pipe.send(Kind::Config, us, 0, &self.avc.config) {
-                continue;
-            }
-            pipe.send(
-                if key { Kind::Key } else { Kind::Video },
-                us,
-                duration,
-                data,
-            );
+        if key {
+            self.sinks.send(Kind::Config, us, 0, &self.avc.config);
         }
+        self.sinks.send(
+            if key { Kind::Key } else { Kind::Video },
+            us,
+            duration,
+            data,
+        );
         Ok(())
     }
 
@@ -269,11 +263,7 @@ impl Video {
         Ok(())
     }
     pub fn audio(&mut self, us: u64, data: &[u8]) {
-        for pipe in &mut self.sinks {
-            if pipe.stats.live.load(Relaxed) && !pipe.stats.failed.load(Relaxed) {
-                pipe.send(Kind::Audio, us, 21_333, data);
-            }
-        }
+        self.sinks.send(Kind::Audio, us, 21_333, data);
     }
 
     fn skip(&self) {
@@ -289,6 +279,9 @@ impl Video {
         changed: bool,
         hot: bool,
     ) -> Result<()> {
+        if self.sinks.all_failed() {
+            return Ok(());
+        }
         self.dirty |= changed;
         let fps = if hot { 30 } else { self.q.fps };
         let delta = 1_000_000 / fps as u64;
@@ -300,14 +293,8 @@ impl Video {
         } else {
             self.next + delta
         };
-        let mut busy = false;
-        for sink in &self.sinks {
-            if sink.stats.failed.load(Relaxed) {
-                continue;
-            }
-            busy |= sink.busy();
-            self.requested |= sink.stats.request_key.swap(false, Relaxed);
-        }
+        let (busy, request_key) = self.sinks.feedback();
+        self.requested |= request_key;
         let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(limit);
@@ -335,7 +322,7 @@ impl Video {
         }
         if self.gpu.size != size {
             let mut gpu = Processor::new(&self.device, size, self.q)?;
-            gpu.layer(self.layer.as_ref())?;
+            gpu.layer(self.layer.as_deref())?;
             if gpu.audience(self.tile.as_deref()).is_err() {
                 self.tile = None;
             }
@@ -385,6 +372,6 @@ impl Video {
         Ok(())
     }
     pub fn started(&self) -> bool {
-        self.last_idr.is_some()
+        self.last_idr.is_some() || self.sinks.all_failed()
     }
 }

@@ -151,7 +151,7 @@ fn formats_save_independently_and_follow_the_selected_recording() {
     let groups = draft.groups();
     assert_eq!(groups.len(), 3);
     assert_eq!(groups[0].quality.width, 2560);
-    assert!(groups[0].record);
+    assert_eq!(groups[0].recording, Some(0));
     assert_eq!(groups[2].quality.width, 1080);
     assert_eq!(groups[2].quality.height, 1920);
     ui.open(Page::Profile(0));
@@ -162,7 +162,7 @@ fn formats_save_independently_and_follow_the_selected_recording() {
     let draft = ui.draft.take().unwrap();
     assert_eq!(draft.groups().len(), 2);
     assert_eq!(draft.groups()[0].slots, vec![0, 1]);
-    assert!(draft.groups()[1].record);
+    assert_eq!(draft.groups()[1].recording, Some(0));
     let doc = Studio::read(&serde_json::to_string(&draft).unwrap(), || panic!());
     assert_eq!(doc.outputs, draft.outputs);
     assert_ne!(
@@ -889,4 +889,285 @@ fn compact_docks_and_menus_fit_at_minimum_size_and_scaled_dpi() {
         c.border(rect(5., 5., 100., 100.), CARD, BORDER);
         assert_eq!(c.pixels.pixel(6, 6).unwrap().alpha(), 255);
     }
+}
+
+#[test]
+fn wave_link_routes_survive_reordering_missing_endpoints_and_default_changes() {
+    use capture_studio::{
+        editor::{AudioEndpoint::*, SourceList},
+        sound::{Routes, Settings},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.target_kind = SourceList::Windows;
+    ui.microphones = vec![
+        ("stream-mix".into(), "Wave Link Stream".into()),
+        ("mic-fx".into(), "Wave Link MicrophoneFX".into()),
+    ];
+    ui.outputs = vec![
+        ("game".into(), "Wave Link Game".into()),
+        ("phones".into(), "Headphones (Wave:3)".into()),
+    ];
+    ui.action(Action::Mixer(0), "");
+    for a in [
+        Action::DesktopForWindow(true),
+        Action::AudioList(Desktop),
+        Action::AudioPick(2),
+        Action::AudioTab(1),
+        Action::Toggle(Toggle::Mic),
+        Action::AudioList(Microphone),
+        Action::AudioPick(3),
+        Action::AudioList(Listen),
+        Action::AudioPick(3),
+        Action::Suppression(1),
+    ] {
+        ui.action(a, "");
+    }
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.render(&mut canvas);
+    let r = ui.area(Action::Gain(1)).unwrap();
+    assert!(ui.press(Action::Gain(1), r.cx(), r.cy()));
+    ui.drag = None;
+    assert_eq!(ui.action(Action::Apply, ""), Effect::ApplySettings);
+    let encoded = serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap();
+    let mut restored = Editor::new(Studio::read(&encoded, || panic!()));
+    restored.microphones = ui.microphones.into_iter().rev().collect();
+    restored.outputs = ui.outputs.into_iter().rev().collect();
+    let doc = &restored.doc;
+    let capture = Routes::from_studio(doc, 4321);
+    assert_eq!(capture.pid, 0);
+    assert_eq!(capture.microphone, "mic-fx");
+    assert_eq!(capture.desktop, "game");
+    assert_eq!(capture.listen.as_deref(), Some("phones"));
+    assert_eq!(
+        restored.endpoint_label(doc, Microphone),
+        "Wave Link MicrophoneFX"
+    );
+    assert_eq!(restored.endpoint_label(doc, Desktop), "Wave Link Game");
+    assert_eq!(restored.endpoint_label(doc, Listen), "Headphones (Wave:3)");
+    let settings = Settings::from_studio(doc);
+    assert!(settings.device && settings.mic && settings.clean);
+    assert_eq!(settings.gains, [100, 50]);
+
+    // Same friendly names after a driver reinstall must never silently rebind.
+    restored.microphones[0].0 = "new-fx".into();
+    restored.outputs[1].0 = "new-game".into();
+    for kind in [Microphone, Desktop] {
+        assert_eq!(
+            restored.endpoint_label(&restored.doc, kind),
+            "Device unavailable"
+        );
+    }
+    assert_eq!(Routes::from_studio(&restored.doc, 4321), capture);
+
+    restored.target_kind = SourceList::Windows;
+    restored.action(Action::Mixer(0), "");
+    for kind in [Desktop, Microphone, Listen] {
+        restored.action(Action::AudioList(kind), "");
+        restored.action(Action::AudioPick(0), "");
+    }
+    let default_doc = Studio::read(
+        &serde_json::to_string(restored.draft.as_ref().unwrap()).unwrap(),
+        || panic!(),
+    );
+    let defaults = Routes::from_studio(&default_doc, 4321);
+    assert!(defaults.desktop.is_empty() && defaults.microphone.is_empty());
+    assert_eq!(defaults.listen.as_deref(), Some(""));
+    // Compare resolved IDs, including a Windows default alias of a pinned device.
+    assert!(!defaults.monitor_safe(Some("phones"), "phones"));
+    assert!(!capture.monitor_safe(Some("phones"), "phones"));
+    assert!(defaults.monitor_safe(Some("game"), "phones"));
+    restored.action(Action::DesktopForWindow(false), "");
+    let app = Routes::from_studio(restored.draft.as_ref().unwrap(), 4321);
+    assert_eq!(app.pid, 4321);
+    assert!(app.monitor_safe(None, "phones"));
+    assert_eq!(
+        Routes::from_studio(restored.draft.as_ref().unwrap(), 0).pid,
+        0
+    );
+    restored.action(Action::AudioList(Listen), "");
+    restored.action(Action::AudioPick(1), "");
+    let muted = Routes::from_studio(restored.draft.as_ref().unwrap(), 4321);
+    assert_eq!(muted.listen, None);
+    assert!(!muted.monitor_safe(None, "phones"));
+    restored.action(Action::Close, "");
+    assert_eq!(Routes::from_studio(&restored.doc, 4321), capture);
+}
+
+#[test]
+fn preview_caps_survive_restart_independently_of_recording_and_auto_tier() {
+    for tier in 0..=2 {
+        let mut ui = Editor::new(Studio::default());
+        ui.doc.tier = tier;
+        ui.doc.normalise();
+        let recording = ui.doc.quality();
+        ui.open(Page::View);
+        for fps in [0, 15, 30, 60] {
+            for lines in [0, 540, 720, 1080] {
+                ui.action(Action::PreviewRate(fps), "");
+                ui.action(Action::PreviewSize(lines), "");
+                let doc = Studio::read(
+                    &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
+                    || panic!(),
+                );
+                let expected = match (fps, tier) {
+                    (0, 0) => 15,
+                    (0, _) => 30,
+                    _ => fps,
+                };
+                assert_eq!((doc.editor_fps(), doc.preview_lines), (expected, lines));
+                assert_eq!(doc.quality(), recording);
+            }
+        }
+        ui.action(Action::Close, "");
+        assert_eq!(ui.doc.preview_fps, 0);
+    }
+}
+
+#[test]
+fn recording_sets_are_opt_in_and_deduplicate_formats_without_going_live() {
+    use capture_studio::{
+        live::{Live, Mode},
+        outputs::{RecordingSet::*, MAX_FILES, RECORDING},
+    };
+    let mut doc = Studio::default();
+    doc.tier = 2;
+    doc.outputs.example();
+    doc.replay = 1;
+    doc.normalise();
+    let mut old = serde_json::to_value(&doc).unwrap();
+    old["outputs"].as_object_mut().unwrap().remove("files");
+    let mut ui = Editor::new(Studio::read(&old.to_string(), || panic!()));
+    assert_eq!(ui.doc.outputs.files, Single);
+    ui.open(Page::Profile(RECORDING));
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.render(&mut canvas);
+    for a in [
+        Action::RecordingSet(Single),
+        Action::RecordingSet(BothCanvases),
+        Action::RecordingSet(EachFormat),
+        Action::Toggle(Toggle::Full),
+        Action::Apply,
+        Action::Close,
+    ] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    }
+    ui.action(Action::Follow(Some(2)), "");
+    ui.action(Action::RecordingSet(BothCanvases), "");
+    let draft = ui.draft.as_ref().unwrap();
+    let both = draft.groups();
+    assert_eq!(both.len(), 3);
+    assert_eq!(both[2].recording, Some(0));
+    assert_eq!(both[0].recording, Some(1));
+    assert!(both[1].recording.is_none());
+    ui.action(Action::RecordingSet(EachFormat), "");
+    ui.action(Action::Follow(None), "");
+    let draft = ui.draft.as_ref().unwrap();
+    let mut saved = Studio::read(&serde_json::to_string(draft).unwrap(), || panic!());
+    assert_eq!(saved.outputs.files, EachFormat);
+    // Custom defaults match the first 1440p stream despite the auto flag.
+    assert_eq!(saved.outputs.recordings().len(), 3);
+    saved.outputs.record.automatic = false;
+    saved.outputs.record.kbps = 18_000;
+    saved.normalise();
+    let stream = Mode::Stream.plan(&saved).unwrap();
+    let local = Mode::Record.plan(&saved).unwrap();
+    assert_eq!(stream.groups().len(), MAX_FILES);
+    assert_eq!(stream.outputs.active().count(), 3);
+    assert_eq!(local.outputs.active().count(), 0);
+    assert!(local.groups().iter().all(|g| g.slots.is_empty()));
+    assert_eq!(local.outputs.recordings(), stream.outputs.recordings());
+    assert_eq!(Live::new(Mode::Record, &local).file_count(), MAX_FILES);
+    assert_eq!(local.outputs.recording_mb_per_minute(local.tier), 373);
+    let buffer = Mode::Buffer.plan(&saved).unwrap();
+    assert_eq!(buffer.groups().len(), 1);
+    assert_eq!(buffer.outputs.active().count(), 0);
+    assert_eq!(Live::new(Mode::Buffer, &buffer).file_count(), 0);
+    saved.full = false;
+    assert_eq!(
+        saved
+            .groups()
+            .iter()
+            .filter(|g| g.recording.is_some())
+            .count(),
+        1
+    );
+    saved.replay = 0;
+    assert!(saved.groups().iter().all(|g| g.recording.is_none()));
+    assert_eq!(Mode::Record.plan(&saved).unwrap().groups().len(), MAX_FILES);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.outputs.files, Single);
+}
+
+#[test]
+fn dual_local_recording_respects_tier_and_removing_the_portrait_canvas() {
+    use capture_studio::{
+        live::{Live, Mode},
+        outputs::{RecordingSet::*, RECORDING},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::Profile(RECORDING));
+    ui.action(Action::RecordingSet(BothCanvases), "");
+    let draft = ui.draft.as_ref().unwrap();
+    assert!(draft.vertical);
+    assert!(Mode::Record.plan(draft).is_err());
+    ui.action(Action::Tier(1), "");
+    let plan = Mode::Record.plan(ui.draft.as_ref().unwrap()).unwrap();
+    let groups = plan.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].quality.width, groups[1].quality.height);
+    assert_eq!(groups[0].quality.height, groups[1].quality.width);
+    assert_eq!(groups[0].quality.bitrate, groups[1].quality.bitrate);
+    let mut live = Live::new(Mode::Record, &plan);
+    live.other_disk_failures = 1;
+    assert!(live.warning().is_some());
+    let (message, error) = live.completion(Some("wide.mp4"), None);
+    assert!(error && message.contains("wide.mp4"));
+    ui.action(Action::Layout(false), "");
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(draft.outputs.files, Single);
+    assert!(!draft.vertical);
+    assert_eq!(draft.groups().len(), 1);
+}
+
+#[test]
+fn matching_quality_saves_encoders_per_canvas_and_preserves_destinations() {
+    use capture_studio::outputs::RecordingSet;
+    let mut doc = Studio::default();
+    doc.tier = 2;
+    doc.outputs.example();
+    doc.outputs.streams[0].site = 3;
+    doc.outputs.streams[0].server = "rtmps://example.test/live".into();
+    doc.outputs.files = RecordingSet::EachFormat;
+    doc.outputs.record.fps = 30;
+    doc.outputs.record.lines = 720;
+    doc.outputs.record.kbps = 8000;
+    doc.outputs.record.automatic = false;
+    doc.outputs.follow = None;
+    doc.normalise();
+    let before = doc.outputs.clone();
+    assert_eq!(doc.groups().len(), 4);
+    let mut ui = Editor::new(doc);
+    ui.open(Page::Output);
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.render(&mut canvas);
+    let button = ui.area(Action::MatchQuality).unwrap();
+    assert_eq!(ui.hit(button.cx(), button.cy()), Some(Action::MatchQuality));
+    ui.action(Action::MatchQuality, "");
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::MatchQuality).is_none());
+    let saved = ui.draft.as_ref().unwrap();
+    assert_eq!(saved.groups().len(), 2);
+    assert_eq!(saved.outputs.recordings().len(), 2);
+    assert_eq!(saved.groups()[0].slots, [0, 1]);
+    let p = saved.outputs.local();
+    assert_eq!((p.lines, p.fps, p.kbps), (720, 30, 6000));
+    assert_eq!(saved.outputs.streams[2], before.streams[2]);
+    for (i, d) in saved.outputs.active() {
+        assert_eq!(d.address(), before.streams[i].address());
+        assert_eq!(d.credential(i), before.streams[i].credential(i));
+    }
+    assert!(saved.upload_kbps() < ui.doc.upload_kbps());
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.outputs, before);
 }

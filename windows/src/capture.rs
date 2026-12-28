@@ -10,13 +10,13 @@ use crate::{
 use capture_studio::{
     editor::Editor,
     live::{Live, Mode},
-    media::{Counters, Pipe},
-    outputs::{Group, SLOTS},
+    media::Counters,
+    outputs::{Group, MAX_FILES, SLOTS},
     performance::{kbps, Performance},
     record::Recorder,
     rtmp::{routes, Endpoint},
     sound::Settings,
-    studio::{Studio, SECONDS},
+    studio::Studio,
 };
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::{
@@ -31,27 +31,35 @@ use std::{
 use tiny_skia::Pixmap;
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
 
-type Layers = Vec<Option<Pixmap>>;
+type Layers = Vec<Option<Arc<Pixmap>>>;
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
-    groups
-        .iter()
-        .map(|g| {
-            let q = g.quality;
-            let mut layer = editor.overlay_at(q.width, q.height)?;
-            if let Some(bitmap) = &mut layer {
-                for p in bitmap.data_mut().chunks_exact_mut(4) {
-                    let a = p[3] as u32;
-                    if a > 0 && a < 255 {
-                        for c in &mut p[..3] {
-                            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                        }
+    let mut layers: Layers = Vec::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        let q = g.quality;
+        // Resolution and orientation determine artwork. Different encode
+        // rates can reuse one raster and keep it for a source resize.
+        if let Some(j) = groups[..i]
+            .iter()
+            .position(|other| other.quality.width == q.width && other.quality.height == q.height)
+        {
+            layers.push(layers[j].clone());
+            continue;
+        }
+        let mut layer = editor.overlay_at(q.width, q.height)?;
+        if let Some(bitmap) = &mut layer {
+            for p in bitmap.data_mut().as_chunks_mut::<4>().0 {
+                let a = p[3] as u32;
+                if a > 0 && a < 255 {
+                    for c in &mut p[..3] {
+                        *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
                     }
-                    p.swap(0, 2);
                 }
+                p.swap(0, 2);
             }
-            Ok(layer)
-        })
-        .collect()
+        }
+        layers.push(layer.map(Arc::new));
+    }
+    Ok(layers)
 }
 pub struct State {
     pub board: capture_studio::audience::network::Shared,
@@ -61,8 +69,8 @@ pub struct State {
     clock: OnceLock<Instant>,
     pub temperature: AtomicI32,
     pub stats: Arc<Counters>,
-    pub file: Arc<Counters>,
-    pub saved: OnceLock<String>,
+    files: [Arc<Counters>; MAX_FILES],
+    saved: [OnceLock<String>; MAX_FILES],
     audio_failed: AtomicBool,
     pub streams: [Arc<Counters>; SLOTS],
     notes: Sender<String>,
@@ -102,8 +110,8 @@ impl Capture {
             clock: OnceLock::new(),
             temperature: AtomicI32::new(-1),
             stats: Arc::default(),
-            file: Arc::default(),
-            saved: OnceLock::new(),
+            files: Default::default(),
+            saved: Default::default(),
             audio_failed: AtomicBool::new(false),
             streams: Default::default(),
             notes,
@@ -149,8 +157,24 @@ impl Capture {
     pub fn audio(&self, doc: &Studio) {
         Settings::from_studio(doc).store(&self.state.control.settings);
     }
+    pub fn saved(&self) -> Option<String> {
+        let names = self
+            .state
+            .saved
+            .iter()
+            .filter_map(OnceLock::get)
+            .collect::<Vec<_>>();
+        match names.as_slice() {
+            [] => None,
+            [name] => Some((*name).clone()),
+            _ => Some(format!(
+                "{} MP4 files in Videos → Capture Studio",
+                names.len()
+            )),
+        }
+    }
     pub fn save(&self) -> Result<(), &'static str> {
-        let s = &self.state.file;
+        let s = &self.state.files[0];
         if s.failed.load(Relaxed) {
             return Err("Check space in the recording folder.");
         }
@@ -172,8 +196,12 @@ impl Capture {
         }
         live.started = self.state.stats.live.load(Relaxed);
         live.hot = self.state.control.hot.load(Relaxed);
-        live.disk_failed = self.state.file.failed.load(Relaxed);
-        live.replay_failed = self.state.file.replay_failed.load(Relaxed);
+        live.disk_failed = self.state.files[0].failed.load(Relaxed);
+        live.other_disk_failures = self.state.files[1..]
+            .iter()
+            .filter(|f| f.failed.load(Relaxed))
+            .count();
+        live.replay_failed = self.state.files[0].replay_failed.load(Relaxed);
         live.audio_failed = self.state.audio_failed.load(Relaxed);
         live.failed = self
             .state
@@ -181,8 +209,9 @@ impl Capture {
             .iter()
             .filter(|s| s.failed.load(Relaxed))
             .count();
-        live.buffered = self.state.file.buffered.load(Relaxed);
-        live.saving = self.state.file.exporting.load(Relaxed) || self.state.file.save.load(Relaxed);
+        live.buffered = self.state.files[0].buffered.load(Relaxed);
+        live.saving =
+            self.state.files[0].exporting.load(Relaxed) || self.state.files[0].save.load(Relaxed);
         live.connected = self
             .state
             .streams
@@ -209,7 +238,12 @@ impl Capture {
             report.average = kbps(bytes, start.elapsed().as_millis() as u64);
         }
         report.dropped = self.state.stats.dropped.load(Relaxed);
-        report.disk_drops = self.state.file.dropped.load(Relaxed);
+        report.disk_drops = self
+            .state
+            .files
+            .iter()
+            .map(|s| s.dropped.load(Relaxed))
+            .sum();
         report.rate_refusals = self.state.stats.rate_refusals.load(Relaxed);
         report.heat = Some(self.state.temperature.load(Relaxed)).filter(|n| *n >= 0);
         report.hot = live.hot;
@@ -335,8 +369,10 @@ fn run(
         state: state.clone(),
         threads: Vec::new(),
     };
+    let writers = Recorder::prepare(&dir, doc, &groups, &state.files, &state.notes)
+        .map_err(|e| format!("Can’t record. {e}"))?;
     let mut videos = Vec::with_capacity(groups.len());
-    for ((g, enc), layer) in groups.iter().zip(encoders).zip(initial) {
+    for (((g, enc), layer), writer) in groups.iter().zip(encoders).zip(initial).zip(writers) {
         let mut video = Video::new(
             &card.device,
             screen.size,
@@ -348,47 +384,39 @@ fn run(
         .map_err(|_| {
             "The GPU could not prepare this layout. Try a smaller format or remove an overlay."
         })?;
-        if g.record {
-            let (mut pipe, rx) = Pipe::new(g.quality.bitrate);
-            let stats = state.file.clone();
-            pipe.stats = stats.clone();
-            let notes = state.notes.clone();
-            let recorder = Recorder::open(
-                dir.clone(),
-                doc.full,
-                SECONDS[doc.replay],
-                g.quality,
-                stats.clone(),
-                notes.clone(),
-            )
-            .map_err(|e| format!("Can’t record. {e}"))?;
+        if let (Some(i), Some(recorder)) = (g.recording, writer) {
+            let stats = state.files[i].clone();
             stats.live.store(true, Relaxed);
+            let rx = video.sinks.add(stats.clone());
             let shared = state.clone();
+            let full = doc.full;
             workers.start("disk", move || match recorder.run(rx) {
                 Ok(Some(name)) => {
-                    let _ = shared.saved.set(name);
+                    let _ = shared.saved[i].set(name);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    if full {
+                        stats.failed.store(true, Relaxed);
+                    }
+                }
                 Err(_) => {
                     stats.failed.store(true, Relaxed);
-                    let _ = notes.try_send(
-                        "Recording stopped. Check disk space and folder permissions.".into(),
-                    );
+                    let _ = shared.notes.try_send(format!(
+                        "File {} stopped. Check disk space and folder permissions.",
+                        i + 1
+                    ));
                 }
             })?;
-            video.sinks.push(pipe);
         }
         videos.push(video);
     }
     for (g, v) in groups.iter().zip(&mut videos) {
         for &slot in &g.slots {
             let target = targets[slot].take().ok_or("Stream target is missing.")?;
-            let (mut pipe, rx) = Pipe::new(g.quality.bitrate);
+            let rx = v.sinks.add(state.streams[slot].clone());
             let shared = state.clone();
-            pipe.stats = state.streams[slot].clone();
             let q = g.quality;
             workers.start("stream", move || stream(target, slot, q, rx, shared))?;
-            v.sinks.push(pipe);
         }
     }
     let clock = Instant::now();
@@ -446,10 +474,7 @@ fn run(
         if screen.closed() {
             break;
         }
-        if videos
-            .iter()
-            .all(|v| v.sinks.iter().all(|p| p.stats.failed.load(Relaxed)))
-        {
+        if videos.iter().all(|v| v.sinks.all_failed()) {
             error = Some("All outputs closed. Check the connection, keys and recording folder.");
             break;
         }

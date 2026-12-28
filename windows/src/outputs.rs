@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 
 pub const SLOTS: usize = 3;
 pub const RECORDING: usize = SLOTS;
+pub const MAX_FILES: usize = SLOTS + 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordingSet {
+    #[default]
+    Single,
+    BothCanvases,
+    EachFormat,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -117,6 +126,10 @@ impl Destination {
 pub struct Outputs {
     pub streams: [Destination; SLOTS],
     pub record: Profile,
+    pub files: RecordingSet,
+    // Local capture resolves profiles before removing every network route.
+    #[serde(skip)]
+    local_profiles: Vec<Profile>,
     /// None selects a separate profile. The sentinel SLOTS follows the first active output.
     pub follow: Option<usize>,
 }
@@ -125,6 +138,8 @@ impl Default for Outputs {
         Self {
             streams: Default::default(),
             record: Profile::default(),
+            files: RecordingSet::Single,
+            local_profiles: Vec::new(),
             follow: Some(SLOTS),
         }
     }
@@ -145,6 +160,56 @@ impl Outputs {
         self.followed()
             .map(|i| self.streams[i].profile)
             .unwrap_or(self.record)
+    }
+    /// File zero owns replay. Resolve all other formats without opening a
+    /// stream, preferring an existing encoder over a second conversion.
+    pub fn recordings(&self) -> Vec<Profile> {
+        if !self.local_profiles.is_empty() {
+            return self.local_profiles.clone();
+        }
+        let primary = self.local();
+        let mut files = vec![primary];
+        match self.files {
+            RecordingSet::Single => {}
+            RecordingSet::BothCanvases => {
+                let opposite = self
+                    .active()
+                    .map(|(_, d)| d.profile)
+                    .find(|p| p.vertical != primary.vertical)
+                    .unwrap_or(Profile {
+                        vertical: !primary.vertical,
+                        ..primary
+                    });
+                files.push(opposite);
+            }
+            RecordingSet::EachFormat => {
+                for (_, d) in self.active() {
+                    if !files.iter().any(|p| p.quality(0) == d.profile.quality(0)) {
+                        files.push(d.profile);
+                    }
+                }
+            }
+        }
+        files
+    }
+    pub(crate) fn detach_streams(&mut self, full: bool) {
+        let profiles = if full {
+            self.recordings()
+        } else {
+            vec![self.local()]
+        };
+        self.record = profiles[0];
+        self.local_profiles = profiles;
+        self.streams = Default::default();
+        self.follow = None;
+    }
+    pub fn recording_mb_per_minute(&self, tier: usize) -> u32 {
+        let kbps: u32 = self
+            .recordings()
+            .iter()
+            .map(|p| p.kbps + p.quality(tier).audio / 1000)
+            .sum();
+        (kbps * 60).div_ceil(8000)
     }
     pub fn get(&self, index: usize) -> Profile {
         self.streams
@@ -182,9 +247,14 @@ impl Outputs {
         }
     }
     pub fn has_vertical(&self) -> bool {
-        self.active().any(|(_, d)| d.profile.vertical) || self.local().vertical
+        self.files == RecordingSet::BothCanvases
+            || self.active().any(|(_, d)| d.profile.vertical)
+            || self.local().vertical
     }
     pub fn wide_only(&mut self) {
+        if self.files == RecordingSet::BothCanvases {
+            self.files = RecordingSet::Single;
+        }
         for d in &mut self.streams {
             d.profile.vertical = false;
         }
@@ -223,35 +293,78 @@ impl Outputs {
 pub struct Group {
     pub quality: Quality,
     pub slots: Vec<usize>,
-    pub record: bool,
+    /// Zero is the primary recording or replay buffer.
+    pub recording: Option<usize>,
 }
 impl Studio {
+    /// Merge profiles on the same canvas without increasing bitrate, size
+    /// or frame rate for any destination. Only used on the settings draft.
+    pub fn match_output_quality(&mut self) {
+        let include_main = self.full || self.replay != 0;
+        let out = &mut self.outputs;
+        let main = out.local();
+        for vertical in [false, true] {
+            let mut profiles = out
+                .active()
+                .map(|(_, d)| d.profile)
+                .chain(include_main.then_some(main))
+                .filter(|p| p.vertical == vertical);
+            let Some(first) = profiles.next() else {
+                continue;
+            };
+            let common = profiles.fold(first, |a, b| Profile {
+                vertical,
+                automatic: false,
+                lines: a.lines.min(b.lines),
+                fps: a.fps.min(b.fps),
+                kbps: a.kbps.min(b.kbps),
+            });
+            let apply = |p: &mut Profile| {
+                if p.vertical == vertical && p.quality(self.tier) != common.quality(self.tier) {
+                    *p = common;
+                }
+            };
+            if include_main && out.followed().is_none() {
+                apply(&mut out.record);
+            }
+            for d in &mut out.streams {
+                if d.site != 0 {
+                    apply(&mut d.profile);
+                }
+            }
+        }
+    }
+
     pub fn groups(&self) -> Vec<Group> {
         let mut groups: Vec<Group> = vec![];
-        let mut attach = |p: Profile, id: Option<usize>| {
-            let q = p.quality(self.tier);
+        let mut attach = |p: Profile, slot: Option<usize>, recording: Option<usize>| {
+            let quality = p.quality(self.tier);
             let j = groups
                 .iter()
-                .position(|g| g.quality == q)
+                .position(|g| g.quality == quality)
                 .unwrap_or_else(|| {
                     groups.push(Group {
-                        quality: q,
+                        quality,
                         slots: vec![],
-                        record: false,
+                        recording: None,
                     });
                     groups.len() - 1
                 });
-            if let Some(i) = id {
+            if let Some(i) = slot {
                 groups[j].slots.push(i);
             } else {
-                groups[j].record = true;
+                groups[j].recording = recording;
             }
         };
         for (i, d) in self.outputs.active() {
-            attach(d.profile, Some(i));
+            attach(d.profile, Some(i), None);
         }
-        if self.full || self.replay != 0 {
-            attach(self.outputs.local(), None);
+        if self.full {
+            for (i, p) in self.outputs.recordings().into_iter().enumerate() {
+                attach(p, None, Some(i));
+            }
+        } else if self.replay != 0 {
+            attach(self.outputs.local(), None, Some(0));
         }
         groups
     }

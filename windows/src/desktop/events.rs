@@ -218,7 +218,7 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
         false,
         MUTED,
     );
-    for p in c.pixels.data_mut().chunks_exact_mut(4) {
+    for p in c.pixels.data_mut().as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     let bmi = BITMAPINFO {

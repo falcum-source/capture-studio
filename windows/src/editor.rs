@@ -129,7 +129,9 @@ pub enum Action {
     Bitrate(i32),
     Automatic,
     Follow(Option<usize>),
+    RecordingSet(crate::outputs::RecordingSet),
     Example,
+    MatchQuality,
     CheckPc,
     Recommend,
     Listen(usize),
@@ -618,7 +620,10 @@ impl Editor {
             Action::Tier(_)
                 | Action::Site(_)
                 | Action::Follow(_)
+                | Action::RecordingSet(_)
+                | Action::Layout(_)
                 | Action::Example
+                | Action::MatchQuality
                 | Action::Automatic
                 | Action::Bitrate(_)
                 | Action::Resolution(_)
@@ -852,7 +857,10 @@ impl Editor {
                 }
             }
             Follow(i) => doc.outputs.follow = i,
+            RecordingSet(files) => doc.outputs.files = files,
             Example => doc.outputs.example(),
+            MatchQuality if draft => doc.match_output_quality(),
+            MatchQuality => return Effect::None,
             Listen(i) => {
                 self.listening = if self.listening == Some(i) {
                     None

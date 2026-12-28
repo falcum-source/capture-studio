@@ -54,6 +54,22 @@ For a headless layout check, run `cargo run --example preview -- OUTPUT_DIRECTOR
 - The check measures encoder startup. It cannot predict game performance, temperature or available upload speed. The upload estimate includes audio for each destination. Allow extra capacity for network overhead. A missing encoder needs a compatible graphics driver and Windows media features.
 - The studio shares an encoder across identical profiles. Each distinct combination requires another hardware encoder. Potato mode allows one. If the driver rejects multiple sessions, the check tries to share quality between outputs with matching orientations. It keeps all the destinations and canvas choices.
 
+## Save more than one recording
+
+In **Settings → Recording**, choose a stream profile for the main file or use **Custom**. Choose what to save, then select **Save settings**.
+
+| Save option | MP4 files |
+| --- | --- |
+| Main only | One file, the default for new and existing setups. |
+| Wide + vertical | One 16:9 and one 9:16 file. The second uses the first configured stream on the other canvas if available. Otherwise it uses the main quality with the dimensions swapped. |
+| Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. |
+
+**Start recording** uses those formats locally without connecting to any service. **Record while streaming** controls whether **Start streaming** also saves those files. Each file uses the same audio mix and selected source. Replay always uses the main profile. **Start replay** only runs the main buffer. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
+
+To reduce GPU work, open **Settings → Streaming**. If streams or recordings on the same canvas use different quality settings, **Share encoders · match lowest quality** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count, upload estimate and number of files before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Check my PC** before a live session. Potato mode allows one format.
+
+The size estimate covers the full MP4 files. Allow extra room for replay, file indexes and long sessions. With several files, the filename includes the file number, dimensions, frame rate and bitrate. File 1 is the main recording. All files start and stop together. If one writer fails, check the recording folder for the files that finished.
+
 ## Shortcuts and scene icons
 
 In **Settings → Keybinds** click an assignment and press the new keys. Escape stops listening. The × clears a shortcut. Save settings to register changes. The global switch releases all shortcuts without forgetting them. A scene's three-dot menu offers **Shortcut & icon**. Duplicating copies the icon and leaves the new shortcut empty.
@@ -72,14 +88,14 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the display row under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you. The source resets to the primary display when you restart.
 2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
-4. **Start recording** always makes a full local file. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
+4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
 5. The app checks available space first. It writes recoverable pieces while recording, finishes the MP4 timeline at stop, and removes temporary replay pieces when their last handle closes. Saving a clip copies encoded samples without encoding them again. If Windows reports a thermal zone at 85 °C, the app caps the session at 30 fps, lowers the target rate by 30% and pauses filters until the reading falls to 75 °C. Many Windows PCs expose no usable temperature counter.
 
-For a reproducible file check with FFmpeg and ffprobe installed, run `cargo test --locked --test record -- --include-ignored --nocapture` from the Windows source folder. The test generates a synthetic video and tone on the test machine, then decodes and checks a full file and two overlapping clips. This test never reads the desktop or microphone.
+For a reproducible file check with FFmpeg and ffprobe installed, run `cargo test --locked --test record -- --include-ignored --nocapture` from the Windows source folder. The test generates a synthetic video and tone on the test machine, then decodes and checks a full file and two overlapping clips. It also checks three local RTMP receivers, two simultaneous MP4 recordings and a replay. This test never reads the desktop or microphone.
 
 On Windows with Media Foundation installed, run `cargo test --locked --test player -- --ignored --nocapture`. This asks the Windows MP4 reader to report the length of an eight-second recording, replay and repaired copy. It seeks to the middle, near the end and back to the beginning, checking that the playback clock advances after each jump. It uses a generated black frame and silence. No screen access, account or FFmpeg installation is needed.
 
-If replay fails while a full recording is active, the studio keeps writing the full file when possible. A failure of the recording drive itself can affect both outputs. A stopped stream, failed replay or silent audio encoder has a separate warning. Wait for the full MP4 filename before closing the studio. The text performance report includes refused runtime bitrate requests. A refusal leaves the frame budget active while the app retries at increasing intervals.
+If replay fails while a full recording is active, the studio keeps writing the full file when possible. A failure of the recording drive itself can affect both outputs. A stopped stream, failed replay or silent audio encoder has a separate warning. Wait for the save confirmation before closing the studio. The text performance report includes refused runtime bitrate requests. A refusal leaves the frame budget active while the app retries at increasing intervals.
 
 ## Fix a recording with a stuck progress bar
 

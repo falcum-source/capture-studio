@@ -51,7 +51,26 @@ jobs:
           path: artifact
       - name: Test release and updater safeguards
         run: python3 tools/test-windows-release.py
-      - name: Publish after checks and verify the public in-app update
+      - name: Publish and verify the release asset digests
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ship-windows.py --from-runner
+
+  # Use a fresh runner for the anonymous client check. Retrying this job
+  # alone reuses the tested artifact without republishing or rebuilding.
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: artifact
+      - name: Verify the public in-app update against the Windows build
+        run: python3 tools/ship-windows.py --verify-only

@@ -245,7 +245,7 @@ pub fn header(seq: u32, us: u64, duration: u32, size: u32, video: bool, key: boo
         size + 8,
         u32::from_be_bytes(*b"mdat"),
     ];
-    for (p, w) in b.chunks_exact_mut(4).zip(words) {
+    for (p, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         p.copy_from_slice(&w.to_be_bytes());
     }
     b

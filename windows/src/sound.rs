@@ -231,13 +231,13 @@ impl Mixer {
         }
         if s.mic && s.clean {
             // Voice is mono. Process it once, then route it to both sides.
-            for pair in mic.chunks_exact_mut(2) {
+            for pair in mic.as_chunks_mut::<2>().0 {
                 pair[0] = ((pair[0] as i32 + pair[1] as i32) / 2) as i16;
             }
             if let Some(f) = self.strong.as_mut().or(self.microphone.as_mut()) {
                 f.apply(&mut mic, 0);
             }
-            for pair in mic.chunks_exact_mut(2) {
+            for pair in mic.as_chunks_mut::<2>().0 {
                 pair[1] = pair[0];
             }
         }

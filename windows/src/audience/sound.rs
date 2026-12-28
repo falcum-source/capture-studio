@@ -102,7 +102,7 @@ impl Cue {
         self.at = 0;
     }
     pub fn mix(&mut self, stereo: &mut [i16]) {
-        for pair in stereo.chunks_exact_mut(2) {
+        for pair in stereo.as_chunks_mut::<2>().0 {
             let Some(v) = self.mono.get(self.at) else {
                 break;
             };

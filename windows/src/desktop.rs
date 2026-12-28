@@ -698,17 +698,15 @@ impl Window {
         self.view_audience();
         match result {
             Err(mut e) => {
-                if let Some(name) = c.state.saved.get() {
+                if let Some(name) = c.saved() {
                     e.push_str(&format!(" · Saved {name}"));
                 }
                 self.ui.notice(&e, true);
             }
             Ok(()) => {
                 if let Some(live) = live {
-                    let (note, error) = live.completion(
-                        c.state.saved.get().map(String::as_str),
-                        c.notes.try_iter().last(),
-                    );
+                    let (note, error) =
+                        live.completion(c.saved().as_deref(), c.notes.try_iter().last());
                     self.ui.notice(&note, error);
                 }
             }
@@ -998,7 +996,7 @@ impl Window {
             },
             ..Default::default()
         };
-        for pixel in c.pixels.data_mut().chunks_exact_mut(4) {
+        for pixel in c.pixels.data_mut().as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let mut failed = false;

@@ -1,6 +1,10 @@
 """Finish a tested Windows milestone on the public stable channel. Python 3.11+."""
 import argparse
 import hashlib
+from http.client import HTTPException
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request
 import json
 import os
 from pathlib import Path
@@ -106,28 +110,101 @@ def verify(release, tag, assets, draft):
                   "Unexpected download address")
 
 
-def verify_public(tag, assets, work):
-    # Use the same unauthenticated endpoint and download URL as installed
-    # clients. Allow time for the public latest response to propagate.
-    for delay in (0, 3, 8, 15, 30, 45):
-        time.sleep(delay)
+class UpdaterRedirects(HTTPRedirectHandler):
+    # Same limits as the Windows client. Never log signed redirect URLs.
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urlsplit(newurl)
+        check(req.full_url != LATEST and dest.scheme == "https" and not dest.fragment
+              and dest.netloc in ("release-assets.githubusercontent.com", "objects.githubusercontent.com"),
+              "Unexpected updater redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+LATEST = f"https://api.github.com/{CHANNEL}/latest"
+
+
+def retry_hint(headers):
+    # Only expose numeric headers. Never include request URLs or response bodies.
+    def seconds(name):
+        value = headers.get(name, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,12}", value) else None
+
+    delay = seconds("Retry-After") or 0
+    remaining = seconds("X-RateLimit-Remaining")
+    reset = seconds("X-RateLimit-Reset")
+    if remaining == 0 and reset:
+        delay = max(delay, reset - int(time.time()) + 1)
+    return delay, f"remaining={remaining}, reset={reset}, retry-after={delay}s"
+
+
+def public_get(stage, url, tag, limit):
+    # This job has no GH_TOKEN. Keep the public availability check independent
+    # of the publisher's authenticated asset validation.
+    metadata = url == LATEST
+    headers = {"User-Agent": f"CaptureStudio/{tag[1:]}", "Cache-Control": "no-cache"}
+    if metadata:
+        headers["Accept"] = "application/vnd.github+json"
+    opener = build_opener(UpdaterRedirects())
+    deadline = time.monotonic() + 210
+    delay = 0
+    for attempt, backoff in enumerate((0, 3, 8, 15, 30, 45), 1):
+        wait = max(delay, backoff)
+        if time.monotonic() + wait >= deadline:
+            break
+        if wait:
+            time.sleep(wait)
+        delay = 0
         try:
-            latest = json.loads(output("curl", "-fsS", "--max-time", "20",
-                                      "-H", "Accept: application/vnd.github+json",
-                                      f"https://api.github.com/{CHANNEL}/latest"))
-            if latest["tag_name"] != tag:
-                continue
-            verify(latest, tag, assets, False)
-            url = next(a["browser_download_url"] for a in latest["assets"] if a["name"] == EXE)
-            downloaded = work / "public.exe"
-            sp.run(["curl", "-fsSL", "--proto", "=https", "--max-time", "35",
-                    "--max-filesize", str(assets[EXE][0]), "-o", str(downloaded), url], check=True)
-            check(downloaded.read_bytes() == (work / EXE).read_bytes(), "Public EXE does not match")
-            print("Public latest endpoint and standalone updater download verified", tag, assets[EXE])
-            return
-        except (sp.CalledProcessError, json.JSONDecodeError):
-            continue
-    raise SystemExit("Unable to verify the latest public updater download")
+            # urllib stores redirect counts on the request. Retry from a clean URL.
+            request = Request(url, headers=headers)
+            with opener.open(request, timeout=20 if metadata else 35) as response:
+                check(response.status == 200, f"{stage}: unexpected HTTP {response.status}")
+                body = response.read(limit + 1)
+                check(len(body) <= limit, f"{stage}: response too large")
+            if not metadata:
+                return body
+            latest = json.loads(body)
+            if latest["tag_name"] == tag:
+                return latest
+            reason = "latest tag has not propagated"
+        except HTTPError as error:
+            with error:
+                delay, detail = retry_hint(error.headers)
+                reason = f"HTTP {error.code} ({detail})"
+                if error.code in (403, 429) and not delay:
+                    # GitHub recommends at least a minute for secondary limits.
+                    delay = 60
+                    reason += " using 60s backoff"
+        except (URLError, OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+            reason = type(error).__name__
+        print(f"Public {stage}, attempt {attempt}: {reason}", flush=True)
+    raise SystemExit(f"Public {stage} unavailable. Retry only the verify job after the limit resets.")
+
+
+def verify_public(tag, assets, work):
+    latest = public_get("latest metadata", LATEST, tag, 512 * 1024)
+    verify(latest, tag, assets, False)
+    url = next(a["browser_download_url"] for a in latest["assets"] if a["name"] == EXE)
+    downloaded = public_get("EXE download", url, tag, assets[EXE][0])
+    check(downloaded == (work / EXE).read_bytes(), "Public EXE does not match")
+    print("Public latest endpoint and standalone updater download verified", tag, assets[EXE])
+
+
+def verify_runner(tag):
+    # Read the original artifact, even on a retry. Never create or edit a release.
+    commit = os.environ["GITHUB_SHA"]
+    check(os.environ["GITHUB_REF"] == f"refs/heads/{BRANCH}"
+          and os.environ["GITHUB_REPOSITORY"] == REPO
+          and output("git", "rev-parse", "HEAD") == commit, "Unexpected verification checkout")
+    ref = f"refs/tags/{tag}"
+    check(output("git", "ls-remote", "origin", ref).split() == [commit, ref],
+          "Release tag does not match the tested commit")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        assets = package(Path("artifact/capture-studio.exe"), work)
+        verify_public(tag, assets, work)
 
 
 def publish(tag, number):
@@ -160,14 +237,17 @@ def publish(tag, number):
         draft = next(r for r in api(CHANNEL) if r["tag_name"] == tag)
         check(draft["target_commitish"] == commit, "Wrong release target")
         verify(draft, tag, assets, True)
-        sp.run(["gh", "api", "-X", "PATCH", f"{CHANNEL}/{draft['id']}", "-F", "draft=false",
-                "-f", "make_latest=true", "--silent"], check=True)
-        verify_public(tag, assets, work)
+        published = json.loads(output("gh", "api", "-X", "PATCH", f"{CHANNEL}/{draft['id']}",
+                                      "-F", "draft=false", "-f", "make_latest=true"))
+        verify(published, tag, assets, False)
+        print(f"Published {tag} and verified both asset digests. Public checks run separately.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--from-runner", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--from-runner", action="store_true")
+    mode.add_argument("--verify-only", action="store_true")
     parser.add_argument("--target", default="x86_64-pc-windows-gnu",
                         choices=["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"])
     args = parser.parse_args()
@@ -178,6 +258,8 @@ def main():
     current = tomllib.loads(Path("windows/Cargo.toml").read_text())["package"]["version"]
     tag = "v" + current
     number = version(current)
+    if args.verify_only:
+        return verify_runner(tag)
     if args.from_runner:
         return publish(tag, number)
     check(not output("git", "status", "--porcelain"), "Commit changes first")
