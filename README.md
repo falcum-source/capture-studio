@@ -135,7 +135,7 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 - **Transparency** sets how much shows through the editor workspace and panels, from 0% (solid) to 100% (clear background). **Dark tint** darkens the editor surfaces. Settings keeps an opaque background so the controls stay readable. At 100% transparency the panel colour disappears. Keep the dialog open to compare the changes around it, then Save or Cancel.
 - Set **Frosted** to **Yes** to blur the view behind the editor. The editor keeps Desktop Acrylic enabled when you open Settings or switch apps. Frosting requires transparency above 0% and a supported Windows 11 build, typically 22H2 or later. If Acrylic is unavailable, the editor uses a solid background. Windows may also show a solid colour while the editor is inactive or to respect power and accessibility settings. Choose **No** for clear transparency. Text, controls, the preview image and the separate Chat and Events windows keep their own opacity. Visible editor windows can appear in monitor recordings.
 - **Recording** selects the local file and replay profile. Use Custom to choose canvas, resolution, frame rate and bitrate separately from the stream. **Multistream** manages destinations for the current scene. **PC check** sets the device tier for the whole studio. Start recording, streaming and buffering from Controls.
-- **Audio** has four tabs. Set up **Sound** and **Microphone**, combine sources in **Tracks**, then choose a track for each destination in **Outputs**. The mixer gears open the matching input settings.
+- In **Audio**, select inputs under **Sound** and **Microphone**. Adjust individual programs in **App mixer**, combine sources in **Tracks**, then select a track for each destination in **Outputs**. The mixer gears open the matching input settings.
 
 ## Audio mixer
 
@@ -165,6 +165,10 @@ Each of the six tracks is a stereo mix. Sources can feed any number of tracks, i
 Windows app capture needs build 20348 or later. Each app includes its child processes, with up to four independent process trees per app. If a selected launcher contains another selected app, Capture Studio skips the overlapping launcher to avoid duplicating audio. Choose the game itself. Changing scenes leaves the audio selection in place. Stop capture to edit apps, devices or tracks.
 
 ### Mixer and device controls
+
+Open **Settings → Audio → App mixer → Choose apps**. Select up to six programs and click **Done**. Enable **All apps** with its speaker button. Drag each app's slider and watch its meter, then click **Save settings**. Muting an app keeps its gain and track assignments. The controls change only Capture Studio's outgoing audio. Windows playback, microphone monitoring and alert levels are independent.
+
+While streaming or recording, click **App mixer** in the Audio mixer panel. Adjustments take effect immediately on every track assigned to that app. For example, set music to 25% on track 1 and leave it off track 2, then send track 1 to the stream and track 2 to the recording. The **All apps** level multiplies each app's level. Two 50% faders give 25% amplitude.
 
 The percentage and dB number both show the volume slider setting. At 100% the gain is 0 dB, at 50% it’s −6.0 dB, and at 0% it’s −∞ dB. Muting an input keeps its slider setting. In Apps mode the speaker controls all chosen apps together and its meter shows the highest input peak.
 
@@ -258,7 +262,7 @@ The size estimate covers the full MP4 files. Allow extra room for replay, file i
 
 ## Shortcuts and scene icons
 
-In **Settings → Keybinds** click an assignment and press the new keys. Escape stops listening. The × clears a shortcut. Save settings to register changes. The global switch releases all shortcuts without forgetting them. A scene's three-dot menu offers **Shortcut & icon**. Duplicating copies the icon and leaves the new shortcut empty.
+In **Settings → Keybinds** click an assignment and press the new keys. Escape stops listening. The × clears a shortcut. Save settings to register changes. The global switch releases all shortcuts without forgetting them. Choose **Scene keys & icons** and open the scene dropdown to edit any scene without switching the live canvas. Scroll the list with the wheel or drag its scrollbar. A scene's three-dot menu also offers **Shortcut & icon**. Duplicating copies the icon and leaves the new shortcut empty.
 
 | Default keys | Action |
 | --- | --- |
@@ -386,18 +390,20 @@ Direct accounts let you act from Capture Studio without keeping Twitch or YouTub
 
 1. Choose **Sources → + → Chat overlay** to show recent Twitch and YouTube messages or **Alert overlay** to show events. Each scene can have one of each. With Streamer.bot linked, chat appears in the editor automatically. Editor labels for other feeds stay out of the video.
 2. Drag each source to position it and drag a handle to resize it. Hold **Alt** to crop the edge instead. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
-3. Choose **Alert designer** from the alert source menu or **Tools**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
+3. Choose **Alert designer** from the alert source menu or **Tools**. Set **Shared defaults** first, then select an event to override them. Pick **Duration** under **Design** or **Volume** under **Text & media** from the dropdowns. The example stays in the editor.
 
 ### Chat designer
 
 Choose **Tools → Chat designer** or open the three dots beside **Chat overlay** in Sources. The preview uses sample messages. Changes save automatically across scenes, including during a stream. The wide and portrait canvases keep their own positions, crops and sizes.
+
+Click anywhere in a dropdown to see the choices. A check mark shows the current value. Pick a value to save it, or press **Esc** to cancel. With the keyboard, use **Tab** to focus a field, **Enter** to open it, the arrow keys to move between choices and **Enter** to select.
 
 The designer, simulation and visible chat popout target 60 frames per second. Stream overlays follow the capture frame rate. A 30 fps output shows up to 30 animation frames per second. **Effect speed** changes how long each loop takes. The normal loop lasts 2.5 seconds at either frame rate.
 
 - **Appearance** starts with Large (48 px), Baloo Tammudu 2, Thick, a small soft shadow, white messages and no stroke or platform indicator. Choose a local TTF or OTF up to 12 MB for a custom font. Keep the file in place. Static fonts have their own fixed weights.
 - Turn on **Glass** beside **Sample chat** to give each message a rounded, translucent background with a soft highlight in the sender’s name colour. Adjust **Glass tint** and **Glass strength** in **Layout**. Strength affects the card, keeping the text and badges clear. Glass starts off.
 - **Layout** starts with a transparent background, 100% chat and emote scales, Smallest line spacing and the newest message at the bottom. Up to ten messages fit by default. Long messages wrap, leaving room for fewer earlier messages. Text size is measured inside a 1200 × 720 source before canvas resizing.
-- **Names** gives each Twitch subscriber (including founders) and YouTube member one random animated effect. Open the **Animated names**, **Effect speed** or **Name glow** dropdown to see all options. A check mark shows the current choice. Select a row to save it, or press **Esc** to cancel. Glow follows the colours in each animated name. Start with **Soft**, turn it up with **Bright**, let it fade in and out with **Pulse** or send a moving light across each name with **Sweep**. Set **Name glow** to **Off** to keep just the effect. Select **Everyone** to include all viewers or **Off** to use regular colours. Twitch provides name colours when available. Other names receive a consistent colour. You can brighten dark colours and edit the two colours in Silk wave.
+- **Names** gives each Twitch subscriber (including founders) and YouTube member one random animated effect. Choose who gets effects under **Animated names** and adjust **Effect speed** and **Name glow**. Glow follows the colours in each animated name. Start with **Soft**, turn it up with **Bright**, let it fade in and out with **Pulse** or send a moving light across each name with **Sweep**. Set **Name glow** to **Off** to keep just the effect. Select **Everyone** to include all viewers or **Off** to use regular colours. Twitch provides name colours when available. Other names receive a consistent colour. You can brighten dark colours and edit the two colours in Silk wave.
 - **Effects** previews all 32 animations. The bottom two rows include moving stars, fireflies, hearts, a meteor, snowflakes, a solar flare, bubbles and bouncing pixels. Check the ones to include. Each person keeps their effect across messages and restarts, using their platform ID or their displayed name when the ID is missing. Both YouTube inputs share the same assignments. Multiple people can get the same effect. Removing an effect reassigns only the viewers who had it. **Shuffle viewers** picks again for everyone. For the purple and white wave alone, choose **Clear all** and check **Silk wave**.
 - **Messages** sets **Hide after** and controls names, colons, role badges, Twitch emotes, commands and common bots. The overlay loads static Twitch emotes from Twitch’s CDN in the background. Unavailable images keep their text. Badges use built-in role icons.
 - **Motion** lets you choose **Slide + fade**, **Slide**, **Fade**, **Pop** or **Off** separately for **Entrance** and **Exit**. Choose **From** and **To** for slides. **Auto** follows the message order, or you can pick **Left**, **Right**, **Top** or **Bottom**. Each transition eases in and out. Click **Replay animation** to try another sample in the designer. Messages exit when they time out or leave a full overlay. Moderated messages disappear immediately. Turn off **Animate messages** to stop transitions while keeping your choices.

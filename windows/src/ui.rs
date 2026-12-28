@@ -1,5 +1,6 @@
 use crate::transform::{Handle, SourceId};
 mod audience;
+mod dropdown;
 mod multistream;
 mod obs;
 mod output_profile;
@@ -644,7 +645,7 @@ impl View<'_> {
                 rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
                     if doc.routing.apps_only {
-                        "Chosen apps"
+                        "App mixer"
                     } else if doc.app_audio().is_some() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
@@ -662,7 +663,12 @@ impl View<'_> {
                 WHITE,
             );
             let properties = Action::Mixer(i);
-            self.hit(rect(r.x + 32., y - 13., r.w - 110., 26.), properties);
+            let label_action = if i == 0 && doc.routing.apps_only {
+                Action::Mixer(crate::editor::APP_MIXER)
+            } else {
+                properties
+            };
+            self.hit(rect(r.x + 32., y - 13., r.w - 110., 26.), label_action);
             self.small(
                 r.r() - 17.,
                 y,
@@ -1032,6 +1038,7 @@ impl Editor {
             pressed: self.pressed,
         };
         v.dialog(self, b);
+        v.choice_list(self);
         self.hits = v.hits;
     }
 
@@ -1138,6 +1145,7 @@ impl Editor {
         if self.page == Page::Studio && self.live.is_none() {
             v.menu(self, b, None);
         }
+        v.choice_list(self);
         self.popup = v.popup;
         self.hits = v.hits;
     }
@@ -1657,29 +1665,11 @@ impl View<'_> {
                                 Action::Open(Keys),
                                 false,
                             );
-                            self.c.fit_text(
-                                rect(x + 118., y + 58., width - 208., 34.),
-                                &scene.name,
-                                15.,
-                                true,
-                                WHITE,
-                            );
-                            let count = doc.scenes.len();
-                            if count > 1 {
-                                self.small(
-                                    right - 55.,
-                                    y + 76.,
-                                    Icon::Up,
-                                    Action::Open(SceneKeys((index + count - 1) % count)),
-                                    ACCENT,
-                                );
-                                self.small(
-                                    right - 16.,
-                                    y + 76.,
-                                    Icon::Down,
-                                    Action::Open(SceneKeys((index + 1) % count)),
-                                    ACCENT,
-                                );
+                            let area = rect(x + 118., y + 58., width - 118., 34.);
+                            if doc.scenes.len() > 1 {
+                                self.choice_field(ui, area, Dropdown::Scene);
+                            } else {
+                                self.c.fit_text(area, &scene.name, 15., true, WHITE);
                             }
                             row(self, SCENES + index, mid(108., 42.), "Switch to this scene");
                             self.c.text(x, y + 178., "Scene icon", 14., true, WHITE);

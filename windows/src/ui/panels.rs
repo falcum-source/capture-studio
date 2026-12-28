@@ -76,6 +76,9 @@ impl View<'_> {
         let primary = match panel {
             Scenes if ui.live.is_none() => Some((Icon::Plus, Open(Page::AddScene))),
             Sources if ui.live.is_none() => Some((Icon::Plus, Open(Page::AddSource))),
+            Mixer if ui.doc.routing.apps_only => {
+                Some((Icon::Sliders, Action::Mixer(crate::editor::APP_MIXER)))
+            }
             Mixer => Some((
                 Icon::Sliders,
                 Open(if ui.live.is_some() {
