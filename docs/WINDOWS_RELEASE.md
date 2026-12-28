@@ -1,10 +1,8 @@
-# Capture Studio 0.1.21 for Windows
+# Capture Studio 0.1.22 for Windows
 
-- The editor preview and active audio meters now target **60 fps** on every PC tier. This applies automatically to existing settings, including Auto, 15 and 30 fps.
-- Meter changes redraw only the bars and dB readings. A late audio block can hold the previous reading for one frame to prevent flicker. Silence still appears immediately.
-- Recording and streaming keep their own frame rates. The number of new frames the preview can show depends on the source and your PC.
-
-This update also includes **Settings → Multistream**, layered video sources, display recovery after administrator prompts, and **Simulate overlays** for trying chat and alerts before going live.
+- With **Settings → Appearance → Frosted** set to **Yes**, switching apps or opening Settings no longer turns the editor background clear.
+- The editor keeps Windows blur enabled. If Windows can’t provide blur, the background stays solid so you can read the controls.
+- Choose **Frosted → No** if you prefer clear transparency. Your saved settings stay the same.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

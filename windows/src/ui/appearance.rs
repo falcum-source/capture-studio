@@ -88,12 +88,12 @@ impl View<'_> {
         use crate::studio::Backdrop;
         let hint = match (style.backdrop(), self.c.backdrop) {
             (Backdrop::Opaque, _) => "Increase transparency to see through the editor.",
-            (_, Backdrop::Opaque) => "Transparency unavailable here. The editor stays opaque.",
-            (Backdrop::Acrylic, Backdrop::Clear) => {
-                "On supported PCs, frosting appears when you return to the editor."
+            (Backdrop::Acrylic, Backdrop::Opaque) => {
+                "Frosting is unavailable. The editor uses a solid background."
             }
+            (_, Backdrop::Opaque) => "Transparency unavailable here. The editor stays opaque.",
             (_, Backdrop::Acrylic) => {
-                "Frosting clears when you switch apps. Transparency stays on."
+                "Frosted stays on when you switch apps. Windows may show a solid colour."
             }
             _ => "Clear transparency · Preview and output keep their own opacity.",
         };
