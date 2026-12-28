@@ -1302,7 +1302,7 @@ impl Window {
     }
     unsafe fn sync_surface(&mut self) {
         // Keep the material installed across activation changes, including
-        // while Settings owns input. Windows handles inactive Acrylic.
+        // while Settings owns input. Reinstall only on style or policy changes.
         let wanted = self.ui.appearance().backdrop();
         if self.surface != Some(wanted) {
             self.surface = Some(wanted);
@@ -2440,6 +2440,17 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             window.surface=None;
             window.redraw();
         }),
+        WM_POWERBROADCAST => {
+            if matches!(w.0 as u32, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC) {
+                with_window(|window| {
+                    if window.surface == Some(Backdrop::Acrylic) {
+                        window.surface = None;
+                        window.redraw();
+                    }
+                });
+            }
+            return default_proc(h, msg, w, l);
+        }
         WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window|{
             window.close_preview();
             window.surface=None;
