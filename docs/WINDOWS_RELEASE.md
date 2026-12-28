@@ -1,8 +1,8 @@
-# Capture Studio 0.1.32 for Windows
+# Capture Studio 0.1.33 for Windows
 
-- Animated chat names and glow now follow the stream frame rate. The chat designer, simulation and visible popout target 60 fps. Your existing effect choices and animation speeds stay in place.
-- Incoming messages slide and fade smoothly over 200 milliseconds. The overlay reuses existing lines and textures to reduce stutter when new messages arrive.
-- The designer redraws only the animated part of the window between edits.
+- Select a source in **Sources** or on the preview before capture. Press an **arrow key** to move it one output pixel, or **Shift+Arrow** to move it ten.
+- Hold an arrow to keep moving. Press **Ctrl+Z** to undo that movement in one step.
+- Groups and multiple selected sources move together on the active canvas. Hidden and locked sources stay in place.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
