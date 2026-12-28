@@ -4,7 +4,7 @@ use crate::{
     draw::{rect, Rect},
     editor::Editor,
     studio::{Placement, Source},
-    transform::Frame,
+    transform::{Frame, Orientation},
 };
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -47,6 +47,10 @@ pub struct Plane {
 }
 
 impl Plane {
+    pub fn orientation(&self, side: usize) -> Orientation {
+        self.start[side].orientation
+    }
+
     pub fn frame(&self, side: usize, stage: Rect, aspect: f32, t: f32) -> Frame {
         let resolve = |p: Placement| {
             if matches!(self.source, Source::Video(_)) {
@@ -150,8 +154,14 @@ impl Switch {
                 continue;
             };
             used[src.index] = true;
-            src.end = dst.end;
-            dst.start = src.start;
+            for side in 0..2 {
+                // Different orientations crossfade in place. Never interpolate
+                // between crops that refer to different edges of the input.
+                if src.orientation(side) == dst.orientation(side) {
+                    src.end[side] = dst.end[side];
+                    dst.start[side] = src.start[side];
+                }
+            }
         }
     }
 }

@@ -29,17 +29,6 @@ struct Visual {
     clip: IDCompositionRectangleClip,
 }
 
-fn transform(r: Rect, width: f32, height: f32) -> Matrix3x2 {
-    Matrix3x2 {
-        M11: r.w / width,
-        M22: r.h / height,
-        M31: r.x,
-        M32: r.y,
-        M12: 0.,
-        M21: 0.,
-    }
-}
-
 impl Animation {
     pub(super) fn new(switch: Switch, previous: Option<&Self>) -> Self {
         Self {
@@ -64,9 +53,12 @@ impl Animation {
                 let stage = tree.stages[visual.side];
                 let frame = plane.frame(visual.side, stage, visual.aspect, t);
                 let visible = frame.clip(stage);
-                visual
-                    .image
-                    .SetTransform2(&transform(frame.full, visual.width, visual.height))?;
+                visual.image.SetTransform2(&image_matrix(
+                    plane.orientation(visual.side),
+                    visual.width,
+                    visual.height,
+                    frame.full,
+                ))?;
                 visual.clip.SetLeft2(visible.x)?;
                 visual.clip.SetTop2(visible.y)?;
                 visual.clip.SetRight2(visible.r())?;
@@ -189,7 +181,7 @@ impl Preview {
                     base.SetBitmapInterpolationMode(
                         DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                     )?;
-                    base.SetTransform2(&transform(*stage, 1., 1.))?;
+                    base.SetTransform2(&image_matrix(Orientation::IDENTITY, 1., 1., *stage))?;
                     group.AddVisual(&base, false, None)?;
                 }
                 for (plane, layer) in snapshot.planes.iter().enumerate().rev() {
@@ -241,6 +233,7 @@ impl Preview {
                             cursors.push(PointerVisual {
                                 visual,
                                 dest: rect(0., 0., width, height),
+                                orientation: Orientation::IDENTITY,
                             });
                         }
                         clipped.AddVisual(&image, false, None)?;

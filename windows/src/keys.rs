@@ -25,8 +25,15 @@ impl Binding {
     }
 
     pub fn canvas_action(self) -> Option<crate::editor::Action> {
-        use crate::editor::Action;
+        use crate::editor::{Action, TransformCommand::*};
         match (self.key, self.mods) {
+            (0x45, 2) => Some(Action::Transform(Edit)),
+            (0x43, 6) => Some(Action::Transform(Copy)),
+            (0x56, 6) => Some(Action::Transform(Paste)),
+            (0x52, 2) => Some(Action::Transform(Reset)),
+            (0x46, 2) => Some(Action::Transform(Fit)),
+            (0x53, 2) => Some(Action::Transform(Stretch)),
+            (0x44, 2) => Some(Action::Transform(Centre)),
             (0x47, 2) => Some(Action::Group),
             (0x47, 6) => Some(Action::Ungroup),
             (0x5a, 2) => Some(Action::Undo),

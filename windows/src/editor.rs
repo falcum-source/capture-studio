@@ -1,5 +1,6 @@
 mod history;
 mod selection;
+mod transforms;
 use crate::{
     draw::*,
     panels::{self, Panel},
@@ -8,12 +9,14 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
+pub use transforms::{ContextMenu, TransformCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Studio,
     Menu(usize),
-    PreviewMenu(i32, i32),
+    PreviewMenu(ContextMenu),
+    EditTransform,
     Targets,
     Browser,
     Obs(crate::obs::Tab),
@@ -94,6 +97,26 @@ pub enum Field {
     Name,
     Server,
     Key,
+    X,
+    Y,
+    Width,
+    Height,
+    CropLeft,
+    CropTop,
+    CropRight,
+    CropBottom,
+}
+impl Field {
+    pub const TRANSFORM: [Self; 8] = [
+        Self::X,
+        Self::Y,
+        Self::Width,
+        Self::Height,
+        Self::CropLeft,
+        Self::CropTop,
+        Self::CropRight,
+        Self::CropBottom,
+    ];
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
@@ -148,6 +171,8 @@ pub enum Action {
     Select(SourceId),
     Resize(Handle),
     ResetCapture,
+    TransformMenu,
+    Transform(TransformCommand),
     Toggle(Toggle),
     Layout(bool),
     TogglePreview,
@@ -335,6 +360,7 @@ impl WindowVisibility {
 }
 pub struct Editor {
     history: history::History,
+    copied_transform: Option<Placement>,
     pub preview_stats: crate::pacing::Stats,
     pub preview: Preview,
     pub visibility: WindowVisibility,
@@ -427,6 +453,7 @@ impl Editor {
     pub fn new(doc: Studio) -> Self {
         let mut ui = Self {
             history: Default::default(),
+            copied_transform: None,
             obs: Default::default(),
             preview_stats: Default::default(),
             preview: Preview::Paused,
@@ -583,21 +610,6 @@ impl Editor {
             .find(|(p, _)| p == path)
             .and_then(|(_, v)| v.as_ref())
     }
-    pub fn preview_menu(&mut self, x: f32, y: f32) -> bool {
-        if self.draft.is_some()
-            || self.drag.is_some()
-            || !matches!(self.page, Page::Studio | Page::PreviewMenu(..))
-            || !self.preview_area.contains(x, y)
-        {
-            return false;
-        }
-        self.page = Page::PreviewMenu(x.round() as i32, y.round() as i32);
-        self.hover = None;
-        self.focus = Some(Action::TogglePreview);
-        self.hits.clear();
-        true
-    }
-
     fn hits_in(&self, panel: Option<Panel>) -> &[Hit] {
         panel.map_or(&self.hits, |p| &self.panel_hits[p as usize])
     }
@@ -810,6 +822,7 @@ impl Editor {
                 Page::AddScene => Self::next_name(&self.doc),
                 _ => String::new(),
             },
+            _ => String::new(),
         }
     }
     fn next_name(doc: &Studio) -> String {
@@ -858,7 +871,14 @@ impl Editor {
     }
     fn apply_action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
-        if matches!(self.page, Page::PreviewMenu(..)) {
+        if let Page::PreviewMenu(menu) = &mut self.page {
+            if action == TransformMenu && menu.source.is_some() {
+                menu.expanded = !menu.expanded;
+                self.hover = None;
+                self.focus = Some(TransformMenu);
+                self.hits.clear();
+                return Effect::Redraw;
+            }
             self.page = Page::Studio;
             self.focus = None;
             self.hover = None;
@@ -935,6 +955,8 @@ impl Editor {
         let scene_rows = self.scene_rows;
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
+            TransformMenu => return Effect::None,
+            Transform(cmd) => return self.transform(cmd),
             Undo | Redo => return self.restore_edit(action == Redo),
             Group | Ungroup => return self.group_sources(action == Group),
             Obs(cmd) => {
@@ -1108,6 +1130,9 @@ impl Editor {
             Apply => {
                 if draft {
                     return Effect::ApplySettings;
+                }
+                if self.page == Page::EditTransform {
+                    return self.apply_transform(input);
                 }
                 if self.page == Page::Browser {
                     if self.finding_sources {
@@ -1539,12 +1564,7 @@ impl Editor {
             return false;
         }
         if let Action::Select(id) = a {
-            let in_list = match self.doc.panels.position(Panel::Sources) {
-                panels::Position::Docked => panel.is_none(),
-                panels::Position::Floating(_) => panel == Some(Panel::Sources),
-                panels::Position::Hidden => false,
-            };
-            if in_list && self.source_rows.contains(x, y) && self.hit_in(panel, x, y) == Some(a) {
+            if self.in_source_list(panel, x, y) && self.hit_in(panel, x, y) == Some(a) {
                 let from = id.index();
                 let layers = &self.doc.scene().layers;
                 if layers.len() < 2 || layers.get(from).is_none_or(|l| l.locked) {
@@ -1743,6 +1763,17 @@ impl Editor {
         true
     }
 
+    fn layer_aspect(&self, i: usize, c: &Canvas) -> f32 {
+        match &self.doc.scene().layers[i].source {
+            Source::Video(_) => match self.video_status[i] {
+                VideoStatus::Ready(aspect) => aspect,
+                _ => 16. / 9.,
+            },
+            Source::Audience(feed) => feed.aspect(),
+            source => self.art_metrics(c, source).2,
+        }
+    }
+
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
         self.draw_at(c, stage, i, self.doc.scene().layers[i].positions[side])
@@ -1775,10 +1806,7 @@ impl Editor {
             ..Placement::FIT
         };
         let layer = &self.doc.scene().layers[i];
-        let aspect = match layer.source {
-            Source::Audience(feed) => feed.aspect(),
-            _ => self.art_metrics(&Canvas::new(1, 1, 1.), &layer.source).2,
-        };
+        let aspect = self.layer_aspect(i, &Canvas::new(1, 1, 1.));
         let width = layer.positions.iter().map(|p| p.width).fold(0.0, f32::max);
         // Divide a four-megapixel budget among visible overlays. The regular
         // flattened scene takes over again at the end of the animation.
@@ -1798,17 +1826,13 @@ impl Editor {
         (canvas.pixels, aspect)
     }
 
-    fn draw_at(&self, c: &mut Canvas, stage: Rect, i: usize, position: Placement) -> Frame {
+    fn draw_at(&self, c: &mut Canvas, stage: Rect, i: usize, pos: Placement) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
         if let Source::Video(input) = &layer.source {
             let status = self.video_status[i];
-            let aspect = match status {
-                VideoStatus::Ready(aspect) => aspect,
-                _ => 16. / 9.,
-            };
-            let frame = position.video_frame(stage, aspect);
+            let frame = pos.video_frame(stage, self.layer_aspect(i, c));
             let area = frame.clip(stage);
             if layer.visible && self.preview == Preview::Visible {
                 match status {
@@ -1841,7 +1865,7 @@ impl Editor {
             return frame;
         }
         if let Source::Audience(feed) = layer.source {
-            let frame = position.frame(stage, feed.aspect(), false);
+            let frame = pos.frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
                 let tiles = if let Some(sim) = &self.simulation {
@@ -1853,8 +1877,13 @@ impl Editor {
                 };
                 if self.live.is_some() || tiles.is_some() {
                     if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
-                        let content = tile.content_frame(frame);
-                        c.image_region(&tile.bitmap, content.full, content.visible);
+                        let content = tile.content_frame(frame, feed, pos.orientation);
+                        c.oriented_image(
+                            &tile.bitmap,
+                            content.full,
+                            content.visible,
+                            pos.orientation,
+                        );
                     }
                     c.style = style;
                     return frame;
@@ -1881,22 +1910,37 @@ impl Editor {
             return frame;
         }
         let (image, text, aspect) = self.art_metrics(c, &layer.source);
-        let Frame { full, visible } = position.frame(stage, aspect, false);
+        let Frame { full, visible } = pos.frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {
-                c.image_region(image, full, visible);
+                c.oriented_image(image, full, visible, pos.orientation);
             } else {
-                c.fill(visible, 0x101212);
-                c.layer_text(
-                    full,
-                    visible,
-                    text,
-                    if matches!(layer.source, Source::Text(_)) {
-                        WHITE
+                let colour = if matches!(layer.source, Source::Text(_)) {
+                    WHITE
+                } else {
+                    RED
+                };
+                if pos.height == 0.
+                    && pos.orientation == crate::transform::Orientation::IDENTITY
+                    && full.h <= stage.h
+                {
+                    c.fill(visible, 0x101212);
+                    c.layer_text(full, visible, text, colour);
+                } else {
+                    // Rasterise at the text's own aspect before rotating or stretching.
+                    // Bound allocation independently of the size of the cropped area.
+                    let h = (if pos.orientation.swaps_axes() {
+                        full.w
                     } else {
-                        RED
-                    },
-                );
+                        full.h
+                    } * c.scale)
+                        .clamp(48., 1024.)
+                        .min(4096. / aspect);
+                    let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
+                    tile.clear(0x101212);
+                    tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
+                    c.oriented_image(&tile.pixels, full, visible, pos.orientation);
+                }
             }
         }
         c.style = style;

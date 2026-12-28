@@ -356,8 +356,100 @@ impl Window {
     }
 }
 
+// A detached Sources window can be smaller than either menu, or on another
+// monitor. Let Windows position the same commands across the client boundary.
+unsafe fn source_popup(h: HWND, l: LPARAM) {
+    let mut popup = None;
+    with_window(|window| {
+        if window.panel_for(h) != Some(Panel::Sources)
+            || window.panel_drag.is_some()
+            || window.ui.page != Page::Studio
+        {
+            return;
+        }
+        window.finish_nudge();
+        let scale = window.panel_scale(Some(Panel::Sources));
+        let x = (l.0 as i16) as f32 / scale;
+        let y = ((l.0 >> 16) as i16) as f32 / scale;
+        let ui = &mut window.ui;
+        let Some(context) = ui.source_context(Some(Panel::Sources), x, y) else {
+            return;
+        };
+        let transforms = capture_studio::ui::TRANSFORMS
+            .map(|(command, label, key)| (command, label, key, ui.can_transform(command)));
+        popup = Some((context.rows(ui), transforms, ui.doc.active, ui.selection()));
+        window.redraw();
+    });
+    let Some((rows, transforms, scene, selection)) = popup else {
+        return;
+    };
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let mut actions = Vec::new();
+    let mut add = |menu: HMENU, label: &str, action, enabled| {
+        actions.push(action);
+        AppendMenuW(
+            menu,
+            if enabled { MF_STRING } else { MF_GRAYED },
+            actions.len(),
+            &HSTRING::from(label),
+        )
+    };
+    let build = || -> Result<()> {
+        let sub = CreatePopupMenu()?;
+        if let Err(e) = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Transform")) {
+            let _ = DestroyMenu(sub);
+            return Err(e);
+        }
+        for (i, (cmd, label, key, enabled)) in transforms.into_iter().enumerate() {
+            if matches!(i, 4 | 7 | 9) {
+                AppendMenuW(sub, MF_SEPARATOR, 0, w!(""))?;
+            }
+            add(
+                sub,
+                &format!("{label}\t{key}"),
+                Action::Transform(cmd),
+                enabled,
+            )?;
+        }
+        for (label, action, enabled) in rows {
+            if action != Action::TransformMenu {
+                add(menu, label, action, enabled)?;
+            }
+        }
+        Ok(())
+    };
+    let mut cursor = POINT::default();
+    // TrackPopupMenu pumps messages. Release the window borrow while it runs.
+    let id = if build().is_ok() && GetCursorPos(&mut cursor).is_ok() {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            cursor.x,
+            cursor.y,
+            0,
+            h,
+            None,
+        )
+        .0
+    } else {
+        0
+    };
+    let _ = DestroyMenu(menu);
+    if let Some(&action) = actions.get((id - 1) as usize) {
+        with_window(|window| {
+            if window.ui.page == Page::Studio
+                && window.ui.doc.active == scene
+                && window.ui.selection() == selection
+            {
+                window.act(action);
+            }
+        });
+    }
+}
+
 unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        WM_RBUTTONUP => source_popup(h,l),
         WM_CLOSE => with_window(|window| {
             if let Some(panel) = window.panel_for(h) {
                 window.cancel_panel_drag();

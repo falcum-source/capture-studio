@@ -192,7 +192,19 @@ const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
 const PICK: u32 = WM_APP + 1;
-const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
+const FIELDS: [Field; 11] = [
+    Field::Name,
+    Field::Server,
+    Field::Key,
+    Field::X,
+    Field::Y,
+    Field::Width,
+    Field::Height,
+    Field::CropLeft,
+    Field::CropTop,
+    Field::CropRight,
+    Field::CropBottom,
+];
 
 struct RepairJob {
     control: std::sync::Arc<Repair>,
@@ -237,13 +249,13 @@ struct Window {
     update_due: bool,
     probe: Option<std::sync::mpsc::Receiver<(Studio, Report, bool)>>,
     scale: f32,
-    fields: [HWND; 3],
+    fields: [HWND; FIELDS.len()],
     font: HFONT,
-    field_bounds: [Option<RECT>; 3],
+    field_bounds: [Option<RECT>; FIELDS.len()],
 }
 impl Window {
-    unsafe fn create_fields(h: HWND) -> Result<[HWND; 3]> {
-        let mut fields = [HWND::default(); 3];
+    unsafe fn create_fields(h: HWND) -> Result<[HWND; FIELDS.len()]> {
+        let mut fields = [HWND::default(); FIELDS.len()];
         for (i, field) in FIELDS.iter().enumerate() {
             let style = ES_AUTOHSCROLL | if *field == Field::Key { ES_PASSWORD } else { 0 };
             let edit = CreateWindowExW(
@@ -269,6 +281,7 @@ impl Window {
                     Field::Name => 80,
                     Field::Server => capture_studio::editor::URL_LIMIT + 1,
                     Field::Key => 1025,
+                    _ => 24,
                 }),
                 LPARAM(0),
             );
@@ -318,7 +331,7 @@ impl Window {
             scale: 0.,
             fields,
             font: HFONT::default(),
-            field_bounds: [None; 3],
+            field_bounds: [None; FIELDS.len()],
         })
     }
     unsafe fn create(h: HWND) -> Result<Self> {
@@ -973,7 +986,7 @@ impl Window {
                         b.bottom - b.top,
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
-                    if *field == Field::Name && self.field_bounds[i].is_none() {
+                    if matches!(field, Field::Name | Field::X) && self.field_bounds[i].is_none() {
                         let _ = SetFocus(control);
                         SendMessageW(control, EM_SETSEL, WPARAM(0), LPARAM(-1));
                     }
@@ -1544,7 +1557,9 @@ impl Window {
             self.redraw();
             return;
         }
-        let input = if a == Action::Apply {
+        let input = if a == Action::Apply && self.ui.page == Page::EditTransform {
+            Field::TRANSFORM.map(|field| self.read(field)).join("\n")
+        } else if a == Action::Apply {
             self.read(Field::Name)
         } else {
             String::new()
@@ -1761,7 +1776,15 @@ impl Window {
             self.ui.audience.chat_preview.take();
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
         }
-        if old_page != self.ui.page && !matches!(old_page, Page::PreviewMenu(..)) {
+        if old_page != self.ui.page && self.ui.page == Page::EditTransform {
+            for (field, value) in Field::TRANSFORM.into_iter().zip(self.ui.transform_values()) {
+                self.set(field, &value);
+            }
+        }
+        if old_page != self.ui.page
+            && !(matches!(old_page, Page::PreviewMenu(..))
+                && matches!(self.ui.page, Page::PreviewMenu(..) | Page::Studio))
+        {
             if self.meter.is_some() {
                 self.stop_meter();
             }
@@ -1929,6 +1952,12 @@ impl Window {
                 if GetCapture() == self.h || self.panel_for(GetCapture()).is_some() {
                     let _ = ReleaseCapture();
                 }
+            }
+            VK_LEFT | VK_ESCAPE if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.expanded) => {
+                self.act(Action::TransformMenu)
+            }
+            VK_RIGHT if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.source.is_some() && !menu.expanded) => {
+                self.act(Action::TransformMenu)
             }
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),

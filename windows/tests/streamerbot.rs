@@ -221,6 +221,24 @@ fn streamerbot_updates_both_canvases_before_during_and_after_a_test() {
         }
     }
 
+    // Transforming pre-stream chat changes only the active canvas, and undo
+    // restores the original pixels without losing the live conversation.
+    let original = [draw(&ui, 0), draw(&ui, 1)];
+    ui.select_source(capture_studio::transform::SourceId::Layer(0));
+    for command in [
+        capture_studio::editor::TransformCommand::Clockwise,
+        capture_studio::editor::TransformCommand::Stretch,
+    ] {
+        ui.action(Action::Transform(command), "");
+        let transformed = draw(&ui, 0);
+        assert!(transformed.data() != original[0].data());
+        assert!(transformed.data() != empty[0].data());
+        assert!(draw(&ui, 1).data() == original[1].data());
+        assert!(ui.overlay_at(640, 360).unwrap().is_none());
+        ui.action(Action::Undo, "");
+        assert!(draw(&ui, 0).data() == original[0].data());
+    }
+
     // Samples temporarily replace the preview without consuming real messages.
     let real = draw(&ui, 0);
     ui.action(Action::Simulate, "");

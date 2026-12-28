@@ -1,4 +1,4 @@
-use super::{rect, Action, Editor, Effect, Page, Rect, SourceId};
+use super::{Action, Editor, Effect, Page, Rect, SourceId};
 use crate::studio::{Placement, Scene, MAX_LAYERS};
 
 // Source IDs are row indices. A scene has at most 16 rows, including videos.
@@ -90,10 +90,20 @@ impl Editor {
             .enumerate()
             .filter(|(i, _)| self.is_selected(*i))
             .filter_map(|(i, l)| self.editable(l.id(i), side).map(|(f, _)| f.visible))
-            .reduce(|a, b| {
-                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-                rect(x, y, a.r().max(b.r()) - x, a.b().max(b.b()) - y)
-            })
+            .reduce(Rect::union)
+    }
+
+    pub(super) fn canvas_quality(&self) -> crate::studio::Quality {
+        let side = self.side;
+        let mut profile = self
+            .doc
+            .outputs
+            .active()
+            .map(|(_, d)| d.profile)
+            .find(|p| p.vertical == (side == 1))
+            .unwrap_or_else(|| self.doc.outputs.local());
+        profile.vertical = side == 1;
+        profile.quality(self.doc.tier)
     }
 
     /// Move in output pixels, independently of the size and DPI of the preview.
@@ -119,15 +129,7 @@ impl Editor {
         {
             return false;
         }
-        let mut profile = self
-            .doc
-            .outputs
-            .active()
-            .map(|(_, d)| d.profile)
-            .find(|p| p.vertical == (side == 1))
-            .unwrap_or_else(|| self.doc.outputs.local());
-        profile.vertical = side == 1;
-        let q = profile.quality(self.doc.tier);
+        let q = self.canvas_quality();
         let mut dx = step.0 as f32 * stage.w / q.width as f32;
         let mut dy = step.1 as f32 * stage.h / q.height as f32;
         let mut movable = self.selection();
