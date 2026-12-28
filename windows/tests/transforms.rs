@@ -20,8 +20,11 @@ fn select_row(ui: &mut Editor, id: SourceId) {
     let a = Action::Select(id);
     let row = ui.hits.iter().rev().find(|h| h.action == a).unwrap().area;
     assert_eq!(ui.hit(row.cx(), row.cy()), Some(a));
-    assert!(!ui.press(a, row.cx(), row.cy()));
-    assert_eq!(ui.action(a, ""), Effect::Redraw);
+    if ui.press(a, row.cx(), row.cy()) {
+        assert_eq!(ui.finish_source_drag(row.cx(), row.cy()), None);
+    } else {
+        assert_eq!(ui.action(a, ""), Effect::Redraw);
+    }
     assert_eq!(ui.selected, Some(id));
     assert!(ui.drag.is_none());
 }

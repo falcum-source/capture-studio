@@ -13,7 +13,8 @@ use capture_studio::{
     check::Report,
     draw::{Canvas, Icon, ACCENT},
     editor::{
-        Action, Editor, Effect, Field, Page, Preview, PreviewConfig, SourceList, WindowVisibility,
+        Action, Drag, Editor, Effect, Field, Page, Preview, PreviewConfig, SourceList,
+        WindowVisibility,
     },
     live::Mode,
     obs::Pick,
@@ -165,6 +166,7 @@ unsafe fn choose_obs(h: HWND, pick: Pick) -> Option<PathBuf> {
 thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
 const CHAT_FILE: u32 = WM_APP + 17;
 const CHAT_TIMER: usize = 30;
+const SOURCE_SCROLL_TIMER: usize = 31;
 const BROWSER_READY: u32 = WM_APP + 16;
 const SOURCES_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
@@ -1460,7 +1462,11 @@ impl Window {
                     && (old_scene != self.ui.doc.active
                         || matches!(
                             a,
-                            Action::Visible(_) | Action::Move(..) | Action::Undo | Action::Redo
+                            Action::Visible(_)
+                                | Action::Move(..)
+                                | Action::Undo
+                                | Action::Redo
+                                | Action::Reorder(..)
                         ))
                 {
                     self.stop_meter();
@@ -1716,6 +1722,12 @@ impl Window {
             }
         }
         match key {
+            VK_ESCAPE if matches!(self.ui.drag, Some(Drag::SourceRow { .. })) => {
+                self.cancel_drag();
+                if GetCapture() == self.h {
+                    let _ = ReleaseCapture();
+                }
+            }
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),
             VK_ESCAPE if self.ui.simulation.is_some() => self.act(Action::StopSimulation),
@@ -1779,6 +1791,17 @@ impl Window {
         }
         true
     }
+    unsafe fn cancel_drag(&mut self) {
+        self.ui.pressed = None;
+        if matches!(self.ui.drag, Some(Drag::SourceRow { .. })) {
+            self.ui.drag = None;
+            let _ = KillTimer(self.h, SOURCE_SCROLL_TIMER);
+            self.redraw();
+        } else if self.ui.finish_drag() && self.ui.draft.is_none() {
+            self.persist();
+        }
+    }
+
     unsafe fn mouse(&mut self, msg: u32, l: LPARAM) {
         let x = (l.0 as i16) as f32 / self.scale;
         let y = ((l.0 >> 16) as i16) as f32 / self.scale;
@@ -1802,6 +1825,11 @@ impl Window {
                     if self.ui.press(a, x, y) {
                         self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
                         SetCapture(self.input_window());
+                        if matches!(self.ui.drag, Some(Drag::SourceRow { .. }))
+                            && self.ui.doc.scene().layers.len() > self.ui.rows
+                        {
+                            SetTimer(self.h, SOURCE_SCROLL_TIMER, 220, None);
+                        }
                         self.redraw();
                     } else {
                         self.act(a);
@@ -1813,7 +1841,12 @@ impl Window {
             }
             WM_LBUTTONUP => {
                 self.ui.pressed = None;
-                if self.ui.drag.is_some() {
+                if matches!(self.ui.drag, Some(Drag::SourceRow { .. })) {
+                    let _ = KillTimer(self.h, SOURCE_SCROLL_TIMER);
+                    if let Some(action) = self.ui.finish_source_drag(x, y) {
+                        self.act(action);
+                    }
+                } else if self.ui.drag.is_some() {
                     self.ui.motion(x, y);
                     self.ui.finish_drag();
                     if self.ui.draft.is_none() {
@@ -1922,7 +1955,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return DefWindowProcW(h,msg,w,l);
         }
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
-        WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.finish_drag() && window.ui.draft.is_none(){window.persist();}}),
+        WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
@@ -1938,6 +1971,13 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 let _ = InvalidateRect(h, None, false);
             }
         }
+        WM_TIMER if w.0==SOURCE_SCROLL_TIMER=>with_window(|window|{
+            if !matches!(window.ui.drag, Some(Drag::SourceRow { .. })) {
+                let _=KillTimer(h,SOURCE_SCROLL_TIMER);
+            } else if window.ui.scroll_source_drag() {
+                window.redraw();
+            }
+        }),
         WM_TIMER if w.0==CHAT_TIMER=>with_window(|window|{
             if window.ui.page!=Page::Audience(Tab::ChatDesign) {
                 let _=KillTimer(h,CHAT_TIMER);

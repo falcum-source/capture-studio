@@ -88,7 +88,8 @@ impl Editor {
         let edit = match action {
             Apply => matches!(self.page, Page::AddText | Page::EditText(_)),
             Delete => matches!(self.page, Page::RemoveLayer(_)),
-            Group | Ungroup | ResetCapture | Visible(_) | Lock(_) | Move(..) | AddFeed(_) => true,
+            Group | Ungroup | ResetCapture | Visible(_) | Lock(_) | Move(..) | Reorder(..)
+            | AddFeed(_) => true,
             _ => false,
         };
         let before = (edit && self.draft.is_none()).then(|| self.snapshot());
@@ -141,6 +142,18 @@ impl Editor {
             .iter()
             .filter_map(picture)
             .ne(entry.layers.iter().filter_map(picture));
+        // Row indices change on insertion, removal and reorder. Match preview
+        // status by input so a camera never borrows another input's aspect.
+        let previous = self.video_status;
+        self.video_status = std::array::from_fn(|i| {
+            entry
+                .layers
+                .get(i)
+                .and_then(Layer::video)
+                .and_then(|video| layers.iter().position(|l| l.video() == Some(video)))
+                .map(|index| previous[index])
+                .unwrap_or_default()
+        });
         std::mem::swap(layers, &mut entry.layers);
         std::mem::swap(&mut self.selected, &mut entry.selected);
         std::mem::swap(&mut self.others, &mut entry.others);

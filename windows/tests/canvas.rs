@@ -297,3 +297,36 @@ fn hidden_and_locked_members_stay_put_and_live_capture_blocks_grouping() {
     ui.action(Undo, "");
     assert_eq!(before, ui.doc.scene().layers);
 }
+
+#[test]
+fn dropping_a_row_is_one_edit_and_shift_select_does_not_reorder() {
+    use capture_studio::editor::VideoStatus;
+    let mut ui = with_titles();
+    ui.video_status[2] = VideoStatus::Ready(1.5);
+    let mut c = Canvas::new(1080, 700, 1.);
+    ui.render(&mut c);
+    let row = |a| ui.hits.iter().rev().find(|h| h.action == a).unwrap().area;
+    let id = SourceId::Video(2);
+    let top = row(Select(SourceId::Layer(0)));
+    let bottom = row(Select(id));
+    ui.select_source(SourceId::Layer(0));
+    ui.shift_select(id, bottom.cx(), bottom.cy());
+    assert!(ui.drag.is_none());
+    ui.action(Group, "");
+    let before = ui.doc.scene().layers.clone();
+    assert!(ui.press(Select(id), bottom.cx(), bottom.cy()));
+    ui.motion(top.cx(), top.cy());
+    assert_eq!(ui.action(Undo, ""), Effect::None);
+    let drop = ui.finish_source_drag(top.cx(), top.cy()).unwrap();
+    assert_eq!(drop, Reorder(2, 0));
+    assert_eq!(ui.action(drop, ""), Effect::Persist);
+    assert_eq!(ui.selection(), 3);
+    assert_eq!(ui.video_status[0], VideoStatus::Ready(1.5));
+    ui.action(Undo, "");
+    assert_eq!(ui.selection(), 5);
+    assert_eq!(ui.doc.scene().layers, before);
+    assert_eq!(ui.video_status[2], VideoStatus::Ready(1.5));
+    ui.action(Redo, "");
+    assert_eq!(ui.doc.scene().layers[0], before[2]);
+    assert_eq!(ui.selection(), 3);
+}
