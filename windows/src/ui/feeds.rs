@@ -2,12 +2,12 @@ use super::*;
 use crate::{
     audience::{
         controls::{Control, Moderation},
-        Line, Tab, ORIGINS,
+        Tab, ORIGINS,
     },
     panels::Panel,
 };
 
-fn timestamp(line: &Line) -> String {
+pub(super) fn clock(at: std::time::Instant) -> String {
     #[cfg(windows)]
     let now = {
         let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -18,7 +18,7 @@ fn timestamp(line: &Line) -> String {
         .elapsed()
         .unwrap_or_default()
         .as_secs();
-    let t = (now + 86400 - line.received.elapsed().as_secs() % 86400) % 86400;
+    let t = (now + 86400 - at.elapsed().as_secs() % 86400) % 86400;
     format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
 
@@ -406,7 +406,7 @@ impl View<'_> {
             self.c.right(
                 slot.r() - 8.,
                 slot.y + 14.,
-                &timestamp(l),
+                &clock(l.received),
                 11.5,
                 false,
                 MUTED,

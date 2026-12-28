@@ -32,6 +32,7 @@ impl Moderation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Filter(usize),
+    Inspect(u16),
     Scroll(i8),
     Destination,
     Compose,

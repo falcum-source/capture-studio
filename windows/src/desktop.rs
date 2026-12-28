@@ -875,7 +875,10 @@ impl Window {
             }
         }
         if self.ui.doc.panels.feeds_visible() && self.ui.simulation.is_none() {
-            let revision = self.ui.audience.board.try_lock().ok().map(|b| b.revision);
+            let revision = self.ui.audience.board.try_lock().ok().map(|mut b| {
+                b.sample_viewers(std::time::Instant::now());
+                b.revision
+            });
             if let Some(rev) = revision.filter(|r| *r != self.ui.audience.feed_revision) {
                 self.ui.audience.feed_revision = rev;
                 self.redraw();

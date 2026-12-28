@@ -140,7 +140,7 @@ impl Window {
                 x: origin.x + ((slot.x + 40.) * scale) as i32,
                 y: origin.y + (64. * scale) as i32,
                 w: (slot.w.clamp(370., 640.) * scale) as i32,
-                h: (600. * scale) as i32,
+                h: (if panel == Panel::Stats { 306. } else { 600. } * scale) as i32,
             };
         }
         let w = (slot.w.clamp(266., 470.) * scale) as i32;
@@ -225,7 +225,14 @@ impl Window {
         let scale = (GetDpiForWindow(f.h) as f32 / 96. * self.ui.doc.appearance.scale as f32
             / 100.)
             .min(w as f32 / if panel.feed().is_some() { 218. } else { 208. })
-            .min(h as f32 / if panel.feed().is_some() { 275. } else { 176. })
+            .min(
+                h as f32
+                    / match panel {
+                        Panel::Stats => 210.,
+                        p if p.feed().is_some() => 275.,
+                        _ => 176.,
+                    },
+            )
             .max(0.25);
         if f.canvas
             .as_ref()

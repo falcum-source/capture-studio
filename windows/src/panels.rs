@@ -4,8 +4,14 @@ use crate::draw::{rect, Rect};
 use serde::{Deserialize, Serialize};
 
 pub const WINDOWS_MENU: usize = 5;
-pub const COUNT: usize = 9;
-pub const FEEDS: [Panel; 4] = [Panel::Chat, Panel::Events, Panel::Twitch, Panel::YouTube];
+pub const COUNT: usize = 5 + FEEDS.len();
+pub const FEEDS: [Panel; 5] = [
+    Panel::Chat,
+    Panel::Events,
+    Panel::Twitch,
+    Panel::YouTube,
+    Panel::Stats,
+];
 const BOTTOM: usize = COUNT - FEEDS.len();
 pub fn windows() -> impl Iterator<Item = Panel> {
     Panel::ALL.into_iter().chain(FEEDS)
@@ -32,6 +38,7 @@ pub enum Panel {
     Events,
     Twitch,
     YouTube,
+    Stats,
 }
 
 impl Panel {
@@ -57,6 +64,7 @@ impl Panel {
             Self::Events => "Stream events",
             Self::Twitch => "Twitch chat",
             Self::YouTube => "YouTube chat",
+            Self::Stats => "Stream stats",
         }
     }
 
@@ -118,15 +126,15 @@ pub struct Layout {
     order: [Panel; BOTTOM],
     positions: [Position; BOTTOM],
     // Separate arrays keep existing five-panel layouts readable.
-    feeds: [Position; 4],
-    left: [bool; 4],
+    feeds: [Position; FEEDS.len()],
+    left: [bool; FEEDS.len()],
     // Order includes hidden/floating panels so they return to the same slot.
-    columns: [Panel; 4],
+    columns: [Panel; FEEDS.len()],
     // Each feed belongs to a column. Left/right and width are per column.
     // Older layouts have one column per feed.
-    column_ids: [usize; 4],
-    height_weights: [u16; 4],
-    widths: [u16; 4],
+    column_ids: [usize; FEEDS.len()],
+    height_weights: [u16; FEEDS.len()],
+    widths: [u16; FEEDS.len()],
 }
 
 impl Default for Layout {
@@ -134,12 +142,12 @@ impl Default for Layout {
         Self {
             order: Panel::ALL,
             positions: [Position::Docked; BOTTOM],
-            feeds: [Position::Hidden; 4],
-            left: [false; 4],
+            feeds: [Position::Hidden; FEEDS.len()],
+            left: [false; FEEDS.len()],
             columns: FEEDS,
-            column_ids: [0, 1, 2, 3],
-            height_weights: [DEFAULT_WEIGHT; 4],
-            widths: [320; 4],
+            column_ids: std::array::from_fn(|i| i),
+            height_weights: [DEFAULT_WEIGHT; FEEDS.len()],
+            widths: [320; FEEDS.len()],
         }
     }
 }
@@ -148,7 +156,22 @@ impl Layout {
     // A newer build may add panels. Unsupported layouts must not reset scenes,
     // output settings or shortcuts when reading the rest of the studio file.
     pub(crate) fn read<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(input)?;
+        let mut value = serde_json::Value::deserialize(input)?;
+        // Earlier layouts saved four audience slots. Append only the new
+        // defaults, keeping column order, stacks and detached bounds intact.
+        if let Some(fields) = value.as_object_mut() {
+            let defaults =
+                serde_json::to_value(Self::default()).map_err(serde::de::Error::custom)?;
+            for (key, field) in fields {
+                if let (Some(saved), Some(initial)) =
+                    (field.as_array_mut(), defaults[key.as_str()].as_array())
+                {
+                    if saved.len() == 4 && !matches!(key.as_str(), "order" | "positions") {
+                        saved.extend_from_slice(&initial[4..]);
+                    }
+                }
+            }
+        }
         Ok(serde_json::from_value(value).unwrap_or_default())
     }
     pub fn normalise(&mut self) {
@@ -156,7 +179,7 @@ impl Layout {
             self.columns = FEEDS;
         }
         if self.column_ids.iter().any(|&id| id >= FEEDS.len()) {
-            self.column_ids = [0, 1, 2, 3];
+            self.column_ids = std::array::from_fn(|i| i);
         }
         for width in &mut self.widths {
             *width = (*width).max(MIN_WIDTH as u16);
@@ -200,7 +223,7 @@ impl Layout {
     }
 
     fn visible_columns(&self) -> impl Iterator<Item = usize> + '_ {
-        let mut seen = [false; 4];
+        let mut seen = [false; FEEDS.len()];
         self.columns.iter().copied().filter_map(move |p| {
             let id = self.column(p);
             (self.position(p) == Position::Docked && !std::mem::replace(&mut seen[id], true))

@@ -80,6 +80,17 @@ impl Simulation {
             next_chat: now,
             next_alert: now,
         };
+        // Only the private simulation board gets example viewer history.
+        for i in 0..=90_u64 {
+            let Some(at) = now.checked_sub(Duration::from_secs((90 - i) * 30)) else {
+                continue;
+            };
+            let wave = (i as f64 * 0.19).sin() * 8. + (i as f64 * 0.56).cos() * 4.;
+            sim.board.channels[0].count = Some(13 + i / 6 + (i * 43 % 13));
+            sim.board.channels[1].count = Some((32. + wave) as u64 + i / 4 + (i * 17 % 9));
+            sim.board.sample_viewers(at);
+        }
+        sim.board.history.views[0] = Some(1738);
         // Start with a full chat block so both canvases can be sized immediately.
         if sim.settings.overlay.chat {
             for _ in 0..3 {
@@ -114,6 +125,14 @@ impl Simulation {
         let mut line = Line::sample(n);
         line.name = CHAT[(n + self.revision as usize) % CHAT.len()].1.into();
         line.received = now;
+        use super::stats::Payment;
+        line.payment = match n {
+            2 => Payment::subs("1000", 1),
+            3 => Payment::subs("1000", 5),
+            4 => Payment::bits(500),
+            9 => Payment::youtube("USD", 5_000_000),
+            _ => None,
+        };
         let path = self
             .settings
             .overlay

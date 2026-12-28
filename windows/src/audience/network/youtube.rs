@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 fn streams(api: &Api, ids: &[String], key: &str) -> Result<Vec<Video>> {
     let request = api
         .request("GET", "https://youtube.googleapis.com/youtube/v3/videos")
-        .query("part", "liveStreamingDetails,snippet")
+        .query("part", "liveStreamingDetails,snippet,statistics")
         .query(
             "fields",
-            "items(id,snippet(channelId),liveStreamingDetails)",
+            "items(id,snippet(channelId),statistics(viewCount),liveStreamingDetails)",
         )
         .query("id", &ids.join(","))
         .set("X-Goog-Api-Key", key);
@@ -107,6 +107,7 @@ pub(super) fn run(worker: Worker, api: Api, mut ids: Vec<String>, key: String) {
                         }
                         worker.with(|b| {
                             b.owners[n] = v.owner;
+                            b.history.views[n] = v.views;
                             if b.destinations[n + 1] != cursor.id {
                                 if !b.destinations[n + 1].is_empty() {
                                     b.apply(crate::audience::Event::Clear(n + 1));

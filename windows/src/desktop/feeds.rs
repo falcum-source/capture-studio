@@ -183,7 +183,7 @@ impl Window {
                 })
             })
         });
-        if let Some(p) = panel.filter(|p| p.feed().is_some()) {
+        if let Some(p) = panel.filter(|p| *p != Panel::Stats && p.feed().is_some()) {
             self.act(Action::FeedControl(
                 p,
                 Control::Scroll(if (w.0 >> 16) as i16 > 0 { 2 } else { -2 }),

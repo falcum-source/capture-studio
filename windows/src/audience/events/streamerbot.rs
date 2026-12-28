@@ -1,7 +1,7 @@
 //! Map Streamer.bot events to the same moderated history and overlay rules
 //! used by the direct clients. No raw payloads or remote image URLs survive.
 use super::{add_emote, event, number, plain, s, Channel, Event};
-use crate::audience::Board;
+use crate::audience::{stats::Payment, Board};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -149,6 +149,7 @@ impl Feeds {
                 };
                 if source != 0 {
                     self.broadcasts[source - 1].clear();
+                    board.history.views[source - 1] = None;
                 }
                 if self.chat[source] != Some(UNAVAILABLE) {
                     self.chat[source] = None;
@@ -161,6 +162,13 @@ impl Feeds {
                 };
             }
             (0, "ViewerCountUpdate") | (1.., "StatisticsUpdated") => {
+                if source != 0 {
+                    if let Some(views) = number(&data["viewCount"])
+                        .or_else(|| number(&data["statistics"]["viewCount"]))
+                    {
+                        board.history.views[source - 1] = Some(views);
+                    }
+                }
                 // A video view count or a list of present chatters isn't a live audience count.
                 let count = if source == 0 {
                     number(&data["viewers"]).or_else(|| number(&data["viewerCount"]))
@@ -189,6 +197,41 @@ impl Feeds {
             }
         }
     }
+}
+
+fn super_payment(data: &Value) -> Option<Payment> {
+    let details = if data["superChat"].is_object() {
+        &data["superChat"]
+    } else if data["superSticker"].is_object() {
+        &data["superSticker"]
+    } else {
+        data
+    };
+    let mut code = field(details, &["currency", "currencyCode"]);
+    let amount = number(&details["amountMicros"]).or_else(|| {
+        let value = &details["amount"];
+        let mut text = field(details, &["amount", "amountDisplayString"]).trim();
+        if code.is_empty() {
+            for (symbol, currency) in [("$", "USD"), ("€", "EUR"), ("£", "GBP")] {
+                if text.starts_with(symbol) {
+                    code = currency;
+                    break;
+                }
+            }
+            if let Some((prefix, _)) = text.split_once(' ') {
+                if prefix.len() == 3 && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    code = prefix;
+                }
+            }
+        }
+        text = text
+            .trim_start_matches(code)
+            .trim_start_matches(['$', '€', '£'])
+            .trim();
+        let units = value.as_f64().or_else(|| text.parse().ok())?;
+        (units.is_finite() && units > 0.).then(|| (units * 1_000_000.).round() as u64)
+    })?;
+    Payment::youtube(code, amount)
 }
 
 fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Event> {
@@ -317,6 +360,17 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
     )?;
     if let Event::Message(line) = &mut e {
         line.kind = kind;
+        let tier = field(data, &["tier", "subTier"]);
+        line.payment = match kind {
+            2 => Payment::subs(tier, 1),
+            3 => Payment::subs(
+                tier,
+                count(&["gifts", "subBombCount", "count"]).unwrap_or(1),
+            ),
+            4 => count(&["bits"]).and_then(Payment::bits),
+            9 => super_payment(data),
+            _ => None,
+        };
         let badge = |name: &str| {
             m["badges"]
                 .as_array()

@@ -1,5 +1,5 @@
 pub(super) mod streamerbot;
-use super::{plain, Channel, Event, Line};
+use super::{plain, stats::Payment, Channel, Event, Line};
 use serde_json::{json, Value};
 
 fn s(value: &Value) -> &str {
@@ -31,6 +31,7 @@ fn event(
     }
     Some(Event::Message(Line {
         kind: 0,
+        payment: None,
         author: Default::default(),
         emotes: Vec::new(),
         received: std::time::Instant::now(),
@@ -54,6 +55,7 @@ fn ban(source: usize, val: &Value) -> Option<Event> {
 
 #[derive(Default, Debug)]
 pub struct Video {
+    pub views: Option<u64>,
     pub owner: String,
     pub channel: Channel,
     pub chat: String,
@@ -101,6 +103,7 @@ pub fn youtube_streams(body: &Value, ids: &[String]) -> Vec<Video> {
                 String::new()
             };
             Video {
+                views: number(&video["statistics"]["viewCount"]),
                 owner: s(&video["snippet"]["channelId"]).into(),
                 channel: Channel { count, status },
                 chat,
@@ -199,6 +202,13 @@ pub fn youtube(body: &Value, source: usize, history: bool) -> Page {
                     || s(&snippet["type"]) == "memberMilestoneChatEvent";
                 line.author.moderator = author["isChatModerator"] == true;
                 line.author.owner = author["isChatOwner"] == true;
+                let paid = match s(&snippet["type"]) {
+                    "superChatEvent" => &snippet["superChatDetails"],
+                    "superStickerEvent" => &snippet["superStickerDetails"],
+                    _ => &Value::Null,
+                };
+                line.payment = number(&paid["amountMicros"])
+                    .and_then(|amount| Payment::youtube(s(&paid["currency"]), amount));
                 line.kind = match s(&snippet["type"]) {
                     "newSponsorEvent" | "memberMilestoneChatEvent" => 7,
                     "membershipGiftingEvent" | "giftMembershipReceivedEvent" | "giftEvent" => 8,
@@ -350,6 +360,12 @@ pub fn twitch(msg: &Value) -> Option<Event> {
             let id = s(&fragment["emote"]["id"]);
             add_emote(line, code, id);
         }
+        line.payment = match tag {
+            "channel.cheer" => number(&e["bits"]).and_then(Payment::bits),
+            "channel.subscribe" | "channel.subscription.message" => Payment::subs(s(&e["tier"]), 1),
+            "channel.subscription.gift" => Payment::subs(s(&e["tier"]), count("total")),
+            _ => None,
+        };
         line.kind = match tag {
             "channel.follow" => 1,
             "channel.subscribe" | "channel.subscription.message" => 2,
