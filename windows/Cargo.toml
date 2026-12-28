@@ -1,6 +1,6 @@
 [package]
 name = "capture-studio"
-version = "0.1.49"
+version = "0.1.51"
 edition = "2021"
 
 [dependencies]
@@ -28,7 +28,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
  "UI_Composition", "UI_ViewManagement", "System",
  "Foundation", "Foundation_Numerics", "Security_Authorization_AppCapabilityAccess",
- "Win32_Graphics_DirectComposition", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+ "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
  "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
  "Win32_System_WinRT", "Win32_Media_Audio", "Win32_Media_KernelStreaming",
  "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage",

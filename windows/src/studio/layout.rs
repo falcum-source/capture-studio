@@ -45,6 +45,7 @@ pub struct Layout {
 pub struct Effects {
     pub opacity: u8,
     pub saturation: u8,
+    pub blur: u8,
 }
 
 impl Default for Effects {
@@ -52,6 +53,7 @@ impl Default for Effects {
         Self {
             opacity: 100,
             saturation: 100,
+            blur: 0,
         }
     }
 }
@@ -61,12 +63,19 @@ impl Effects {
         Self {
             opacity: self.opacity.min(100),
             saturation: self.saturation.min(100),
+            blur: self.blur.min(100),
         }
     }
 
     /// The editor and static artwork use premultiplied RGBA. Colour changes
     /// preserve coverage, then opacity scales all four channels together.
     pub fn apply(self, image: &mut tiny_skia::Pixmap) {
+        if self.blur != 0 {
+            self.blur_artwork(image);
+        }
+        if self.opacity == 100 && self.saturation == 100 {
+            return;
+        }
         let opacity = u32::from(self.opacity.min(100));
         let saturation = u32::from(self.saturation.min(100));
         for pixel in image.data_mut().as_chunks_mut::<4>().0 {

@@ -160,8 +160,7 @@ fn audience_controls_stay_available_during_capture_but_accounts_do_not() {
     let mut c = Canvas::new(920, 560, 1.);
     let open = |t| Action::Open(Screen::Audience(t));
     ui.render(&mut c);
-    assert!(ui.area(Action::Events).is_some());
-    assert!(ui.area(Action::Chat).is_some());
+    assert!(ui.area(Action::Chat).is_none() && ui.area(Action::Events).is_none());
     assert_eq!(ui.action(Action::Chat, ""), Effect::Chat);
     assert_eq!(ui.page, Screen::Studio);
     assert!(ui.area(Action::Open(Screen::View)).is_some());

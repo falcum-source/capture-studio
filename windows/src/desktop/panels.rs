@@ -300,7 +300,7 @@ impl Window {
             cursor.x as f32 / self.scale,
             cursor.y as f32 / self.scale,
         );
-        let hint = target.map(|(_, edge)| edge);
+        let hint = target.map(|(command, edge)| self.ui.panel_row.guide(command, edge));
         if self.ui.dock_hint != hint {
             self.ui.dock_hint = hint;
             let _ = InvalidateRect(self.h, None, false);

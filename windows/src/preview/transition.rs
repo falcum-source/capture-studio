@@ -238,7 +238,13 @@ impl Preview {
                             });
                         }
                         if layer.art.is_none() {
-                            apply_effects(&self.device, &image, &clipped, layer.effects)?;
+                            apply_effects(
+                                &self.device,
+                                &image,
+                                &clipped,
+                                layer.effects,
+                                (width, height),
+                            )?;
                         }
                         clipped.AddVisual(&image, false, None)?;
                         group.AddVisual(&clipped, false, None)?;

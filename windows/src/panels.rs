@@ -11,6 +11,15 @@ pub fn windows() -> impl Iterator<Item = Panel> {
     Panel::ALL.into_iter().chain(FEEDS)
 }
 pub const GAP: f32 = 4.;
+const MIN_WIDTH: f32 = 218.;
+const MIN_CENTER: f32 = 850.;
+const MIN_HEIGHT: f32 = 210.;
+const TOP: f32 = 30.;
+const FOOTER: f32 = 36.;
+const DEFAULT_WEIGHT: u16 = 1000;
+
+mod dividers;
+pub use dividers::{Divider, Resize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Panel {
@@ -94,6 +103,11 @@ pub enum Command {
         left: bool,
         before: Option<Panel>,
     },
+    Stack {
+        panel: Panel,
+        target: Panel,
+        below: bool,
+    },
     Width(Panel, i16),
     Reset,
 }
@@ -106,7 +120,12 @@ pub struct Layout {
     // Separate arrays keep existing five-panel layouts readable.
     feeds: [Position; 4],
     left: [bool; 4],
+    // Order includes hidden/floating panels so they return to the same slot.
     columns: [Panel; 4],
+    // Each feed belongs to a column. Left/right and width are per column.
+    // Older layouts have one column per feed.
+    column_ids: [usize; 4],
+    height_weights: [u16; 4],
     widths: [u16; 4],
 }
 
@@ -118,6 +137,8 @@ impl Default for Layout {
             feeds: [Position::Hidden; 4],
             left: [false; 4],
             columns: FEEDS,
+            column_ids: [0, 1, 2, 3],
+            height_weights: [DEFAULT_WEIGHT; 4],
             widths: [320; 4],
         }
     }
@@ -134,8 +155,14 @@ impl Layout {
         if !FEEDS.iter().all(|p| self.columns.contains(p)) {
             self.columns = FEEDS;
         }
+        if self.column_ids.iter().any(|&id| id >= FEEDS.len()) {
+            self.column_ids = [0, 1, 2, 3];
+        }
         for width in &mut self.widths {
-            *width = (*width).clamp(218, 640);
+            *width = (*width).max(MIN_WIDTH as u16);
+        }
+        for weight in &mut self.height_weights {
+            *weight = (*weight).clamp(1, 16000);
         }
         if !Panel::ALL.iter().all(|p| self.order.contains(p)) {
             self.order = Panel::ALL;
@@ -161,15 +188,90 @@ impl Layout {
         self.feeds.iter().any(|p| *p != Position::Hidden)
     }
 
-    fn sides(&self) -> impl Iterator<Item = Panel> + '_ {
+    fn column(&self, panel: Panel) -> usize {
+        self.column_ids[panel.feed().unwrap()]
+    }
+
+    fn members(&self, id: usize) -> impl Iterator<Item = Panel> + '_ {
         self.columns
             .iter()
             .copied()
-            .filter(|&p| self.position(p) == Position::Docked)
+            .filter(move |&p| self.column(p) == id && self.position(p) == Position::Docked)
+    }
+
+    fn visible_columns(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut seen = [false; 4];
+        self.columns.iter().copied().filter_map(move |p| {
+            let id = self.column(p);
+            (self.position(p) == Position::Docked && !std::mem::replace(&mut seen[id], true))
+                .then_some(id)
+        })
     }
 
     pub fn min_width(&self) -> f32 {
-        920. + self.sides().count() as f32 * 222.
+        920. + self.visible_columns().count() as f32 * (MIN_WIDTH + GAP)
+    }
+
+    pub fn min_height(&self) -> f32 {
+        let rows = self
+            .visible_columns()
+            .map(|id| self.members(id).count())
+            .max()
+            .unwrap_or(0);
+        (TOP + FOOTER + rows as f32 * (MIN_HEIGHT + GAP) - GAP).max(560.)
+    }
+
+    fn place_column(&mut self, panel: Panel, left: bool, before: Option<Panel>) {
+        let Some(i) = panel.feed() else { return };
+        let old = self.column_ids[i];
+        // Never move another member when pulling a panel out of a stack.
+        let before = if before == Some(panel) {
+            self.columns
+                .iter()
+                .copied()
+                .find(|&p| p != panel && self.column(p) == old)
+                .or(before)
+        } else {
+            before
+        };
+        if self.column_ids.iter().filter(|&&id| id == old).count() > 1 {
+            let free = (0..FEEDS.len())
+                .find(|id| !self.column_ids.contains(id))
+                .unwrap();
+            self.widths[free] = self.widths[old];
+            self.column_ids[i] = free;
+            self.height_weights[i] = DEFAULT_WEIGHT;
+        }
+        let before = before.filter(|p| p.feed().is_some()).and_then(|next| {
+            self.columns
+                .iter()
+                .copied()
+                .find(|&p| self.column(p) == self.column(next))
+        });
+        self.left[self.column_ids[i]] = left;
+        self.feeds[i] = Position::Docked;
+        move_before(&mut self.columns, panel, before);
+    }
+
+    fn stack(&mut self, panel: Panel, target: Panel, below: bool) {
+        let (Some(i), Some(j)) = (panel.feed(), target.feed()) else {
+            return;
+        };
+        if panel == target || self.position(target) != Position::Docked {
+            return;
+        }
+        if self.column_ids[i] != self.column_ids[j] {
+            self.height_weights[i] = DEFAULT_WEIGHT;
+        }
+        self.column_ids[i] = self.column_ids[j];
+        self.feeds[i] = Position::Docked;
+        let before = if below {
+            let index = self.columns.iter().position(|&p| p == target).unwrap();
+            self.columns.get(index + 1).copied()
+        } else {
+            Some(target)
+        };
+        move_before(&mut self.columns, panel, before);
     }
 
     pub fn docked(&self) -> impl Iterator<Item = Panel> + '_ {
@@ -197,19 +299,20 @@ impl Layout {
             Dock(panel) => self.set(panel, Position::Docked),
             Width(panel, delta) => {
                 if let Some(i) = panel.feed() {
-                    self.widths[i] = self.widths[i].saturating_add_signed(delta).clamp(218, 640);
+                    let width = &mut self.widths[self.column_ids[i]];
+                    *width = width.saturating_add_signed(delta).max(MIN_WIDTH as u16);
                 }
             }
             Side {
                 panel,
                 left,
                 before,
-            } => {
-                let Some(i) = panel.feed() else { return };
-                self.left[i] = left;
-                self.feeds[i] = Position::Docked;
-                move_before(&mut self.columns, panel, before);
-            }
+            } => self.place_column(panel, left, before),
+            Stack {
+                panel,
+                target,
+                below,
+            } => self.stack(panel, target, below),
             Insert { panel, before } => {
                 self.set(panel, Position::Docked);
                 move_before(&mut self.order, panel, before);
@@ -220,31 +323,41 @@ impl Layout {
 
     pub fn row(&self, bounds: Rect) -> Row {
         let height = (bounds.h * 0.22).clamp(176., 204.);
-        let y = bounds.b() - height - 36.;
+        let y = bounds.b() - height - FOOTER;
         let mut row = Row {
             area: rect(0., y, bounds.w, height),
             slots: [None; COUNT],
             bounds,
         };
-        let n = self.sides().count() as f32;
-        let desired = |p: Panel| self.widths[p.feed().unwrap()] as f32;
-        let extra = self.sides().map(|p| desired(p) - 218.).sum::<f32>();
-        let ratio = ((bounds.w - 850. - n * 222.) / extra.max(1.)).clamp(0., 1.);
-        let width = |p: Panel| 218. + (desired(p) - 218.) * ratio;
-        let left = |p: Panel| self.left[p.feed().unwrap()];
+        let count = self.visible_columns().count() as f32;
+        let extra = |id: usize| self.widths[id] as f32 - MIN_WIDTH;
+        let desired = self.visible_columns().map(extra).sum::<f32>();
+        let room = bounds.w - MIN_CENTER - count * (MIN_WIDTH + GAP);
+        let ratio = (room / desired.max(1.)).clamp(0., 1.);
+        let width = |id| MIN_WIDTH + extra(id) * ratio;
         let reserve = |side| {
-            self.sides()
-                .filter(|&p| left(p) == side)
-                .map(|p| width(p) + GAP)
+            self.visible_columns()
+                .filter(|&id| self.left[id] == side)
+                .map(|id| width(id) + GAP)
                 .sum::<f32>()
         };
         row.area.x = reserve(true);
         row.area.w -= row.area.x + reserve(false);
         for side in [true, false] {
             let mut x = if side { GAP } else { row.area.r() };
-            for p in self.sides().filter(|&p| left(p) == side) {
-                row.slots[p as usize] = Some(rect(x, 30., width(p), row.area.b() - 30.));
-                x += width(p) + GAP;
+            for id in self.visible_columns().filter(|&id| self.left[id] == side) {
+                let n = self.members(id).count() as f32;
+                let available = row.area.b() - TOP - GAP * (n - 1.);
+                let minimum = MIN_HEIGHT.min(available / n);
+                let weight = |p: Panel| self.height_weights[p.feed().unwrap()] as f32;
+                let total = self.members(id).map(weight).sum::<f32>();
+                let mut y = TOP;
+                for p in self.members(id) {
+                    let h = minimum + (available - minimum * n) * weight(p) / total;
+                    row.slots[p as usize] = Some(rect(x, y, width(id), h));
+                    y += h + GAP;
+                }
+                x += width(id) + GAP;
             }
         }
         let mut room = row.area.w - GAP;
@@ -297,6 +410,17 @@ impl Row {
         }
     }
 
+    pub fn guide(&self, command: Command, edge: f32) -> Rect {
+        match command {
+            Command::Stack { target, .. } => {
+                let r = self.slots[target as usize].unwrap();
+                rect(r.x, edge - 2., r.w, 4.)
+            }
+            Command::Side { .. } => rect(edge - 2., TOP, 4., self.area.b() - TOP),
+            _ => rect(edge - 2., self.area.y, 4., self.area.h),
+        }
+    }
+
     /// The empty row is still a drop target when the last window floats.
     pub fn drop_at(&self, panel: Panel, x: f32, y: f32) -> Option<(Command, f32)> {
         if panel.feed().is_some() {
@@ -315,7 +439,26 @@ impl Row {
             let mut before = None;
             for p in FEEDS {
                 if let Some(r) = self.slots[p as usize] {
-                    if (r.x < self.area.x) == left && r.cx() > x && r.x < edge {
+                    // Reserve the outer strips for side-by-side insertion, even at a corner.
+                    let zone = (r.h * 0.28).min(120.);
+                    if p != panel
+                        && x >= r.x + r.w * 0.18
+                        && x <= r.r() - r.w * 0.18
+                        && y >= r.y
+                        && y <= r.b()
+                        && (y <= r.y + zone || y >= r.b() - zone)
+                    {
+                        let below = y > r.cy();
+                        return Some((
+                            Command::Stack {
+                                panel,
+                                target: p,
+                                below,
+                            },
+                            if below { r.b() } else { r.y },
+                        ));
+                    }
+                    if r.y == TOP && (r.x < self.area.x) == left && r.cx() > x && r.x < edge {
                         edge = r.x - GAP / 2.;
                         before = Some(p);
                     }

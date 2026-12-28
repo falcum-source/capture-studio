@@ -810,24 +810,7 @@ impl View<'_> {
         } else {
             ("Audio", Action::Open(Page::LiveAudio))
         };
-        let first = rect(last.x, last.y, last.w * 0.38, last.h);
-        self.button(first, None, label, action, false);
-        let x = first.r() + 4.;
-        let width = (last.r() - x - 4.) / 2.;
-        self.button(
-            rect(x, last.y, width, last.h),
-            None,
-            "Chat",
-            Action::Chat,
-            false,
-        );
-        self.button(
-            rect(x + width + 4., last.y, width, last.h),
-            None,
-            "Events",
-            Action::Events,
-            false,
-        );
+        self.button(last, None, label, action, false);
     }
     fn status(&mut self, b: Rect, ui: &Editor) {
         let y = b.b() - 18.;
@@ -883,6 +866,28 @@ impl View<'_> {
                 } else {
                     MINT
                 },
+            );
+        } else if ui.page == Page::Studio
+            && matches!(ui.pressed.or(ui.hover),
+                Some(Action::PanelCommand(crate::panels::Command::Drag(p))) if p.feed().is_some()
+            )
+        {
+            self.c.fit_text(
+                rect(369., y - 12., b.w - 528., 24.),
+                "Drag to the top or bottom to stack · Drag to a side for a column",
+                12.5,
+                false,
+                MUTED,
+            );
+        } else if ui.page == Page::Studio
+            && matches!(ui.pressed.or(ui.hover), Some(Action::Divider(_)))
+        {
+            self.c.fit_text(
+                rect(369., y - 12., b.w - 528., 24.),
+                "Drag to resize · Esc to cancel",
+                12.5,
+                false,
+                MUTED,
             );
         } else if matches!(ui.drag, Some(Drag::SourceRow { .. })) {
             self.c.fit_text(
@@ -1072,15 +1077,30 @@ impl Editor {
                 v.workspace_panel(self, panel, r, false);
             }
         }
-        if let Some(x) = self.dock_hint {
-            let mut row = self.panel_row.area;
-            if self.pressed.is_some_and(|a| matches!(a, Action::PanelCommand(crate::panels::Command::Drag(p)) if p.feed().is_some())) {
-                row.h = row.b()-30.;
-                row.y = 30.;
+        for (divider, r) in self.panel_row.dividers() {
+            let action = Action::Divider(divider);
+            let active = v.over(action) || v.pressed == Some(action);
+            let colour = if active { ACCENT } else { MUTED };
+            let grip = if r.w > r.h {
+                rect(r.cx() - 16., r.cy() - 1., 32., 2.)
+            } else {
+                rect(r.cx() - 1., r.cy() - 16., 2., 32.)
+            };
+            if active {
+                v.c.fill(r.inset(2.), SELECTED);
             }
-            v.c.fill(rect(x - 2., row.y, 4., row.h), ACCENT);
-            v.c.dot(x, row.y + 4., 4., ACCENT);
-            v.c.dot(x, row.b() - 4., 4., ACCENT);
+            v.c.round(grip, colour, 1.);
+            v.hit(r, action);
+        }
+        if let Some(guide) = self.dock_hint {
+            v.c.fill(guide, ACCENT);
+            if guide.w > guide.h {
+                v.c.dot(guide.x + 4., guide.cy(), 4., ACCENT);
+                v.c.dot(guide.r() - 4., guide.cy(), 4., ACCENT);
+            } else {
+                v.c.dot(guide.cx(), guide.y + 4., 4., ACCENT);
+                v.c.dot(guide.cx(), guide.b() - 4., 4., ACCENT);
+            }
         }
         v.status(b, self);
         if editing {
@@ -1168,7 +1188,7 @@ impl View<'_> {
                 534.,
             ),
             HorizontalSources(_) => ("Use from Horizontal", 440.),
-            SourceEffects(_) => ("Source effects", 344.),
+            SourceEffects(_) => ("Source effects", 414.),
             Browser => ("Browser", 526.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),

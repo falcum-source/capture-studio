@@ -1,10 +1,12 @@
 //! One D3D11 video processor per distinct output. The only CPU upload here
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
+mod blur;
 use crate::{
     samples::Inputs,
     screen::{Screen, Track},
 };
+use blur::{Blur, Kind, Slot};
 use capture_studio::{
     audience::Tiles,
     editor::Artwork,
@@ -123,6 +125,7 @@ struct LiveTexture {
 pub struct Processor {
     context: ID3D11DeviceContext,
     live: [Option<LiveTexture>; 2],
+    blur: Blur,
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
@@ -239,6 +242,7 @@ impl Processor {
             Ok(Self {
                 context,
                 live: [None, None],
+                blur: Blur::default(),
                 device: device.clone(),
                 vd,
                 rotation: caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32
@@ -352,6 +356,7 @@ impl Processor {
             };
             layers.push(view);
         }
+        self.blur.clear();
         self.layers = layers;
         self.live = [None, None];
         self.cache.clear();
@@ -388,14 +393,16 @@ impl Processor {
                     return Err(E_NOTIMPL.into());
                 }
                 let view = self.live_view(*feed, &tile.bitmap)?;
-                self.layers[i] = Some(LayerView {
+                let mut layer = LayerView {
                     view,
                     source: rect(source),
                     dest: rect(dest),
                     orientation: position.orientation,
                     alpha: f32::from(fx.opacity) / 100.,
                     saturation: fx.saturation,
-                });
+                };
+                self.blur_tile(Slot::Live(i), &mut layer, &tile.bitmap, *fx)?;
+                self.layers[i] = Some(layer);
                 used += 1;
             }
         }
@@ -534,6 +541,7 @@ impl Processor {
     }
 
     pub fn finish_switch(&mut self) {
+        self.blur.finish_switch();
         self.mix = None;
         self.cache.clear();
     }
@@ -606,14 +614,24 @@ impl Processor {
         let Some(mut mix) = self.mix.take() else {
             return Ok(());
         };
-        for (surface, scene) in mix.surfaces.iter_mut().zip(&switch.scenes) {
-            for (view, plane) in surface.artwork.iter_mut().zip(&scene.planes) {
+        let side = usize::from(self.q.width < self.q.height);
+        for (n, (surface, scene)) in mix.surfaces.iter_mut().zip(&switch.scenes).enumerate() {
+            for &i in &scene.order[side] {
+                let plane = &scene.planes[i];
                 if let Source::Audience(feed) = plane.source {
-                    *view = tiles
-                        .as_ref()
-                        .and_then(|t| t.get(feed))
-                        .map(|tile| self.upload(&tile.bitmap, surface.input.dest))
-                        .transpose()?;
+                    surface.artwork[i] =
+                        if let Some(tile) = tiles.as_ref().and_then(|t| t.get(feed)) {
+                            let mut view = self.upload(&tile.bitmap, surface.input.dest)?;
+                            self.blur_tile(
+                                Slot::Transition(n, i),
+                                &mut view,
+                                &tile.bitmap,
+                                plane.effects,
+                            )?;
+                            Some(view)
+                        } else {
+                            None
+                        };
                 }
             }
         }
@@ -630,6 +648,7 @@ impl Processor {
         &mut self,
         batch: &mut Batch,
         screen: &Screen,
+        slot: Slot,
         orientation: Orientation,
         fx: Effects,
         resolve: impl FnOnce(f32) -> Frame,
@@ -649,9 +668,21 @@ impl Processor {
             }
         }
         let (source, dest) = (rect(src), rect(dst));
+        let (view, region) = if fx.blur == 0 {
+            (self.cached(texture)?, source)
+        } else {
+            let kind = if screen.browser() {
+                Kind::Browser
+            } else {
+                Kind::Opaque
+            };
+            let (view, small) = self.blurred(slot, kind, texture, size, fx)?;
+            let (crop, _) = frame.oriented_rects(canvas, small.Width, small.Height, orientation);
+            (view, rect(crop))
+        };
         let image = LayerView {
-            view: self.cached(texture)?,
-            source,
+            view,
+            source: region,
             dest,
             orientation,
             alpha: f32::from(fx.opacity) / 100.,
@@ -722,7 +753,14 @@ impl Processor {
                         .find(|track| track.contains(i, plane.index))
                         .and_then(|track| track.value.as_ref())
                     {
-                        self.video(&mut batch, screen, orientation, plane.effects, frame)?;
+                        self.video(
+                            &mut batch,
+                            screen,
+                            Slot::Transition(i, p),
+                            orientation,
+                            plane.effects,
+                            frame,
+                        )?;
                     }
                 } else if let Some(view) = view {
                     let frame = match plane.source {
@@ -826,9 +864,14 @@ impl Processor {
                     .find(|track| track.layers.contains(id))
                     .and_then(|track| track.value.as_ref())
                 {
-                    self.video(&mut batch, screen, position.orientation, *fx, |aspect| {
-                        position.video_frame(canvas, aspect)
-                    })?;
+                    self.video(
+                        &mut batch,
+                        screen,
+                        Slot::Video(*id),
+                        position.orientation,
+                        *fx,
+                        |aspect| position.video_frame(canvas, aspect),
+                    )?;
                 }
             } else if let Some(view) = &self.layers[i] {
                 self.overlay(&mut batch, view.clone());
