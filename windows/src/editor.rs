@@ -705,6 +705,14 @@ impl Editor {
     pub fn edit_value(&self, field: Field) -> String {
         match field {
             Field::Server if self.page == Page::Audience(crate::audience::Tab::Accounts) => {
+                self.doc
+                    .audience
+                    .streamerbot
+                    .clone()
+                    .unwrap_or_default()
+                    .endpoint
+            }
+            Field::Server if self.page == Page::Audience(crate::audience::Tab::Direct) => {
                 self.doc.audience.videos.join(" ")
             }
             Field::Server => self
@@ -717,7 +725,15 @@ impl Editor {
                 .unwrap_or_default(),
             Field::Key => String::new(),
             Field::Name => match self.page {
-                Page::Audience(crate::audience::Tab::Accounts) => {
+                Page::Audience(crate::audience::Tab::Accounts) => self
+                    .doc
+                    .audience
+                    .streamerbot
+                    .clone()
+                    .unwrap_or_default()
+                    .port
+                    .to_string(),
+                Page::Audience(crate::audience::Tab::Direct) => {
                     option_env!("CAPTURE_TWITCH_CLIENT_ID")
                         .unwrap_or_default()
                         .into()
