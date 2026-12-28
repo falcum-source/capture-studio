@@ -1,5 +1,7 @@
 mod browser;
 pub use browser::*;
+mod dropdown;
+pub use dropdown::{ChoiceList, Dropdown};
 mod history;
 mod selection;
 mod sources;
@@ -185,6 +187,10 @@ pub enum Action {
     InputTrack(Input, usize),
     OutputTrack(usize, usize),
     VodTrack(usize, Option<usize>),
+    ShowChoices(Dropdown),
+    Choose(Dropdown, usize),
+    DismissChoices,
+    ScrollChoices(i32),
     AudioList(AudioEndpoint),
     AudioPick(usize),
     AudioMore(bool),
@@ -392,6 +398,7 @@ pub struct Editor {
     pub outputs: Vec<(String, String)>,
     pub audio_tab: usize,
     pub audio_apps: Vec<(String, String)>,
+    pub dropdown: Option<ChoiceList>,
     pub audio_list: Option<AudioEndpoint>,
     pub audio_offset: usize,
     pub peaks: [u16; 2],
@@ -486,6 +493,7 @@ impl Editor {
             outputs: Vec::new(),
             audio_tab: 0,
             audio_apps: vec![],
+            dropdown: None,
             audio_list: None,
             audio_offset: 0,
             peaks: [0, 0],
@@ -663,7 +671,6 @@ impl Editor {
         self.hit_in(None, x, y)
     }
     pub fn hit_in(&self, panel: Option<Panel>, x: f32, y: f32) -> Option<Action> {
-        use crate::audience::Command::{NameDismiss, NameMenu, NamePick};
         let hit = self
             .hits_in(panel)
             .iter()
@@ -672,10 +679,13 @@ impl Editor {
             .map(|h| h.action);
         // Consume outside clicks before they reach a colour picker or Reset.
         if panel.is_none()
-            && self.audience.name_menu.is_some()
-            && !matches!(hit, Some(Action::Audience(NameMenu(_) | NamePick(..))))
+            && self.dropdown.is_some()
+            && !matches!(
+                hit,
+                Some(Action::ShowChoices(_) | Action::Choose(..) | Action::ScrollChoices(_))
+            )
         {
-            return Some(Action::Audience(NameDismiss));
+            return Some(Action::DismissChoices);
         }
         hit
     }
@@ -692,7 +702,7 @@ impl Editor {
         self.next_focus_in(None, back)
     }
     pub fn next_focus_in(&mut self, panel: Option<Panel>, back: bool) {
-        self.dismiss_name_menu();
+        self.dismiss_dropdown();
         // The same source can have a row, two canvases and several outline
         // segments. Visit each action only once and skip pointer-only handles.
         let hits = self.hits_in(panel);
@@ -700,7 +710,11 @@ impl Editor {
         for hit in hits {
             if !matches!(
                 hit.action,
-                Action::Resize(_) | Action::PanelCommand(panels::Command::Drag(_))
+                Action::Resize(_)
+                    | Action::PanelCommand(panels::Command::Drag(_))
+                    | Action::Choose(..)
+                    | Action::DismissChoices
+                    | Action::ScrollChoices(_)
             ) && !actions.contains(&hit.action)
             {
                 actions.push(hit.action);
@@ -784,7 +798,7 @@ impl Editor {
         if page == Page::LiveAudio {
             self.audio_tab = self.audio_tab.min(1);
         }
-        self.audience.name_menu = None;
+        self.dropdown = None;
         self.page = page;
         if let Page::Audience(tab) = page {
             self.audience.offset = 0;
@@ -1073,6 +1087,10 @@ impl Editor {
                             )
                     )
                     | Audience(_)
+                    | ShowChoices(_)
+                    | Choose(..)
+                    | DismissChoices
+                    | ScrollChoices(_)
                     | SaveReport
                     | Close
                     | Toggle(_)
@@ -1174,6 +1192,19 @@ impl Editor {
             SaveReplay => return Effect::SaveReplay,
             SaveReport => return Effect::SaveReport,
             Update(cmd) => return Effect::Update(cmd),
+            ShowChoices(field) => {
+                self.show_choices(field);
+                return Effect::Redraw;
+            }
+            Choose(field, value) => return self.choose(field, value),
+            DismissChoices => {
+                self.dismiss_dropdown();
+                return Effect::Redraw;
+            }
+            ScrollChoices(delta) => {
+                self.scroll_dropdown(delta);
+                return Effect::Redraw;
+            }
             Audience(cmd) => return self.audience_command(cmd),
             FeedControl(panel, control) => {
                 self.feed_control(panel, control);
