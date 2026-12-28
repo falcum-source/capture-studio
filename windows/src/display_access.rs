@@ -25,6 +25,35 @@ pub fn classify_update(last_present: i64, has_image: bool, moved: bool) -> Updat
     }
 }
 
+// Only an unscaled preview can consume the duplication texture directly.
+// The encoder needs a persistent image, even with its cursor turned off.
+pub fn direct_preview(preview_lines: Option<u32>, height: u32) -> bool {
+    preview_lines.is_some_and(|lines| lines == 0 || lines >= height)
+}
+
+/// One composition update per poll. Fall back to the full surface for
+/// incomplete metadata, out-of-bounds rectangles or large changes.
+pub fn damage(size: [i32; 2], rects: impl Iterator<Item = [i32; 4]>) -> Option<[i32; 4]> {
+    let [width, height] = size;
+    let mut bounds = [width, height, 0, 0];
+    for [l, t, r, b] in rects {
+        if l < 0 || t < 0 || r > width || b > height || r <= l || b <= t {
+            return None;
+        }
+        bounds = [
+            bounds[0].min(l),
+            bounds[1].min(t),
+            bounds[2].max(r),
+            bounds[3].max(b),
+        ];
+    }
+    let [l, t, r, b] = bounds;
+    (l < r
+        && t < b
+        && i64::from(r - l) * i64::from(b - t) < i64::from(width) * i64::from(height) / 2)
+        .then_some(bounds)
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Capture,
@@ -93,6 +122,34 @@ impl DisplayAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_and_scaled_preview_retain_a_texture() {
+        assert!(!direct_preview(None, 1440));
+        assert!(!direct_preview(Some(720), 1440));
+        assert!(direct_preview(Some(0), 1440));
+        assert!(direct_preview(Some(1080), 1080));
+        assert!(direct_preview(Some(1080), 720));
+    }
+
+    #[test]
+    fn damage_covers_all_changes_or_requests_a_full_copy() {
+        let region = |rects: &[[i32; 4]]| damage([2560, 1440], rects.iter().copied());
+        assert_eq!(
+            region(&[[100, 8, 200, 21], [45, 50, 93, 90]]),
+            Some([45, 8, 200, 90])
+        );
+        assert_eq!(region(&[]), None);
+        for bad in [
+            [0, 0, 1, 0],
+            [-1, 0, 2, 2],
+            [1, 1, 2561, 4],
+            [0, 0, 2560, 1440],
+        ] {
+            assert_eq!(region(&[[2, 2, 4, 4], bad]), None);
+        }
+        assert_eq!(region(&[[0, 0, 1, 1], [2559, 1439, 2560, 1440]]), None);
+    }
 
     #[test]
     fn only_a_desktop_present_can_seed_the_cache() {
