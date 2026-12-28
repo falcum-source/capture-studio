@@ -1442,10 +1442,12 @@ fn glass_wraps_the_message_without_tinting_the_canvas_or_painting_over_type() {
     s.glass_opacity = 50;
     let dim = render(&s, &lines);
     assert!((alpha(&glass, 20) as i32 - 2 * alpha(&dim, 20) as i32).abs() <= 2);
-    assert!(dim.data().chunks_exact(4).any(|p| p == [255; 4]));
+    assert!(dim.data().as_chunks::<4>().0.contains(&[255; 4]));
     assert!(dim
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|p| p[..3].iter().all(|v| *v <= p[3])));
     s.centre = true;
     let centred = render(&s, &lines);
@@ -1458,7 +1460,14 @@ fn glass_wraps_the_message_without_tinting_the_canvas_or_painting_over_type() {
 }
 
 fn peak_alpha(image: &tiny_skia::Pixmap) -> u8 {
-    image.data().chunks_exact(4).map(|p| p[3]).max().unwrap()
+    image
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3])
+        .max()
+        .unwrap()
 }
 
 #[test]
@@ -1479,7 +1488,7 @@ fn slides_respect_all_four_sides_and_fade_and_pop_ease_without_a_slide() {
     };
     let bounds = |img: &tiny_skia::Pixmap| {
         let (mut l, mut r) = (chat::WIDTH, 0);
-        for (i, p) in img.data().chunks_exact(4).enumerate() {
+        for (i, p) in img.data().as_chunks::<4>().0.iter().enumerate() {
             if p[3] > 4 {
                 let x = i as u32 % chat::WIDTH;
                 l = l.min(x);
