@@ -1,4 +1,14 @@
 fn main() {
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo:rerun-if-changed=assets/capture-studio.ico");
+        winresource::WindowsResource::new()
+            .set("ProductName", "Capture Studio")
+            .set("FileDescription", "Capture Studio")
+            .set_icon("assets/capture-studio.ico")
+            .compile_for("capture-studio")
+            .expect("embed the Capture Studio application icon");
+    }
+
     println!("cargo:rerun-if-changed=../native");
     println!("cargo:rerun-if-changed=../reference/destinova/audio");
     let mut cc = cc::Build::new();

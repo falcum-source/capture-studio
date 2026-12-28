@@ -1,4 +1,8 @@
-# Capture Studio 0.1.65 for Windows
+# Capture Studio 0.1.66 for Windows
+
+- Pinned taskbar shortcuts and File Explorer now show the Capture Studio logo. If Windows still shows the generic icon after updating, unpin the old shortcut and pin Capture Studio again.
+
+### Also included from 0.1.65
 
 - The **Chat overlay** now shows a white sword on a green square for Twitch moderators and a blue wrench for YouTube moderators. You can see both badges in **Chat designer**.
 
