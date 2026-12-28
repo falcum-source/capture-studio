@@ -1,4 +1,10 @@
-# Capture Studio 0.1.51 for Windows
+# Capture Studio 0.1.52 for Windows
+
+- Open **Settings → Audio → App mixer → Choose apps** to mix up to six apps. Click **Done** to see a fader, mute button and live level meter for each app. Click **Save settings** before starting capture.
+- During capture, click **App mixer** in the Audio mixer panel to adjust individual levels. Changes affect the app's assigned tracks for streaming, recording and replay. Windows playback stays unchanged.
+- **All apps** controls the combined app level. Your microphone and alerts remain independent. Existing app selections start at 100% and keep their track assignments.
+
+### Also included from 0.1.51
 
 - Open **Chat** and **Stream events** from **Windows**. Both open the interactive docks. **Settings** now fills the last row of Controls.
 - Drag a panel title over the top or bottom of another panel and release on the horizontal line to stack them. Drop at a side edge to create a separate column.
