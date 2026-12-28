@@ -4,7 +4,7 @@ The main canvas is always horizontal (16:9). Open **Controls → Settings → Pr
 
 ## Switch scenes with Fade or Move
 
-At the bottom of **Scenes**, choose **Cut**, **Fade** or **Move**, then click a scene or use its shortcut. You can change the choice during capture. Capture Studio remembers it after you close the app.
+In the **Scene Transitions** panel next to **Controls**, choose **Cut**, **Fade** or **Move**, then click a scene or use its shortcut. You can change the choice during capture. Capture Studio remembers it after you close the app.
 
 - **Cut** switches instantly and is the default.
 - **Fade** blends the complete pictures.
@@ -15,6 +15,14 @@ Both transitions ease in and out over 0.4 seconds. Switch back halfway through t
 For a fullscreen facecam that shrinks into a corner, add your display and webcam to **Gameplay**. Put the webcam above the display and size it in the corner. Duplicate the scene, name the copy **Facecam**, hide the display and choose **Fit to canvas** on the webcam. Choose **Move**, then switch to **Gameplay** and back. Keep the same camera visible in both scenes. Each canvas uses its own saved positions.
 
 Try a short recording with both transitions. Check the preview and play back the file. The same switches apply to streams and saved replays, even when preview is disabled. If the graphics driver cannot blend the scenes, the affected output uses **Cut**.
+
+## Arrange studio windows
+
+Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions** or **Controls** along the bottom row. Release at the highlighted line to place the panel there. Drag outside the row or click the arrow beside **×** to open a separate, resizable window. You can move it to another monitor. Drag it back to the row or click its dock icon to return it. Press **Esc** during a drag to cancel.
+
+Click **×** to close a panel. Open **Windows** at the top and select its name to bring it back. For example, choose **Windows → Scene Transitions** to reopen the effect picker. Closing the picker keeps the selected transition. The **Windows** menu is also available while recording or streaming, including when **Controls** is closed.
+
+The layout is saved between sessions. **Windows → Reset layout** returns all five panels to the bottom row in their original order. You can also open **Chat** or **Events** from **Windows**.
 
 ## Select and group sources
 
