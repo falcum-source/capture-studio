@@ -75,7 +75,7 @@ impl View<'_> {
         self.title_button(&mut right, r.y, icon, PanelCommand(command));
         let primary = match panel {
             Scenes if ui.live.is_none() => Some((Icon::Plus, Open(Page::AddScene))),
-            Sources if ui.live.is_none() => Some((Icon::Plus, Open(Page::AddSource))),
+            Sources if ui.can_edit_sources() => Some((Icon::Plus, Open(Page::AddSource))),
             Mixer if ui.doc.routing.apps_only => {
                 Some((Icon::Sliders, Action::Mixer(crate::editor::APP_MIXER)))
             }
@@ -158,7 +158,7 @@ impl View<'_> {
             if *offset > 0 {
                 self.title_button(&mut right, r.y, Icon::Up, Action::Scroll(scenes, -1));
             }
-            if !scenes && ui.live.is_none() && ui.selection().count_ones() > 1 {
+            if !scenes && ui.can_edit_sources() && ui.selection().count_ones() > 1 {
                 let (action, label) = if ui.can_group() {
                     (Action::Group, "Group")
                 } else {

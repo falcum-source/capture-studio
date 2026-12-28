@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 const LIMIT: usize = 64;
 
-pub(super) struct Snapshot {
+pub struct Snapshot {
     scene: usize,
     layers: Vec<Layer>,
     selected: Option<SourceId>,
@@ -34,8 +34,37 @@ impl History {
     }
 }
 
+impl Snapshot {
+    pub fn matches(&self, ui: &Editor) -> bool {
+        self.scene == ui.doc.active && self.layers == ui.doc.scene().layers
+    }
+
+    /// A failed live edit must not leave the editor showing a different
+    /// arrangement from the one still being broadcast.
+    pub fn restore(&self, ui: &mut Editor) {
+        ui.drag = None;
+        ui.open(Page::Studio);
+        ui.hits.clear();
+        for hits in &mut ui.panel_hits {
+            hits.clear();
+        }
+        if ui
+            .history
+            .undo
+            .back()
+            .is_some_and(|s| s.scene == self.scene && s.layers == self.layers)
+        {
+            ui.history.undo.pop_back();
+        }
+        ui.doc.scenes[self.scene].layers.clone_from(&self.layers);
+        ui.select_scene(self.scene);
+        ui.layer_frames.iter_mut().for_each(Vec::clear);
+        ui.video_status.fill(Default::default());
+    }
+}
+
 impl Editor {
-    pub(super) fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             scene: self.doc.active,
             layers: self.doc.scene().layers.clone(),
@@ -126,7 +155,7 @@ impl Editor {
     }
 
     pub(super) fn restore_edit(&mut self, redo: bool) -> Effect {
-        if self.page != Page::Studio || self.live.is_some() || self.drag.is_some() {
+        if self.page != Page::Studio || !self.can_edit_sources() || self.drag.is_some() {
             return Effect::None;
         }
         let history = &mut self.history;

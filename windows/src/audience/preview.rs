@@ -26,8 +26,7 @@ impl Desk {
     pub fn reset_listener(&mut self) {
         self.listener = None;
         self.scene_chat = None;
-        self.offset = 0;
-        self.board = Shared::default();
+        self.use_board(Shared::default());
     }
 
     pub fn chat_frame(&self) -> Option<u64> {
@@ -76,8 +75,7 @@ impl Editor {
             return false;
         }
         if needed {
-            desk.offset = 0;
-            desk.board = Shared::default();
+            desk.use_board(Shared::default());
             desk.listener = Some(listen(desk.board.clone(), &self.doc.audience));
         } else {
             desk.listener = None;

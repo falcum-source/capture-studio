@@ -379,6 +379,18 @@ impl Board {
         simulcast: bool,
         now: Instant,
     ) -> Option<Display> {
+        self.overlay_display(settings, simulcast, false, now)
+    }
+
+    /// The live preview and encoder share one render. A private simulcast can
+    /// still show chat locally, but must never trigger alerts or their audio.
+    pub fn overlay_display(
+        &mut self,
+        settings: &Settings,
+        simulcast: bool,
+        preview: bool,
+        now: Instant,
+    ) -> Option<Display> {
         let options = settings.overlay;
         let allowed = options.permitted(simulcast);
         if !allowed || !options.alerts {
@@ -404,7 +416,7 @@ impl Board {
             .iter()
             .rev()
             .filter(|l| l.recent && style.visible(l, now));
-        if allowed && options.chat {
+        if (allowed || preview) && options.chat {
             messages.extend(visible.by_ref().take(style.messages).cloned());
         }
         if self.showing.is_none() && messages.is_empty() {
@@ -463,6 +475,21 @@ impl Board {
 }
 
 pub fn simulcast(doc: &crate::studio::Studio) -> bool {
+    // Audience credentials describe where messages come from. Only active
+    // publishing destinations tell us whether this is a Twitch simulcast.
     doc.outputs.active().count() > 1
-        && (doc.audience.includes_twitch() || doc.outputs.active().any(|(_, s)| s.site == 1))
+        && doc.outputs.active().any(|(_, dest)| {
+            dest.site == 1
+                || (dest.site == 3
+                    && url::Url::parse(&dest.server).is_ok_and(|url| {
+                        let Some(host) = url.host_str() else {
+                            return false;
+                        };
+                        let host = host.trim_end_matches('.').to_ascii_lowercase();
+                        ["twitch.tv", "live-video.net"].iter().any(|domain| {
+                            host == *domain
+                                || host.strip_suffix(domain).is_some_and(|s| s.ends_with('.'))
+                        })
+                    }))
+        })
 }

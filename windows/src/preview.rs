@@ -757,6 +757,12 @@ impl Preview {
         let areas = ui.stages.map(|r| c.bounds_px(r));
         let accent = ui.appearance().accent;
         let layers = &ui.doc.scene().layers;
+        // Handles hide during output changes even if the selection stays put.
+        let selected = if ui.can_edit_sources() {
+            ui.selection()
+        } else {
+            0
+        };
         // Local chat also changes while the scene geometry is stationary,
         // including during record-only capture and after a simulation ends.
         let overlay_frame = (
@@ -770,7 +776,7 @@ impl Preview {
                 && s.areas == areas
                 && s.overlays == overlays
                 && s.accent == accent
-                && s.selected == ui.selection()
+                && s.selected == selected
                 && s.side == ui.side
                 && s.layers == *layers
                 && s.scale == c.scale
@@ -957,7 +963,7 @@ impl Preview {
             accent,
             layers: layers.clone(),
             overlay_frame,
-            selected: ui.selection(),
+            selected,
             side: ui.side,
             scale: c.scale,
         });

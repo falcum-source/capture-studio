@@ -9,7 +9,7 @@ use crate::{
     video::Video,
 };
 use capture_studio::{
-    editor::{Artwork, Editor},
+    editor::{Artwork, Editor, SceneSnapshot},
     live::{Live, Mode},
     media::Counters,
     outputs::{Group, SLOTS},
@@ -37,6 +37,8 @@ use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessagin
 
 type Layers = Vec<Arc<[Artwork]>>;
 struct Change {
+    scene: Arc<SceneSnapshot>,
+    done: Sender<Result<(), Arc<SceneSnapshot>>>,
     plan: Plan,
     layers: Layers,
     switch: Option<Switch>,
@@ -90,6 +92,8 @@ pub struct Capture {
     request: Sender<Request>,
     changing: Option<Pending>,
     pub notes: Receiver<String>,
+    submitted: Arc<SceneSnapshot>,
+    scene_result: Option<Receiver<Result<(), Arc<SceneSnapshot>>>>,
     layers: Sender<Change>,
     pending: Receiver<Change>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -142,7 +146,9 @@ impl Capture {
         Settings::from_studio(&doc).store(&state.control.settings);
         state.control.app_levels.store(&doc.routing);
         let shared = state.clone();
+        let submitted = Arc::new(editor.snapshot());
         let session = Session {
+            scene: submitted.clone(),
             dir: dir.clone(),
             model,
             initial,
@@ -171,6 +177,8 @@ impl Capture {
                 request,
                 changing: None,
                 notes: rx,
+                submitted,
+                scene_result: None,
                 layers,
                 pending,
                 worker: Some(worker),
@@ -194,6 +202,9 @@ impl Capture {
         mode: Mode,
         enabled: bool,
     ) -> Result<(), String> {
+        if self.scene_result.is_some() {
+            return Err("Wait for the scene change to finish.".into());
+        }
         let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
         let doc = live.change(&editor.doc, mode, enabled)?;
         let next = doc.groups();
@@ -221,9 +232,37 @@ impl Capture {
         editor.live.as_mut().unwrap().changing = true;
         Ok(())
     }
-    pub fn scene(&self, ui: &Editor, plan: Plan, mut switch: Option<Switch>) -> Result<(), String> {
+    pub fn scene_changed(&self, ui: &Editor) -> bool {
+        !self.submitted.matches(ui)
+    }
+
+    /// The video thread acknowledges only the newest outstanding edit. If
+    /// staging failed, it returns the last layout accepted by every output.
+    pub fn poll_scene(&mut self, ui: &mut Editor) -> bool {
+        let Some(result) = self.scene_result.as_ref().and_then(|r| r.try_recv().ok()) else {
+            return false;
+        };
+        self.scene_result = None;
+        if let Err(previous) = result {
+            self.submitted = previous;
+            self.submitted.restore(ui);
+            ui.notice(
+                "The GPU couldn't apply that edit. The previous scene is still live.",
+                true,
+            );
+            return true;
+        }
+        false
+    }
+
+    pub fn scene(
+        &mut self,
+        ui: &mut Editor,
+        plan: Plan,
+        mut switch: Option<Switch>,
+    ) -> Result<(), String> {
         if let Some(live) = &ui.live {
-            let next = overlays(ui, &live.groups)?;
+            let next = overlays(ui, &live.groups).inspect_err(|_| self.submitted.restore(ui))?;
             // The outgoing snapshot must refer to the readers actually in use.
             // If an intermediate switch was never consumed, cut to the latest.
             if self.pending.try_recv().is_ok() {
@@ -232,11 +271,19 @@ impl Capture {
             if let Some(switch) = &mut switch {
                 switch.prepare_capture();
             }
-            let _ = self.layers.try_send(Change {
-                plan,
-                layers: next,
-                switch,
-            });
+            let (done, result) = bounded(1);
+            let scene = Arc::new(ui.snapshot());
+            self.layers
+                .try_send(Change {
+                    scene: scene.clone(),
+                    done,
+                    plan,
+                    layers: next,
+                    switch,
+                })
+                .map_err(|_| "Capture has stopped.")?;
+            self.scene_result = Some(result);
+            self.submitted = scene;
         }
         Ok(())
     }
@@ -501,6 +548,7 @@ fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
 }
 
 struct Session {
+    scene: Arc<SceneSnapshot>,
     dir: PathBuf,
     model: PathBuf,
     initial: Layers,
@@ -511,6 +559,7 @@ struct Session {
 
 fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<(), String> {
     let Session {
+        mut scene,
         dir,
         model,
         initial,
@@ -656,18 +705,33 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             break;
         }
         if let Ok(Change {
+            scene: next,
+            done,
             plan,
             layers,
             mut switch,
         }) = commands.try_recv()
         {
+            // Validate and upload every format before touching any active
+            // readers or views. An unsupported effect must not end the stream.
+            let prepared = videos
+                .iter_mut()
+                .zip(&layers)
+                .map(|(video, layer)| video.prepare_edit(layer, &plan))
+                .collect::<windows::core::Result<Vec<_>>>();
+            let Ok(prepared) = prepared else {
+                let _ = done.try_send(Err(scene.clone()));
+                continue;
+            };
+            // Reopen disconnected readers on the next scene edit, retaining
+            // every healthy reader (including shared cameras).
+            tracks.retain(|t| t.value.is_some());
             sync(plan, &mut tracks, last_pace, switch.as_mut());
-            for (video, layer) in videos.iter_mut().zip(layers) {
-                if video.scene(layer).is_err() {
-                    error = Some("The GPU can’t apply this overlay.");
-                    break 'capture;
-                }
+            for ((video, layer), views) in videos.iter_mut().zip(layers).zip(prepared) {
+                video.apply_scene(layer, views);
             }
+            scene = next;
+            let _ = done.try_send(Ok(()));
             if let Some(effect) = switch.as_ref() {
                 if videos.iter_mut().any(|v| v.begin_switch(effect).is_err()) {
                     for v in &mut videos {

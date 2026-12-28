@@ -630,3 +630,85 @@ fn subscriptions_gifts_and_raids_use_the_existing_designer_rules() {
     assert_eq!(b.stats(1).revenue, ["$10.08"]);
     assert_eq!(b.stats(2).revenue, ["$1.40"]);
 }
+
+#[test]
+fn live_messages_reach_the_dock_and_both_canvases_but_only_permitted_outputs() {
+    use capture_studio::audience::{simulcast, Tiles};
+    use std::sync::Arc;
+
+    let (connection, _server, mut socket) = setup(None, false);
+    subscribed(&mut socket);
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.audience.streamerbot = Some(StreamerBot::default());
+    ui.doc.audience.chat_style.animate = false;
+    ui.doc.vertical = true;
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.outputs.streams[0].site = 2;
+    ui.doc.outputs.streams[1].site = 2;
+    ui.doc.outputs.streams[1].profile.vertical = true;
+    ui.audience.feeds[0].offset = 8;
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.audience.use_board(connection.board.clone());
+    assert_eq!(ui.audience.feeds[0].offset, 0);
+    assert!(!ui.sync_chat_preview(|_, _| panic!("second connection")));
+    emit(
+        &mut socket,
+        "Twitch",
+        "ChatMessage",
+        json!({
+            "user":{"name":"Viewer"}, "text":"Message sent after going live"
+        }),
+    );
+    wait(&connection, |b| b.chat.len() == 1);
+    assert_eq!(
+        ui.with_feed(|b| b.chat[0].text.clone()).unwrap(),
+        "Message sent after going live"
+    );
+
+    let draw = |ui: &Editor, side: usize| {
+        let (w, h) = [(640, 360), (360, 640)][side];
+        let mut c = Canvas::new(w, h, 1.);
+        let stage = c.bounds();
+        ui.draw_layer(&mut c, stage, 0, side);
+        c.pixels.data().iter().any(|b| *b != 0)
+    };
+    for (twitch, consent, preview, published) in [
+        (false, false, true, true),
+        (true, false, true, false),
+        (true, false, false, false),
+        (true, true, true, true),
+        (true, true, false, true),
+        (true, false, true, false),
+    ] {
+        ui.doc.outputs.streams[0].site = if twitch { 1 } else { 2 };
+        ui.doc.audience.overlay.simulcast = consent;
+        let settings = ui.doc.audience_settings();
+        let multi = simulcast(&ui.doc);
+        let display = connection.board.lock().unwrap().overlay_display(
+            &settings,
+            multi,
+            preview,
+            Instant::now(),
+        );
+        let next = display.map(|d| Arc::new(Tiles::new(&d, None)));
+        ui.live_tiles = next.clone().filter(|_| preview);
+        let video = next.and_then(|t| t.into_stream(settings.overlay, multi));
+        assert_eq!(video.is_some(), published);
+        for side in 0..2 {
+            assert_eq!(draw(&ui, side), preview);
+            if let Some(tiles) = &video {
+                let (w, h) = [(640, 360), (360, 640)][side];
+                let pos = ui.doc.scene().layers[0].positions[side];
+                let tile = tiles.get(Feed::Chat).unwrap();
+                assert!(tile.regions(Feed::Chat, pos, w, h).is_some());
+                assert!(tile.bitmap.data().iter().any(|b| *b != 0));
+            }
+        }
+        let mut switch = Switch {
+            mode: Transition::Fade,
+            scenes: [Snapshot::new(&ui), Snapshot::new(&ui)],
+        };
+        switch.prepare_capture();
+        assert!(switch.scenes.iter().all(|s| s.planes[0].art.is_none()));
+    }
+}

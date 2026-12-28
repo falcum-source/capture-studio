@@ -291,6 +291,8 @@ impl View<'_> {
             );
             let hint = if sim {
                 "Waiting for samples…"
+            } else if !ui.doc.audience.configured() && ui.live.is_some() {
+                "Connect in Accounts when idle"
             } else if !ui.doc.audience.configured() {
                 "Connect in Accounts or simulate"
             } else {

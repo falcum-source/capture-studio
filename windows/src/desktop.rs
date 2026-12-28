@@ -604,6 +604,9 @@ impl Window {
         self.redraw();
     }
     unsafe fn set_output(&mut self, mode: Mode, enabled: bool) {
+        if self.check_scene() {
+            return;
+        }
         let Some(capture) = self.capture.as_mut() else {
             return;
         };
@@ -662,8 +665,7 @@ impl Window {
                 self.monitor = Default::default();
                 self.ui.performance = Default::default();
                 if mode == Mode::Stream {
-                    self.ui.audience.board = c.board();
-                    self.ui.audience.offset = 0;
+                    self.ui.audience.use_board(c.board());
                     self.view_audience();
                 }
                 self.pause_download
@@ -877,6 +879,7 @@ impl Window {
         }
     }
     unsafe fn tick(&mut self) {
+        self.check_scene();
         let pending = self.output_pending();
         if !pending
             && (IsIconic(self.h).as_bool() || (!self.background_status() && !self.focused()))
@@ -917,12 +920,7 @@ impl Window {
             c.update(live, &mut self.ui.performance);
             let audience_changed = streaming != live.active(Mode::Stream);
             if audience_changed {
-                self.ui.audience.board = if live.active(Mode::Stream) {
-                    c.board()
-                } else {
-                    Default::default()
-                };
-                self.ui.audience.offset = 0;
+                self.ui.audience.use_board(c.board());
             }
             self.monitor.sample(&mut self.ui.performance);
             if let Some(note) = c.notes.try_iter().last() {
@@ -1447,7 +1445,55 @@ impl Window {
             keep
         });
     }
+    unsafe fn check_scene(&mut self) -> bool {
+        if self
+            .capture
+            .as_mut()
+            .is_some_and(|c| c.poll_scene(&mut self.ui))
+        {
+            if let Some(preview) = &mut self.preview {
+                preview.select(None);
+            }
+            self.preview_sources.clear();
+            self.persist();
+            self.redraw();
+            return true;
+        }
+        false
+    }
+
     unsafe fn persist(&mut self) {
+        self.persist_scene(None, false);
+    }
+
+    unsafe fn persist_scene(&mut self, mut switch: Option<Switch>, refresh: bool) {
+        // This is the common commit point for clicks, pointer/key release,
+        // native source pickers, and undo/redo. Don't rebuild the video
+        // layers for a chat style, audio, panel, or preview-only change.
+        let changed = self
+            .capture
+            .as_ref()
+            .is_some_and(|c| refresh || c.scene_changed(&self.ui))
+            && !matches!(self.ui.drag, Some(Drag::Source { .. } | Drag::Blur { .. }));
+        if changed {
+            let plan = self.plan();
+            let capture_switch = if self.preview.is_some() {
+                switch.clone()
+            } else {
+                switch.take()
+            };
+            if let Some(capture) = &mut self.capture {
+                if let Err(message) = capture.scene(&mut self.ui, plan, capture_switch) {
+                    switch = None;
+                    self.ui.notice(&message, true);
+                }
+            }
+        }
+        if changed || refresh {
+            if let Some(preview) = &mut self.preview {
+                preview.select(switch);
+            }
+        }
         self.prune_sessions();
         if let Some(c) = &self.capture {
             c.audio(&self.ui.doc);
@@ -1581,7 +1627,7 @@ impl Window {
                 preview.retry_failed();
             }
             self.preview_sources.clear();
-            self.persist();
+            self.persist_scene(None, true);
         }
     }
     unsafe fn browse(&mut self, list: SourceList) {
@@ -1812,34 +1858,14 @@ impl Window {
                 {
                     self.stop_meter();
                 }
-                if old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)) {
-                    let mut switch = before.map(|previous| Switch {
-                        mode: self.ui.doc.transition,
-                        scenes: [previous, Snapshot::new(&self.ui)],
-                    });
-                    if let Some(c) = &self.capture {
-                        // Preview surfaces use premultiplied colours. Capture gets
-                        // its own straight-alpha artwork only when both are on.
-                        let capture_switch = if self.preview.is_some() {
-                            switch.clone()
-                        } else {
-                            switch.take()
-                        };
-                        if let Err(msg) = c.scene(&self.ui, self.plan(), capture_switch) {
-                            switch = None;
-                            if matches!(a, Action::Visible(_)) {
-                                self.ui.reject_visibility();
-                            } else {
-                                self.ui.action(Action::SelectScene(old_scene), "");
-                            }
-                            self.ui.notice(&msg, true);
-                        }
-                    }
-                    if let Some(preview) = &mut self.preview {
-                        preview.select(switch);
-                    }
-                }
-                self.persist();
+                let switch = before.map(|previous| Switch {
+                    mode: self.ui.doc.transition,
+                    scenes: [previous, Snapshot::new(&self.ui)],
+                });
+                self.persist_scene(
+                    switch,
+                    old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)),
+                );
                 if !strong && self.ui.doc.strong {
                     self.model();
                 }
@@ -1866,7 +1892,14 @@ impl Window {
             }
             Effect::ApplySettings => self.apply(),
             Effect::CheckPc => self.check_pc(false),
-            Effect::Redraw => {}
+            Effect::Redraw => {
+                if a == Action::RetryPreview
+                    && matches!(old_page, Page::LayerOptions(_))
+                    && self.ui.can_edit_sources()
+                {
+                    self.persist_scene(None, true);
+                }
+            }
         }
         self.sync_settings();
         if self.ui.page != old_page {
@@ -2059,6 +2092,13 @@ impl Window {
         ) {
             return;
         }
+        if matches!(
+            self.ui.drag,
+            Some(Drag::Source { .. } | Drag::SourceRow { .. } | Drag::Blur { .. })
+        ) {
+            self.cancel_drag();
+            let _ = ReleaseCapture();
+        }
         if let Some(i) = self.ui.doc.target_scene(id) {
             self.act(Action::SelectScene(i));
             return;
@@ -2131,7 +2171,7 @@ impl Window {
         let in_edit = self.fields.contains(&focused);
         if !in_edit
             && self.ui.page == Page::Studio
-            && self.ui.live.is_none()
+            && self.ui.can_edit_sources()
             && GetKeyState(VK_LWIN.0 as i32) >= 0
             && GetKeyState(VK_RWIN.0 as i32) >= 0
         {

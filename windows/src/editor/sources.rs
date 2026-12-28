@@ -4,7 +4,7 @@ impl Editor {
     pub(super) fn editable_blur(&self, index: usize) -> Option<u8> {
         if self.page != Page::SourceEffects(index)
             || self.drag.is_some()
-            || self.live.is_some()
+            || !self.can_edit_sources()
             || self.draft.is_some()
         {
             return None;
