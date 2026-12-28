@@ -199,7 +199,6 @@ struct Window {
     settings: Option<settings::Dialog>,
     sessions: std::collections::HashMap<usize, (Target, Option<browser::Browser>)>,
     preview_sources: Vec<(usize, VideoSource)>,
-    draft_target: Option<Target>,
     targets: Vec<Target>,
     browser_load: Option<std::rc::Rc<browser::Load>>,
     browser_queue: Option<windows::System::DispatcherQueueController>,
@@ -270,7 +269,6 @@ impl Window {
             settings: None,
             sessions: Default::default(),
             preview_sources: vec![],
-            draft_target: None,
             targets: vec![],
             browser_load: None,
             browser_queue: None,
@@ -636,7 +634,7 @@ impl Window {
             self.ui.notice("Could not start the audio meters.", true);
         }
     }
-    unsafe fn meters(&mut self) {
+    unsafe fn meters(&mut self, missed: u64) {
         let peaks = if let Some(meter) = &mut self.meter {
             if let Some(ok) = meter.result() {
                 if self.ui.testing_audio {
@@ -664,10 +662,9 @@ impl Window {
         } else {
             return;
         };
-        if peaks == self.ui.peaks {
+        if !self.ui.update_meters(peaks, missed) {
             return;
         }
-        self.ui.peaks = peaks;
         if !matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
             return;
         }
@@ -682,7 +679,7 @@ impl Window {
         };
         let Some(c) = canvas else { return };
         let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
-        if !surface::meters(hwnd, c, peaks, &mut self.meter_pixels, composed) {
+        if !surface::meters(hwnd, c, self.ui.peaks, &mut self.meter_pixels, composed) {
             self.redraw();
         }
     }
@@ -1158,13 +1155,6 @@ impl Window {
         let Some(doc) = self.ui.draft.as_ref() else {
             return;
         };
-        if self.draft_target.as_ref().is_some_and(|t| !t.available()) {
-            self.ui.notice(
-                "The selected source closed. Choose a new one in Multistream.",
-                true,
-            );
-            return;
-        }
         if doc
             .outputs
             .streams
@@ -1214,17 +1204,6 @@ impl Window {
         }
         let was_strong = self.ui.doc.strong;
         self.ui.doc = self.ui.draft.take().unwrap();
-        if let Some(target) = self.draft_target.take() {
-            if let Some((i, input)) = self.ui.doc.scene().stream_source() {
-                if let Some((id, _)) = &input.session {
-                    self.sessions.insert(*id, (target, None));
-                }
-                self.ui
-                    .select_source(capture_studio::transform::SourceId::Video(i));
-            }
-            self.prune_sessions();
-            self.preview_sources.clear();
-        }
         self.ui.open(Page::Studio);
         self.ui.notice("Settings saved", false);
         if !was_strong && self.ui.doc.strong {
@@ -1261,17 +1240,7 @@ impl Window {
 
     fn set_choices(&mut self, choices: Vec<Target>) {
         self.ui.finding_sources = false;
-        let selected = if self.ui.draft.is_some() {
-            self.draft_target.clone().or_else(|| {
-                self.ui
-                    .doc
-                    .scene()
-                    .stream_source()
-                    .and_then(|(_, v)| self.resolve(v))
-            })
-        } else {
-            self.editing().and_then(|v| self.resolve(v))
-        };
+        let selected = self.editing().and_then(|v| self.resolve(v));
         self.ui.current_target =
             selected.and_then(|current| choices.iter().position(|t| t.same_source(&current)));
         self.ui.targets = choices.iter().map(|t| t.name.clone()).collect();
@@ -1284,17 +1253,6 @@ impl Window {
                 .notice("Source unavailable. Refresh and try again.", true);
             return;
         };
-        if self.ui.draft.is_some() {
-            if self.ui.stage_target(input) {
-                self.draft_target = Some(target);
-            } else {
-                self.ui.notice(
-                    "Could not change the shared source. Check the scene layers.",
-                    true,
-                );
-            }
-            return;
-        }
         let temporary = input.session.is_some();
         if self.ui.select_target(input) {
             if temporary {
@@ -1404,7 +1362,6 @@ impl Window {
             Action::Open(Page::Audience(_) | Page::Obs(_) | Page::Updates)
         ) && self.ui.draft.as_ref().is_some_and(|doc| {
             serde_json::to_string(doc).ok() != serde_json::to_string(&self.ui.doc).ok()
-                || self.draft_target.is_some()
                 || self.pending.iter().any(|key| !key.is_empty())
         }) {
             self.ui
@@ -1562,9 +1519,6 @@ impl Window {
             if let Err(e) = self.hotkeys.sync(self.h, &self.ui.doc) {
                 self.ui.notice(&e, true);
             }
-        }
-        if self.ui.draft.is_none() {
-            self.draft_target = None;
         }
         if let Action::RemoveOutput(i) = a {
             self.pending[i].clear();
@@ -2101,11 +2055,12 @@ pub fn run() -> Result<()> {
                 if let Some(missed) =
                     frames.take(now, window.preview.is_some(), window.meters_active)
                 {
+                    // Submit the bars before polling potentially slow video sources.
+                    if window.meters_active {
+                        window.meters(missed);
+                    }
                     if window.preview.is_some() {
                         window.preview_tick(missed);
-                    }
-                    if window.meters_active {
-                        window.meters();
                     }
                 }
             });

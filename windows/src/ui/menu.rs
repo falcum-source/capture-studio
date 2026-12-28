@@ -86,6 +86,7 @@ impl View<'_> {
             }
             return;
         };
+        let settings = SETTINGS.map(|(label, page, _)| (label, Open(page)));
         let items: &[(&str, Action)] = match index {
             0 => &[
                 ("Open recordings", Action::Recordings),
@@ -129,16 +130,7 @@ impl View<'_> {
                     Open(Audience(crate::audience::Tab::Overlay)),
                 ),
             ],
-            _ => &[
-                ("Preview", Open(Page::View)),
-                ("Recording", Open(Profile(crate::outputs::RECORDING))),
-                ("Multistream", Open(Output)),
-                ("Audio", Open(Audio)),
-                ("Replay", Open(Replay)),
-                ("Keybinds", Open(Keys)),
-                ("Appearance", Open(Page::Appearance)),
-                ("Updates", Open(Updates)),
-            ],
+            _ => &settings,
         };
         let x = 29. + index as f32 * 52.;
         self.popup(rect(x, MENU_HEIGHT, 196., items.len() as f32 * 27. + 6.));

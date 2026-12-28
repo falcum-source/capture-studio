@@ -73,7 +73,7 @@ fn video_pickers_keep_their_filter_and_separate_overlay_limit() {
             ui.targets.push("Test".to_owned());
             ui.render(&mut canvas);
             assert!(ui.area(Action::Target(0)).is_some());
-            assert_eq!(ui.area(Action::ToggleCursor).is_none(), list.video_device());
+            assert!(ui.area(Action::ToggleCursor).is_none());
             ui.action(Action::Close, "");
             assert_eq!(ui.doc.scene().layers.len(), MAX_OVERLAYS + 1);
         }
@@ -209,13 +209,14 @@ fn sheets_intercept_input_and_cancel_is_lossless() {
     ui.render(&mut canvas);
     assert!(ui.area(Action::Field(Field::Key)).is_some());
     assert!(ui.area(Action::Open(Page::AddSource)).is_none());
+    ui.open(Page::Hardware);
     ui.action(Action::Tier(2), "");
     ui.open(Page::Replay);
     ui.action(Action::Replay(7), "");
     ui.open(Page::Audio);
     ui.action(Action::Toggle(Toggle::Mic), "");
     ui.action(Action::Toggle(Toggle::Strong), "");
-    ui.open(Page::Output);
+    ui.open(Page::Hardware);
     ui.action(Action::Tier(0), "");
     let draft = ui.draft.as_ref().unwrap();
     assert_eq!(draft.replay, 3);
@@ -275,8 +276,9 @@ fn horizontal_is_always_present_and_portrait_has_its_own_positions() {
 #[test]
 fn formats_save_independently_and_follow_the_selected_recording() {
     let mut ui = Editor::new(Studio::default());
-    ui.open(Page::Output);
+    ui.open(Page::Hardware);
     ui.action(Action::Tier(2), "");
+    ui.open(Page::Output);
     ui.action(Action::Example, "");
     let draft = ui.draft.as_ref().unwrap();
     assert!(draft.vertical);
@@ -314,9 +316,12 @@ fn checking_is_opt_in_and_review_is_cancellable() {
     let mut ui = Editor::new(Studio::default());
     let mut canvas = Canvas::new(920, 560, 1.);
     ui.open(Page::Output);
-    ui.render(&mut canvas);
-    assert!(ui.area(Action::CheckPc).is_some());
-    assert_eq!(ui.action(Action::CheckPc, ""), Effect::CheckPc);
+    click_setting(&mut ui, &mut canvas, Action::Open(Page::Hardware));
+    assert!(!ui.checking);
+    assert_eq!(
+        click_setting(&mut ui, &mut canvas, Action::CheckPc),
+        Effect::CheckPc
+    );
     assert_eq!(ui.page, Page::Hardware);
     assert!(ui.checking);
     let hw = Hardware {
@@ -331,8 +336,13 @@ fn checking_is_opt_in_and_review_is_cancellable() {
     ui.render(&mut canvas);
     assert_eq!(ui.draft.as_ref().unwrap().tier, 0);
     assert!(ui.area(Action::Recommend).is_some());
-    ui.action(Action::Recommend, "");
+    click_setting(&mut ui, &mut canvas, Action::Recommend);
+    assert_eq!(ui.page, Page::Hardware);
     assert_eq!(ui.draft.as_ref().unwrap().tier, 2);
+    assert_eq!(
+        click_setting(&mut ui, &mut canvas, Action::Apply),
+        Effect::ApplySettings
+    );
     ui.action(Action::Close, "");
     assert_eq!(ui.doc.tier, 0);
 }
@@ -697,27 +707,18 @@ fn preview_uses_saved_options_and_yields_to_capture() {
 }
 
 #[test]
-fn choose_cursor_without_changing_sources_or_preview() {
+fn cursor_setting_belongs_to_preview_and_applies_to_capture_after_save() {
     let mut ui = Editor::new(Studio::read(r#"{"preview":false}"#, || 0));
     assert!(ui.doc.cursor);
-    ui.targets = (0..15).map(|id| format!("Monitor {id}")).collect();
-    ui.open(Page::Targets);
-    let mut c = Canvas::new(920, 560, 1.);
-    ui.render(&mut c);
-    ui.action(Action::MoreTargets(true), "");
-    ui.render(&mut c);
-    for a in [
-        Action::MoreTargets(false),
-        Action::ToggleCursor,
-        Action::MoreTargets(true),
-    ] {
-        let r = ui.area(a).unwrap();
-        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-    }
-    assert_eq!(ui.action(Action::ToggleCursor, ""), Effect::Persist);
-    assert_eq!(ui.page, Page::Targets);
-    assert_eq!(ui.target_offset, 6);
-    let doc = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || 0);
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::View);
+    click_setting(&mut ui, &mut c, Action::ToggleCursor);
+    assert!(ui.doc.cursor);
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Apply),
+        Effect::ApplySettings
+    );
+    let doc = Studio::read(&serde_json::to_string(ui.preview_doc()).unwrap(), || 0);
     assert!(!doc.cursor && !doc.preview);
 }
 
@@ -880,7 +881,6 @@ fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
         assert!(!ui.finding_sources && ui.targets.is_empty());
         ui.targets = (0..14).map(|id| format!("Source {id}")).collect();
         ui.open(Page::Targets);
-        let mut footer = None;
         for (start, forward) in [
             (0, true),
             (6, true),
@@ -891,10 +891,7 @@ fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
         ] {
             ui.render(&mut c);
             assert_eq!(ui.target_offset, start);
-            assert_eq!(
-                *footer.get_or_insert(ui.area(Action::ToggleCursor)),
-                ui.area(Action::ToggleCursor)
-            );
+            assert!(ui.area(Action::ToggleCursor).is_none());
             assert!(ui.area(Action::Browse(list)).is_some());
             assert_eq!(ui.area(Action::MoreTargets(false)).is_some(), start > 0);
             assert_eq!(ui.area(Action::MoreTargets(true)).is_some(), start < 12);
@@ -1161,20 +1158,48 @@ fn studio_meters_follow_enabled_inputs_without_video_or_recording() {
     assert_eq!(ui.peaks, [0, 0]);
     ui.render(&mut canvas);
     for i in 0..2 {
-        // Check the bar and the dB readout above each volume slider.
+        // Only the bar follows the input. The dB label follows the fader.
         let slider = ui.area(Action::Gain(i)).unwrap();
         let y = (slider.cy() - 17.) as u32;
         let x = slider.cx() as u32;
         assert_ne!(active.pixel(x, y), canvas.pixels.pixel(x, y));
         let right = slider.r() as u32;
-        assert!((right - 40..right).any(|x| active.pixel(x, y) != canvas.pixels.pixel(x, y)));
+        for row in y - 6..=y + 6 {
+            for col in right - 50..right + 5 {
+                assert_eq!(active.pixel(col, row), canvas.pixels.pixel(col, row));
+            }
+        }
     }
+
+    let slider = ui.area(Action::Gain(0)).unwrap();
+    assert!(ui.press(Action::Gain(0), slider.cx(), slider.cy()));
+    ui.drag = None;
+    ui.render(&mut canvas);
+    let y = (slider.cy() - 17.) as u32;
+    let right = slider.r() as u32;
+    assert!((right - 50..right).any(|x| active.pixel(x, y) != canvas.pixels.pixel(x, y)));
 
     ui.action(Action::Toggle(Toggle::Device), "");
     mixer.mix(desktop, mic, ui.meter_settings().unwrap());
     assert_eq!(mixer.peaks, [0, 4096]);
     ui.action(Action::Toggle(Toggle::Mic), "");
     assert!(ui.meter_settings().is_none());
+}
+
+#[test]
+fn meter_bars_respond_immediately_and_skip_stale_frames() {
+    let mut ui = Editor::new(Studio::default());
+    assert!(!ui.update_meters([1, 2], 0));
+    assert!(ui.update_meters([32768, 128], 0));
+    assert_eq!(ui.peaks, [32768, 128]);
+    assert!(ui.update_meters([100, 16384], 0));
+    assert_eq!(ui.peaks, [16384, 16384]);
+    assert!(ui.update_meters([100, 16384], 2));
+    assert_eq!(ui.peaks, [2048, 16384]);
+    assert!(ui.update_meters([100, 33], u64::MAX));
+    assert_eq!(ui.peaks, [100, 33]);
+    assert!(ui.update_meters([0, 32], 0));
+    assert_eq!(ui.peaks, [0; 2]);
 }
 
 #[test]
@@ -1189,6 +1214,7 @@ fn meter_strip_updates_match_full_paints() {
         let mut ui = Editor::new(Studio::default());
         ui.doc.mic = true;
         ui.doc.preview = preview;
+        ui.doc.gains = [1, 0];
         ui.preview = Preview::Visible;
         ui.doc.appearance.transparency = 38;
         ui.doc.appearance.rounded_controls = scale > 1.;
@@ -1201,6 +1227,9 @@ fn meter_strip_updates_match_full_paints() {
             ui.peaks = peaks;
             for (i, peak) in peaks.into_iter().enumerate() {
                 let [l, t, r, b] = partial.repaint_meter(i, peak).unwrap();
+                let slider = ui.area(Action::Gain(i)).unwrap();
+                assert!(r as f32 <= (slider.r() - 50.) * scale);
+                assert!((b - t) as f32 <= (9. * scale).ceil());
                 assert!((r - l) * (b - t) < w * h / 20);
                 assert_eq!(partial.repaint_meter(i, peak), None);
             }
@@ -1639,6 +1668,7 @@ fn dual_local_recording_respects_tier_and_removing_the_portrait_canvas() {
     let draft = ui.draft.as_ref().unwrap();
     assert!(draft.vertical);
     assert!(Mode::Record.plan(draft).is_err());
+    ui.open(Page::Hardware);
     ui.action(Action::Tier(1), "");
     let plan = Mode::Record.plan(ui.draft.as_ref().unwrap()).unwrap();
     let groups = plan.groups();
@@ -1856,68 +1886,72 @@ fn click_setting(ui: &mut Editor, canvas: &mut Canvas, a: Action) -> Effect {
 }
 
 #[test]
-fn multistream_shares_one_staged_capture_across_both_canvases() {
-    use capture_studio::editor::SourceList::{Displays, Windows};
-    let mut ui = Editor::new(Studio::read("", || 1));
-    let mut c = Canvas::new(756, 512, 1.);
-    let original = ui.doc.scene().layers.clone();
-    let game = capture_studio::studio::VideoSource {
-        session: Some((1, "Game".into())),
-        name: String::new(),
-        ..input(Windows)
+fn multistream_starts_on_the_current_canvas_and_preserves_the_composed_scene() {
+    use capture_studio::{
+        editor::{Artwork, SourceList::*},
+        live::Mode,
+        studio::Source,
     };
-    ui.open(Page::Output);
-    click_setting(&mut ui, &mut c, Action::AddOutput);
-    assert_eq!(ui.page, Page::Profile(0));
-    click_setting(&mut ui, &mut c, Action::Site(2));
+    let mut doc = Studio::read("", || 1);
+    doc.vertical = true;
+    doc.add_layer(Source::Video(input(Webcams)));
+    doc.add_layer(Source::Text("Score".into()));
+    doc.add_layer(Source::Video(input(Windows)));
+    doc.scene_mut().layers[0].visible = false;
+    doc.scene_mut().layers[3].locked = true;
+    doc.scene_mut().layers[2].positions[1].crop.left = 0.2;
+    doc.normalise();
+    let original = doc.scene().layers.clone();
+    let mut ui = Editor::new(doc);
+    ui.side = 1;
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::View);
     click_setting(&mut ui, &mut c, Action::Open(Page::Output));
-    assert_eq!(
-        click_setting(&mut ui, &mut c, Action::Browse(Windows)),
-        Effect::Targets(Windows)
-    );
-    ui.source_list = Windows;
-    ui.open(Page::Targets);
-    ui.targets.push("Game".into());
-    assert_eq!(
-        click_setting(&mut ui, &mut c, Action::Target(0)),
-        Effect::Target(0)
-    );
-    assert!(ui.stage_target(game.clone()));
-    assert_eq!(ui.page, Page::Output);
-    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
-    assert_eq!(ui.doc.scene().layers, original);
-    click_setting(&mut ui, &mut c, Action::StreamCanvas(true));
-    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
-    assert_eq!(
-        click_setting(&mut ui, &mut c, Action::Browse(Displays)),
-        Effect::Targets(Displays)
-    );
-    ui.source_list = Displays;
-    ui.open(Page::Targets);
-    click_setting(&mut ui, &mut c, Action::Close);
-    assert_eq!(ui.page, Page::Output);
-    assert!(ui.stream_vertical);
-    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
-    click_setting(&mut ui, &mut c, Action::AddOutput);
-    assert_eq!(ui.page, Page::Profile(1));
-    click_setting(&mut ui, &mut c, Action::Site(2));
-    click_setting(&mut ui, &mut c, Action::Open(Page::Output));
-    let draft = ui.draft.as_ref().unwrap();
-    assert!(draft.vertical);
-    assert_eq!(draft.outputs.on_canvas(false).count(), 1);
-    assert_eq!(draft.outputs.on_canvas(true).count(), 1);
-    let groups = draft.groups();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].quality.width, groups[1].quality.height);
-    assert_eq!(groups[0].quality.height, groups[1].quality.width);
+    for (slot, vertical) in [(0, true), (1, false)] {
+        assert_eq!(ui.stream_vertical, vertical);
+        ui.render(&mut c);
+        for source in [Displays, Windows, Devices, Webcams, Browser] {
+            assert!(ui.area(Action::Browse(source)).is_none());
+            assert_eq!(ui.action(Action::Browse(source), ""), Effect::None);
+        }
+        assert_eq!(ui.action(Action::ChangeSource(2), ""), Effect::None);
+        assert!(!ui.select_target(input(Windows)));
+        click_setting(&mut ui, &mut c, Action::AddOutput);
+        assert_eq!(ui.page, Page::Profile(slot));
+        click_setting(&mut ui, &mut c, Action::Site(2));
+        click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+        assert_eq!(
+            ui.preview_doc().outputs.streams[slot].profile.vertical,
+            vertical
+        );
+        assert_eq!(ui.preview_doc().scene().layers, original);
+        assert_eq!(ui.side, 1);
+        click_setting(&mut ui, &mut c, Action::StreamCanvas(false));
+    }
     assert_eq!(
         click_setting(&mut ui, &mut c, Action::Apply),
         Effect::ApplySettings
     );
-    click_setting(&mut ui, &mut c, Action::Close);
-    assert_eq!(ui.preview_doc().scene().layers, original);
-    assert_eq!(ui.doc.outputs.active().count(), 0);
-    assert!(ui.draft.is_none());
+    ui.doc = ui.draft.take().unwrap();
+    ui.open(Page::Studio);
+    let plan = Mode::Stream.plan(&ui.doc).unwrap();
+    assert_eq!(plan.scene().layers, original);
+    assert_eq!(plan.groups().len(), 2);
+    for group in plan.groups() {
+        let q = group.quality;
+        let side = usize::from(q.width < q.height);
+        assert_eq!(group.slots, [1 - side]);
+        let layers = ui.artwork(q.width, q.height, true).unwrap();
+        let [Artwork::Video(3, display), Artwork::Video(2, camera), Artwork::Static(_)] =
+            layers.as_slice()
+        else {
+            panic!("expected display, camera and overlay in canvas order")
+        };
+        assert_eq!(*display, original[3].positions[side]);
+        assert_eq!(*camera, original[2].positions[side]);
+    }
+    ui.open(Page::Output);
+    assert!(ui.stream_vertical);
 }
 
 #[test]
@@ -2004,7 +2038,7 @@ fn three_outputs_fit_one_canvas_without_overlapping_controls() {
         ] {
             let r = ui.area(a).unwrap();
             assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-            assert!(r.b() <= ui.area(Action::CheckPc).unwrap().y);
+            assert!(r.b() <= ui.area(Action::MatchQuality).unwrap().y);
         }
     }
     click_setting(&mut ui, &mut canvas, Action::ConfirmRemoval(Some(2)));
@@ -2014,68 +2048,97 @@ fn three_outputs_fit_one_canvas_without_overlapping_controls() {
 }
 
 #[test]
-fn multistream_changes_only_the_shared_layer_even_in_a_full_scene() {
-    use capture_studio::{
-        editor::SourceList::{Webcams, Windows},
-        studio::{Source, MAX_VIDEOS},
-    };
-    let mut doc = Studio::default();
-    doc.scene_mut().layers[0].positions[1].crop.left = 0.2;
-    for _ in 1..MAX_VIDEOS {
-        doc.add_layer(Source::Video(input(Webcams)));
+fn settings_have_one_control_for_each_shared_preference() {
+    use capture_studio::outputs::RECORDING;
+    let mut ui = Editor::new(Studio::read("", || 1));
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::Output);
+    click_setting(&mut ui, &mut c, Action::Example);
+    let recording = Page::Profile(RECORDING);
+    for page in [
+        Page::View,
+        recording,
+        Page::Output,
+        Page::Profile(0),
+        Page::Audio,
+        Page::Replay,
+        Page::Keys,
+        Page::Appearance,
+        Page::Hardware,
+    ] {
+        ui.open(page);
+        ui.render(&mut c);
+        for (action, owner) in [
+            (Action::Tier(0), Page::Hardware),
+            (Action::Tier(1), Page::Hardware),
+            (Action::Tier(2), Page::Hardware),
+            (Action::CheckPc, Page::Hardware),
+            (Action::ToggleCursor, Page::View),
+            (Action::Toggle(Toggle::Full), recording),
+        ] {
+            assert_eq!(
+                ui.area(action).is_some(),
+                page == owner,
+                "{action:?} on {page:?}"
+            );
+        }
     }
-    doc.add_layer(Source::Text("Score".into()));
-    let mut ui = Editor::new(doc);
-    let original = ui.doc.scene().layers.clone();
-    let i = original.len() - 1;
-    ui.open(Page::Output);
-    let browse = Action::Browse(Windows);
-    assert_eq!(ui.action(browse, ""), Effect::Targets(Windows));
-    ui.open(Page::Targets);
-    ui.source_list = Windows;
-    assert!(ui.stage_target(input(Windows)));
-    let scene = ui.preview_doc().scene();
-    assert_eq!(scene.layers.len(), original.len());
-    assert_eq!(&scene.layers[..i], &original[..i]);
-    assert_eq!(scene.layers[i].positions, original[i].positions);
-    assert_eq!(scene.stream_source(), Some((i, &input(Windows))));
-    ui.action(Action::Close, "");
-    assert_eq!(ui.doc.scene().layers, original);
-
-    ui.doc.scene_mut().layers[i].locked = true;
-    ui.open(Page::Output);
-    assert_eq!(ui.action(browse, ""), Effect::Redraw);
-    assert!(ui.error && ui.message.contains("Unlock"));
-    ui.action(Action::Close, "");
-    ui.doc.scene_mut().layers[i].visible = false;
-    ui.open(Page::Output);
-    assert_eq!(ui.action(browse, ""), Effect::Redraw);
-    assert!(ui.error && ui.message.contains("Remove"));
-    assert!(ui.preview_doc().scene().stream_source().is_none());
+    click_setting(&mut ui, &mut c, Action::Tier(2));
+    click_setting(&mut ui, &mut c, Action::Open(recording));
+    click_setting(&mut ui, &mut c, Action::Toggle(Toggle::Full));
+    click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+    assert_eq!(ui.preview_doc().tier, 2);
+    assert!(!ui.preview_doc().full);
+    click_setting(&mut ui, &mut c, Action::Close);
+    assert_eq!(ui.doc.tier, 1);
+    assert!(ui.doc.full);
 }
 
 #[test]
-fn multistream_adds_one_shared_display_to_an_empty_scene_and_keeps_it_on_restart() {
-    use capture_studio::{editor::SourceList::Displays, studio::Placement};
-    let mut ui = Editor::new(Studio::default());
+fn pc_check_saves_the_studio_tier_without_running_a_probe_or_resetting_custom_outputs() {
+    use capture_studio::outputs::Profile;
+    let mut doc = Studio::read("", || 1);
+    doc.outputs.example();
+    doc.outputs.streams[0].profile.automatic = true;
+    doc.normalise();
+    let custom = doc.outputs.streams[2].clone();
+    let mut ui = Editor::new(doc);
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.open(Page::Menu(4));
+    click_setting(&mut ui, &mut c, Action::Open(Page::Hardware));
+    click_setting(&mut ui, &mut c, Action::Tier(2));
+    assert!(!ui.checking);
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Apply),
+        Effect::ApplySettings
+    );
+    let saved = Studio::read(
+        &serde_json::to_string(ui.preview_doc()).unwrap(),
+        || panic!(),
+    );
+    assert_eq!(saved.tier, 2);
+    assert_eq!(saved.outputs.streams[0].profile, Profile::suggest(2, 2));
+    assert_eq!(saved.outputs.streams[2], custom);
+    assert_eq!(saved.outputs.record, Profile::suggest(0, 2));
+}
+
+#[test]
+fn setting_up_vertical_stream_on_an_empty_canvas_never_adds_a_display() {
+    let mut ui = Editor::new(Studio::read("", || 1));
     ui.doc.scene_mut().layers.clear();
+    let mut c = Canvas::new(756, 512, 1.);
     ui.open(Page::Output);
-    for vertical in [true, false] {
-        ui.action(Action::StreamCanvas(vertical), "");
-        assert_eq!(
-            ui.action(Action::Browse(Displays), ""),
-            Effect::Targets(Displays)
-        );
-        ui.open(Page::Targets);
-        ui.source_list = Displays;
-        assert!(ui.stage_target(input(Displays)));
-        assert_eq!(ui.preview_doc().scene().layers.len(), 1);
-    }
+    click_setting(&mut ui, &mut c, Action::StreamCanvas(true));
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    click_setting(&mut ui, &mut c, Action::Site(1));
     let doc = Studio::read(
         &serde_json::to_string(ui.preview_doc()).unwrap(),
         || panic!(),
     );
-    assert_eq!(doc.scene().stream_source(), Some((0, &input(Displays))));
-    assert_eq!(doc.scene().layers[0].positions, [Placement::FIT; 2]);
+    assert!(doc.scene().layers.is_empty());
+    assert!(doc.vertical && doc.outputs.streams[0].profile.vertical);
+    click_setting(&mut ui, &mut c, Action::Close);
     assert!(ui.doc.scene().layers.is_empty());
+    assert!(!ui.doc.vertical);
+    assert_eq!(ui.doc.outputs.active().count(), 0);
 }
