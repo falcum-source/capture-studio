@@ -288,6 +288,43 @@ impl Motion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameSetting {
+    Effect,
+    Speed,
+    Glow,
+}
+
+impl NameSetting {
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Self::Effect => &EFFECTS,
+            Self::Speed => &["Slow", "Normal", "Fast", "Fastest"],
+            Self::Glow => &GLOWS,
+        }
+    }
+
+    pub fn selected(self, style: &ChatStyle) -> usize {
+        match self {
+            Self::Effect => style.effect,
+            Self::Speed => usize::from(style.speed - 1),
+            Self::Glow => style.glow,
+        }
+    }
+
+    pub(super) fn select(self, style: &mut ChatStyle, index: usize) -> bool {
+        if index >= self.choices().len() || index == self.selected(style) {
+            return false;
+        }
+        match self {
+            Self::Effect => style.effect = index,
+            Self::Speed => style.speed = index as u8 + 1,
+            Self::Glow => style.glow = index,
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Size,
     Weight,
@@ -298,9 +335,6 @@ pub enum Control {
     Shadow,
     Stroke,
     Indicator,
-    Effect,
-    Speed,
-    Glow,
     Readable,
     Uniform,
     Opacity,
@@ -337,9 +371,6 @@ impl ChatStyle {
             Shadow => self.shadow = cycle(self.shadow, SHADOWS.len()),
             Stroke => self.stroke = cycle(self.stroke, STROKES.len()),
             Indicator => self.indicator = cycle(self.indicator, INDICATORS.len()),
-            Effect => self.effect = cycle(self.effect, EFFECTS.len()),
-            Glow => self.glow = cycle(self.glow, GLOWS.len()),
-            Speed => self.speed = self.speed.saturating_add_signed(delta),
             Readable => self.readable = !self.readable,
             Uniform => self.uniform = !self.uniform,
             Opacity => self.opacity = self.opacity.saturating_add_signed(delta * 10),

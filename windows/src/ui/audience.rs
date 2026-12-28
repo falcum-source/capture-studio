@@ -1,5 +1,5 @@
 use super::*;
-use crate::audience::{self, Command as Cmd, Tab, COLOURS, ORIGINS, STYLES};
+use crate::audience::{self, chat::NameSetting, Command as Cmd, Tab, COLOURS, ORIGINS, STYLES};
 
 fn cmd(c: Cmd) -> Action {
     Action::Audience(c)
@@ -903,6 +903,76 @@ impl View<'_> {
             .fit_text(rect(x, y + 380., r.w, 24.), status, 13., false, MUTED);
     }
 
+    fn name_dropdown(&mut self, ui: &Editor, row: Rect, label: &str, field: NameSetting) -> Rect {
+        let area = rect(row.x + 166., row.y, row.w - 166., row.h);
+        let action = cmd(Cmd::NameMenu(field));
+        let expanded = ui.audience.name_menu == Some(field);
+        let selected = field.selected(&ui.doc.audience.chat_style);
+        self.c.text(row.x + 6., area.cy(), label, 13.5, true, WHITE);
+        if expanded || self.over(action) {
+            self.c.border(area, LIGHT, ACCENT);
+        } else {
+            self.c.round(area, LIGHT, 5.);
+        }
+        self.c.text(
+            area.x + 13.,
+            area.cy(),
+            field.choices()[selected],
+            13.5,
+            true,
+            WHITE,
+        );
+        self.c.icon(
+            if expanded { Icon::Up } else { Icon::Down },
+            area.r() - 18.,
+            area.cy(),
+            17.,
+            ACCENT,
+        );
+        self.hit(area, action);
+        area
+    }
+
+    fn name_choices(&mut self, field: NameSetting, area: Rect, selected: usize) {
+        const ROW: f32 = 30.;
+        let choices = field.choices();
+        let list = rect(
+            area.x,
+            area.b() + 4.,
+            area.w,
+            8. + ROW * choices.len() as f32,
+        );
+        self.c.round_alpha(
+            rect(list.x - 2., list.y + 2., list.w + 4., list.h + 3.),
+            0,
+            6.,
+            82,
+            false,
+        );
+        self.c.border(list, 0x26282e, BORDER);
+        self.hit(list, cmd(Cmd::NameDismiss));
+        for (i, label) in choices.iter().enumerate() {
+            let option = rect(list.x + 4., list.y + 4. + ROW * i as f32, list.w - 8., ROW);
+            let action = cmd(Cmd::NamePick(field, i));
+            if i == selected {
+                self.c.round(option, SELECTED, 4.);
+                self.c
+                    .icon(Icon::Check, area.r() - 18., option.cy(), 16., ACCENT);
+            } else if self.over(action) || self.focus == Some(action) {
+                self.c.round(option, LIGHT, 4.);
+            }
+            self.c.text(
+                area.x + 13.,
+                option.cy(),
+                label,
+                13.5,
+                i == selected,
+                if i == selected { ACCENT } else { WHITE },
+            );
+            self.hit(option, action);
+        }
+    }
+
     fn chat_designer(&mut self, ui: &Editor, r: Rect) {
         use audience::chat::{self, Control::*};
         let s = &ui.doc.audience.chat_style;
@@ -1028,20 +1098,29 @@ impl View<'_> {
                 );
             }
             2 => {
-                choice(self, 0, "Animated names", chat::EFFECTS[s.effect], Effect);
-                choice(
-                    self,
-                    1,
-                    "Effect speed",
-                    ["Slow", "Normal", "Fast", "Fastest"][s.speed as usize - 1],
-                    Speed,
-                );
-                choice(self, 2, "Name glow", chat::GLOWS[s.glow], Glow);
+                let mut menu = None;
+                for (i, (field, label)) in [
+                    (NameSetting::Effect, "Animated names"),
+                    (NameSetting::Speed, "Effect speed"),
+                    (NameSetting::Glow, "Name glow"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let area = self.name_dropdown(ui, row(i), label, field);
+                    if ui.audience.name_menu == Some(field) {
+                        menu = Some((field, area));
+                    }
+                }
                 colour(self, 3, "Silk wave base", 2);
                 colour(self, 4, "Silk wave highlight", 3);
                 toggle(self, 5, "Brighten dark chat colours", s.readable, Readable);
                 toggle(self, 6, "One colour for regular names", s.uniform, Uniform);
                 colour(self, 7, "Regular name", 1);
+                // Place list hits last so covered controls never receive the click.
+                if let Some((field, area)) = menu {
+                    self.name_choices(field, area, field.selected(s));
+                }
             }
             4 => {
                 toggle(self, 0, "Animate incoming messages", s.animate, Animate);

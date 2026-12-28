@@ -1,5 +1,5 @@
-use super::{network::Shared, Snapshot, ROWS};
-use crate::editor::{Editor, Effect, Page};
+use super::{chat::NameSetting, network::Shared, Snapshot, ROWS};
+use crate::editor::{Action, Editor, Effect, Page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -15,6 +15,9 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     ChatSection(usize),
+    NameMenu(NameSetting),
+    NamePick(NameSetting, usize),
+    NameDismiss,
     ChatAdjust(super::chat::Control, i8),
     ChatColour(usize),
     ChatPaint(usize),
@@ -61,6 +64,7 @@ pub struct Desk {
     pub(super) listener: Option<super::network::Connection>,
     pub(super) scene_chat: Option<Box<super::preview::SceneChat>>,
     pub chat_section: usize,
+    pub name_menu: Option<NameSetting>,
     pub chat_preview: std::cell::RefCell<super::chat::Preview>,
     pub snapshot: Snapshot,
     pub offset: usize,
@@ -95,8 +99,65 @@ impl Desk {
     }
 }
 impl Editor {
+    pub fn dismiss_name_menu(&mut self) {
+        if let Some(field) = self.audience.name_menu.take() {
+            self.focus = Some(Action::Audience(Command::NameMenu(field)));
+            self.hover = None;
+        }
+    }
+
+    // Arrow keys only move the highlight. Enter/Space activate the focused row.
+    pub fn name_menu_arrow(&mut self, down: bool) -> bool {
+        use Command::{NameMenu, NamePick};
+        if let Some(field) = self.audience.name_menu {
+            let current = match self.focus {
+                Some(Action::Audience(NamePick(f, i))) if f == field => i,
+                _ => field.selected(&self.doc.audience.chat_style),
+            };
+            let next = if down {
+                (current + 1).min(field.choices().len() - 1)
+            } else {
+                current.saturating_sub(1)
+            };
+            self.hover = None;
+            self.focus = Some(Action::Audience(NamePick(field, next)));
+            return true;
+        }
+        if let Some(Action::Audience(NameMenu(field))) = self.focus {
+            self.audience_command(NameMenu(field));
+            return true;
+        }
+        false
+    }
+
     pub fn audience_command(&mut self, cmd: Command) -> Effect {
         use Command::*;
+        let open = self.audience.name_menu;
+        self.dismiss_name_menu();
+        match cmd {
+            NameMenu(field) => {
+                if self.page == Page::Audience(Tab::ChatDesign)
+                    && self.audience.chat_section == 2
+                    && open != Some(field)
+                {
+                    self.audience.name_menu = Some(field);
+                    let index = field.selected(&self.doc.audience.chat_style);
+                    self.focus = Some(Action::Audience(NamePick(field, index)));
+                }
+                return Effect::Redraw;
+            }
+            NamePick(field, index) => {
+                return if open == Some(field)
+                    && field.select(&mut self.doc.audience.chat_style, index)
+                {
+                    Effect::Persist
+                } else {
+                    Effect::Redraw
+                };
+            }
+            NameDismiss => return Effect::Redraw,
+            _ => {}
+        }
         let n = self.audience.kind;
         let current = self.doc.audience.resolve(n);
         let settings = &mut self.doc.audience.overlay;
