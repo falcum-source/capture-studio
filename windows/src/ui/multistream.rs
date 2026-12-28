@@ -229,13 +229,31 @@ impl View<'_> {
         // Keep the entire video profile readable at the smallest window size.
         // On narrow rows the canvas and audio mix share a third line.
         let (cx, cy, audio_x, audio_y) = if roomy {
-            (toggle.x - 99., y, tag + 68., title_y)
+            (toggle.x - 99., y + 13., tag + 68., title_y)
         } else {
             (left + 8., y + 21., left + 92., y + 21.)
         };
         self.c.icon(icon, cx, cy, 17., MUTED);
         self.c.text(cx + 13., cy, layout, 13., false, MUTED);
         self.c.text(audio_x, audio_y, &audio, 12.5, false, MUTED);
+        let delay = if d.delay_seconds == 0 {
+            "Delay off".to_owned()
+        } else {
+            format!("{} s delay", d.delay_seconds)
+        };
+        let delay_x = if roomy {
+            cx - 7.
+        } else {
+            toggle.x - 5. - self.c.measure(&delay, 12.5, true)
+        };
+        self.c.text(
+            delay_x,
+            title_y,
+            &delay,
+            12.5,
+            true,
+            if d.delay_seconds == 0 { MUTED } else { ACCENT },
+        );
         let invalid = d.site == 3 && !valid_server(d.address());
         let sep = if roomy { "  ·  " } else { " · " };
         let quality = if invalid {

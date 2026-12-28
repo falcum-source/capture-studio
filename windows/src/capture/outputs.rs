@@ -1,7 +1,7 @@
 //! A switch replaces just the requested sinks. Keep existing readers, the
 //! audio clock, replay ring and all matching GPU sessions on the video thread.
 use super::*;
-use capture_studio::{media::Fanout, outputs::MAX_FILES, studio::SECONDS};
+use capture_studio::{media::Fanout, outputs::MAX_FILES, rtmp::Delay, studio::SECONDS};
 
 #[derive(Default)]
 pub(super) struct Files {
@@ -45,6 +45,7 @@ impl Active {
 /// files without keeping an empty MP4 and zeroes the endpoint keys.
 pub(super) struct Prepared {
     targets: [Option<Endpoint>; SLOTS],
+    delays: [Option<Delay>; SLOTS],
     movies: Vec<Option<Recorder>>,
 }
 impl Prepared {
@@ -55,8 +56,11 @@ impl Prepared {
         next: &Active,
         doc: &Studio,
     ) -> Result<Self, String> {
-        let targets = if old.network.is_none() && next.network.is_some() {
-            routes(doc, crate::secrets::read)?
+        let (targets, delays) = if old.network.is_none() && next.network.is_some() {
+            (
+                routes(doc, crate::secrets::read)?,
+                Delay::prepare(dir, doc)?,
+            )
         } else {
             Default::default()
         };
@@ -66,7 +70,11 @@ impl Prepared {
         } else {
             Vec::new()
         };
-        Ok(Self { targets, movies })
+        Ok(Self {
+            targets,
+            delays,
+            movies,
+        })
     }
 }
 
@@ -214,6 +222,7 @@ impl Workers {
             .collect();
         let Prepared {
             mut targets,
+            mut delays,
             movies,
         } = prepared;
         if let Some(files) = &next.files {
@@ -236,14 +245,24 @@ impl Workers {
                     for &slot in &g.slots {
                         let target = targets[slot].take().ok_or("Stream target is missing.")?;
                         let d = &doc.outputs.streams[slot];
-                        let rx =
-                            queue.add_routed(network.stats[slot].clone(), d.track, d.vod_track());
+                        let delay = delays[slot].take();
+                        if d.delay_seconds != 0 && delay.is_none() {
+                            return Err(
+                                "Missing stream delay buffer. Start streaming again.".into()
+                            );
+                        }
+                        let rx = queue.subscribe(
+                            network.stats[slot].clone(),
+                            d.track,
+                            d.vod_track(),
+                            delay.is_some(),
+                        );
                         let net = network.clone();
                         let q = g.quality;
                         let (start, ready) = bounded(1);
                         self.start("stream", move || {
                             if ready.recv().is_ok() {
-                                stream(target, slot, q, rx, net);
+                                stream(target, slot, q, rx, net, delay);
                             }
                         })?;
                         triggers.push(start);

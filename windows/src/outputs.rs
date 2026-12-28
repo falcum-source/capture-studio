@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub const SLOTS: usize = 3;
 pub const RECORDING: usize = SLOTS;
 pub const MAX_FILES: usize = SLOTS + 1;
+pub const MAX_DELAY_SECONDS: u32 = 600;
 
 /// High-motion 1440p60 presets. Keep saved manual rates and custom server
 /// budgets intact. Network presets are applied only on explicit selection.
@@ -115,6 +116,8 @@ pub struct Destination {
     pub codec: Codec,
     pub site: usize,
     pub paused: bool,
+    /// Applied after encoding, independently of other outputs and local files.
+    pub delay_seconds: u32,
     // Existing slots keep their Credential Manager entry. Reusing an empty
     // slot creates a new identity so a removed channel can never go live.
     pub key_id: Option<u64>,
@@ -308,6 +311,7 @@ impl Outputs {
                 d.site = 0;
             }
             d.codec = d.video_codec();
+            d.delay_seconds = d.delay_seconds.min(MAX_DELAY_SECONDS);
             if d.track >= TRACKS {
                 d.track = 0;
             }
@@ -355,6 +359,7 @@ impl Outputs {
                 codec: Codec::H264,
                 site,
                 paused: false,
+                delay_seconds: 0,
                 track: 0,
                 vod: None,
                 key_id: None,

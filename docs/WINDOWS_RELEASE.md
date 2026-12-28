@@ -1,8 +1,21 @@
-# Capture Studio 0.1.61 for Windows
+# Capture Studio 0.1.62 for Windows
 
 - **Chat** in the live toolbar opens the private feed. New messages appear on visible chat overlays. Connecting Streamer.bot or a Twitch account no longer hides chat when streaming two YouTube outputs.
 - During a Twitch simulcast, **Chat preview only · Filtering** lets you review the sharing setting. Combined overlays stay private unless you allow them.
 - Edit either canvas while streaming, recording or buffering replays. Move, resize, crop, reorder, add or change sources. Release the mouse or arrow key to apply adjustments to active outputs. **Ctrl+Z** undoes a change on air.
+
+### Also included from 0.1.61
+
+- Open **Settings → Multistream → Edit** beside any destination. Under **Stream delay (seconds)** choose **Off**, **10**, **30** or **60**, or type **1–600**. Click **Save settings**.
+- Set delays independently for Twitch, YouTube and custom RTMP outputs. The destination list shows each saved delay. **Performance** shows a countdown while each output buffers.
+- Audio and video are delayed together. Local recording and replay stay current. Existing outputs have delay off by default.
+- **End stream** discards unsent footage. To show the whole ending, leave a closing scene up for the longest delay plus a few seconds.
+
+### Also included from 0.1.60
+
+- **Browser** sources now reopen web links by default after you restart Capture Studio. Windows protects the link, custom CSS and page settings for your account.
+- If an older version lost a link, choose **⋯ → Change source**, paste the link again and click **Apply** with **Reopen on startup** on.
+- Turn off **Reopen on startup** for a temporary source. Editing the address or switching between a web page and a local HTML file keeps your choice.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

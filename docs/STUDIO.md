@@ -97,7 +97,7 @@ With the preview on, click a layer in **Sources** or on the canvas. The three do
 
 Each scene saves separate wide and vertical layouts. Recordings, replays and streams use the layout for their output. Once streaming, recording or replay buffering has started, you can still select, add, change, hide, reorder or remove sources. Adjust either canvas with the same controls and shortcuts you use before going live. Source editing pauses briefly when starting, switching or finishing outputs.
 
-**Changes go on air.** While you drag a source, crop handle or blur slider, the preview shows your adjustment. Release the mouse or arrow key to apply the change to active outputs. Other edits take effect as soon as you confirm them. Undo and redo also update active outputs. Selection outlines and handles stay in the editor. A monitor capture can still show the studio window itself.
+**Changes go on air.** While you drag a source, crop handle or blur slider, the preview shows your adjustment. Release the mouse or arrow key to apply the change to active outputs. Other edits take effect as soon as you confirm them. Undo and redo also update active outputs. Viewers on a delayed destination see edits after its configured delay. Selection outlines and handles stay in the editor. A monitor capture can still show the studio window itself.
 
 ## Windows layout check
 
@@ -309,6 +309,16 @@ If replay fails while a full recording is active, the studio keeps writing the f
 New Windows recordings and replays get a duration and seek index as they finish. Stop capture and wait for the save message before opening the MP4. Play it in Media Player and drag the progress bar halfway through and near the end. Audio and video should resume together.
 
 For a file made with an earlier Capture Studio build, open **Settings → Replay → Fix MP4 timeline**. Pick the original MP4 and wait for **Saved Repaired-…**. Open the new file beside the original. It needs room for a second copy, keeps the encoded video and audio unchanged, and leaves the original alone. The button shows the percentage copied. To stop, choose **Cancel repair**. Closing the studio cancels an unfinished copy. If the last sample was cut short, the app saves the complete samples and tells you what it skipped. It cannot replace missing video or fix unrelated MP4s.
+
+## Delay a stream
+
+1. Before going live, open **Settings → Multistream** and click **Edit** beside a destination.
+2. In the lower right, under **Stream delay (seconds)**, choose **10**, **30** or **60**, or type a whole number from **1** to **600**. Choose **Off** or enter **0** for no added delay. Existing destinations start with delay off.
+3. Click **Outputs** to review each delay. For example, set Twitch to 30 seconds and leave YouTube off to send YouTube immediately. To delay all destinations, set the same value on each one. Click **Save settings**.
+
+The countdown starts as Capture Studio buffers that output. **Performance** shows the time left for each destination. The app connects after the countdown, so the service's own connection and playback time can add to the delay. Video, live audio and Twitch VOD audio stay together. Preview, recording and replay stay current.
+
+**End stream discards anything still waiting to go out.** To show the entire ending, keep a closing scene on screen for the longest delay plus a few extra seconds before ending the stream. Each delay uses a temporary file in your recording folder. If buffering fails, the affected stream stops to prevent sending anything early.
 
 ## Stream to multiple destinations
 

@@ -569,7 +569,7 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
                 32,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )?;
-            let value = if field == Field::Bitrate {
+            let value = if matches!(field, Field::Bitrate | Field::StreamDelay) {
                 w!("24000")
             } else {
                 w!("Test")

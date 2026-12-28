@@ -428,6 +428,7 @@ impl Capture {
                 let stats = &network.stats[slot];
                 t.active = true;
                 t.connected = stats.live.load(Relaxed);
+                t.delay_left = stats.delay_left.load(Relaxed);
                 t.failure = network.failures[slot].get().copied();
                 if t.failure.is_some() {
                     t.connected = false;
@@ -903,17 +904,24 @@ fn stream(
     q: capture_studio::studio::Quality,
     rx: Receiver<capture_studio::media::Packet>,
     network: Arc<Network>,
+    delay: Option<capture_studio::rtmp::Delay>,
 ) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
     let stats = &network.stats[slot];
     let stop = &network.stop;
-    let result = target.publish_with_retries(q, &rx, stats, stop, |attempt, error| {
-        if let Ok(mut retry) = network.retries[slot].lock() {
-            *retry = Some((attempt, error));
-        }
-    });
+    let publish = |packets: &Receiver<_>| {
+        target.publish_with_retries(q, packets, stats, stop, |attempt, error| {
+            if let Ok(mut retry) = network.retries[slot].lock() {
+                *retry = Some((attempt, error));
+            }
+        })
+    };
+    let result = match delay {
+        Some(delay) => delay.run(&rx, stats, stop, publish),
+        None => publish(&rx),
+    };
     if let Ok(mut retry) = network.retries[slot].lock() {
         *retry = None;
     }

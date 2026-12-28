@@ -1,8 +1,10 @@
 //! Outbound RTMP/RTMPS. H.264 + AAC uses legacy FLV tags. YouTube can
 //! additionally publish AV1 and HEVC with Enhanced RTMP video headers.
+mod delay;
 mod failure;
 mod wire;
 
+pub use delay::Delay;
 pub use failure::PublishError;
 use failure::Stage;
 

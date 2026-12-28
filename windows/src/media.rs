@@ -43,6 +43,7 @@ pub struct Counters {
     pub replay_failed: AtomicBool,
     pub exporting: AtomicBool,
     pub live: AtomicBool,
+    pub delay_left: AtomicU64,
     pub failed: AtomicBool,
     pub rate_refusals: AtomicU64,
 }
@@ -80,6 +81,7 @@ struct Sink {
     tx: Sender<Packet>,
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
+    spooling: bool,
     waiting: bool,
     config_failed: bool,
 }
@@ -123,6 +125,17 @@ impl Fanout {
         track: usize,
         vod: Option<usize>,
     ) -> Receiver<Packet> {
+        self.subscribe(stats, track, vod, false)
+    }
+    /// A delayed input starts collecting before RTMP connects, and continues
+    /// through reconnects. Only the downstream socket queue waits for live.
+    pub fn subscribe(
+        &mut self,
+        stats: Arc<Counters>,
+        track: usize,
+        vod: Option<usize>,
+        spooling: bool,
+    ) -> Receiver<Packet> {
         let (tx, rx) = bounded(36);
         self.sinks.push(Sink {
             track,
@@ -130,6 +143,7 @@ impl Fanout {
             tx,
             stats,
             outstanding: Default::default(),
+            spooling,
             waiting: true,
             config_failed: false,
         });
@@ -195,7 +209,7 @@ impl Fanout {
         let mut shared = None;
         let mut sent = 0;
         for s in &mut self.sinks {
-            if !s.stats.live.load(Relaxed) || s.stats.failed.load(Relaxed) {
+            if (!s.spooling && !s.stats.live.load(Relaxed)) || s.stats.failed.load(Relaxed) {
                 continue;
             }
             // The very same AAC packet may be live on one connection,

@@ -290,6 +290,11 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
                 Action::Site(3),
                 Action::Field(Field::Key),
                 Action::Field(Field::Bitrate),
+                Action::Field(Field::StreamDelay),
+                Action::StreamDelay(0),
+                Action::StreamDelay(10),
+                Action::StreamDelay(30),
+                Action::StreamDelay(60),
                 Action::Orientation(false),
                 Action::Orientation(true),
                 Action::Resolution(720),
@@ -404,4 +409,80 @@ fn pc_check_matches_a_custom_recording_only_to_the_right_codec() {
     assert_eq!(suggested.outputs.local_codec(), Codec::Av1);
     doc.outputs.record_codec = Codec::Hevc;
     assert!(check(gpu, &doc, supports).suggestion.is_none());
+}
+
+#[test]
+fn delay_is_saved_per_destination_and_never_changes_the_encoder_or_local_files() {
+    use capture_studio::editor::{Action, Editor, Field, Page};
+    let mut doc = youtube();
+    doc.outputs.streams[1] = doc.outputs.streams[0].clone();
+    let mut legacy = serde_json::to_value(&doc).unwrap();
+    legacy["outputs"]["streams"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("delay_seconds");
+    let mut ui = Editor::new(Studio::read(&legacy.to_string(), || panic!()));
+    ui.open(Page::Profile(0));
+    assert_eq!(ui.edit_value(Field::StreamDelay), "0");
+    ui.action(Action::StreamDelay(30), "");
+    for value in ["", "-1", "3.5", "601", "1:30", "99999999999"] {
+        assert!(ui.set_stream_delay(value).is_err());
+        assert_eq!(ui.edit_value(Field::StreamDelay), "30");
+    }
+    ui.set_stream_delay("47").unwrap();
+    ui.action(Action::Open(Page::Output), "");
+    ui.action(Action::Open(Page::Profile(1)), "");
+    assert_eq!(ui.edit_value(Field::StreamDelay), "0");
+    ui.set_stream_delay("600").unwrap();
+    let saved = Studio::read(
+        &serde_json::to_string(ui.preview_doc()).unwrap(),
+        || panic!(),
+    );
+    assert_eq!(
+        saved.outputs.streams.each_ref().map(|d| d.delay_seconds),
+        [47, 600, 0]
+    );
+    assert_eq!(saved.groups(), doc.groups());
+    assert_eq!(
+        saved.outputs.recording_formats(),
+        doc.outputs.recording_formats()
+    );
+    assert_eq!(
+        Mode::Record.plan(&saved).unwrap().outputs.active().count(),
+        0
+    );
+    ui.action(Action::StreamDelay(0), "");
+    assert_eq!(ui.edit_value(Field::StreamDelay), "0");
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.outputs.streams[0].delay_seconds, 0);
+}
+
+#[test]
+fn buffered_destinations_are_not_counted_as_live_until_connected() {
+    let mut doc = youtube();
+    doc.outputs.streams[1] = doc.outputs.streams[0].clone();
+    let mut live = Live::new(Mode::Stream, &doc);
+    live.started = true;
+    let mut report = Performance::default();
+    for target in &mut report.targets[..2] {
+        target.active = true;
+        target.delay_left = 30;
+        target.kbps = 9000;
+    }
+    live.update_outputs(&report);
+    assert_eq!(
+        (live.label(), live.connected, live.kbps),
+        ("Buffering delay", 0, 0)
+    );
+    report.targets[0].delay_left = 0;
+    report.targets[0].connected = true;
+    live.update_outputs(&report);
+    assert_eq!(
+        (live.label(), live.connected, live.kbps, live.delay_left),
+        ("Live", 1, 9000, 30)
+    );
+    report.targets[1].delay_left = 0;
+    report.targets[1].connected = true;
+    live.update_outputs(&report);
+    assert_eq!((live.connected, live.kbps, live.delay_left), (2, 18000, 0));
 }

@@ -109,6 +109,7 @@ pub enum Field {
     CropRight,
     CropBottom,
     Bitrate,
+    StreamDelay,
 }
 impl Field {
     pub const TRANSFORM: [Self; 8] = [
@@ -221,6 +222,7 @@ pub enum Action {
     Resolution(u32),
     Fps(u32),
     Bitrate(i32),
+    StreamDelay(u32),
     SuggestedBitrate,
     Automatic,
     Follow(Option<usize>),
@@ -971,6 +973,20 @@ impl Editor {
         }
         Ok(())
     }
+    pub fn set_stream_delay(&mut self, input: &str) -> Result<(), &'static str> {
+        let (Some(slot), Some(doc)) = (self.slot(), self.draft.as_mut()) else {
+            return Ok(());
+        };
+        let value = input.trim();
+        doc.outputs.streams[slot].delay_seconds = value
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| {
+                n <= crate::outputs::MAX_DELAY_SECONDS && value.bytes().all(|c| c.is_ascii_digit())
+            })
+            .ok_or("Enter a delay from 0 to 600 seconds. Use 0 for off.")?;
+        Ok(())
+    }
     pub fn edit_value(&self, field: Field) -> String {
         match field {
             Field::Server if self.page == Page::Audience(crate::audience::Tab::Accounts) => {
@@ -993,6 +1009,14 @@ impl Editor {
                 })
                 .unwrap_or_default(),
             Field::Key => String::new(),
+            Field::StreamDelay => self
+                .slot()
+                .map(|i| {
+                    self.preview_doc().outputs.streams[i]
+                        .delay_seconds
+                        .to_string()
+                })
+                .unwrap_or_default(),
             Field::Bitrate => self
                 .slot()
                 .map(|i| {
@@ -1744,6 +1768,18 @@ impl Editor {
                     return Effect::None;
                 };
                 output.codec = codec;
+            }
+            StreamDelay(seconds) => {
+                let Page::Profile(i @ 0..=2) = self.page else {
+                    return Effect::None;
+                };
+                if !draft
+                    || doc.outputs.streams[i].site == 0
+                    || seconds > crate::outputs::MAX_DELAY_SECONDS
+                {
+                    return Effect::None;
+                }
+                doc.outputs.streams[i].delay_seconds = seconds;
             }
             Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | SuggestedBitrate | Automatic => {
                 if let Page::Profile(i) = self.page {

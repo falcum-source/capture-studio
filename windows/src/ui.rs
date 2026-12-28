@@ -185,6 +185,9 @@ impl View<'_> {
                 "    ·    {} of {} connected",
                 live.connected, live.outputs
             ));
+            if live.delay_left > 0 {
+                info.push_str(&format!("    ·    Delay {} s left", live.delay_left));
+            }
         }
         if live.active(Mode::Stream) {
             if let Some(total) = ui.audience.snapshot.viewers() {

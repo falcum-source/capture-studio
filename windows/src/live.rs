@@ -47,6 +47,7 @@ pub struct Live {
     pub hot: bool,
     pub outputs: usize,
     pub connected: usize,
+    pub delay_left: u64,
     pub failed: usize,
     pub services: [&'static str; SLOTS],
     failure: Option<(usize, PublishError)>,
@@ -73,6 +74,7 @@ impl Live {
             hot: false,
             outputs: plan.outputs.active().count(),
             connected: 0,
+            delay_left: 0,
             failed: 0,
             services: plan.outputs.streams.each_ref().map(|d| SITES[d.site]),
             failure: None,
@@ -142,6 +144,7 @@ impl Live {
     }
     pub fn update_outputs(&mut self, report: &Performance) {
         self.connected = 0;
+        self.delay_left = 0;
         self.failed = 0;
         self.failure = None;
         self.retry = None;
@@ -153,6 +156,8 @@ impl Live {
             } else if d.connected {
                 self.connected += 1;
                 self.kbps += d.kbps;
+            } else if d.delay_left > 0 {
+                self.delay_left = self.delay_left.max(d.delay_left);
             } else if let Some((attempt, error)) = d.retry {
                 self.retry.get_or_insert((i, attempt, error));
             }
@@ -190,6 +195,7 @@ impl Live {
                 Mode::Record => "Recording",
                 Mode::Buffer => "Replay buffer",
                 Mode::Stream if self.failed == self.outputs => "Stream stopped",
+                Mode::Stream if self.connected == 0 && self.delay_left > 0 => "Buffering delay",
                 Mode::Stream if self.connected == 0 => "Connecting",
                 Mode::Stream => "Live",
             }
