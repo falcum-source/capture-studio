@@ -596,12 +596,16 @@ fn run(
                         .try_send("This GPU can’t blend these scenes. Switched with Cut.".into());
                 }
             }
-            transition = switch.map(Timeline::new);
+            transition = switch.map(|s| Timeline::new(s, transition.as_ref()));
             changed = true;
         }
         if let Some(tile) = banners.as_ref().and_then(|r| r.try_recv().ok()) {
             for video in &mut videos {
-                if video.audience(tile.clone()).is_err() && !audience_warning {
+                if video
+                    .audience(tile.clone(), transition.as_ref().map(|t| &t.switch))
+                    .is_err()
+                    && !audience_warning
+                {
                     audience_warning = true;
                     let _=state.notes.try_send("This GPU can’t add chat on every output. The private feed stays available.".into());
                 }

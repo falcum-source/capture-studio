@@ -322,12 +322,6 @@ impl Processor {
                 if used >= self.max_inputs as usize {
                     return Err(E_NOTIMPL.into());
                 }
-                let rect = |[left, top, right, bottom]: [i32; 4]| RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                };
                 let mut view = self.upload(&tile.bitmap, rect(dest))?;
                 view.source = rect(source);
                 self.layers[i] = Some(view);
@@ -426,12 +420,7 @@ impl Processor {
             };
             let mut artwork = Vec::with_capacity(snapshot.planes.len());
             for plane in &snapshot.planes {
-                let bitmap = match plane.layer.source {
-                    Source::Audience(feed) => {
-                        tiles.as_ref().and_then(|t| t.get(feed)).map(|t| &t.bitmap)
-                    }
-                    _ => plane.art.as_ref().map(|(p, _)| p),
-                };
+                let bitmap = plane.art.as_ref().map(|(p, _)| p);
                 artwork.push(bitmap.map(|p| self.upload(p, full)).transpose()?);
             }
             Ok(Surface {
@@ -441,7 +430,30 @@ impl Processor {
             })
         };
         let surfaces = [surface(&switch.scenes[0])?, surface(&switch.scenes[1])?];
-        self.mix = Some(Mix { surfaces, tiles });
+        self.mix = Some(Mix {
+            surfaces,
+            tiles: None,
+        });
+        self.switch_tiles(switch, tiles)
+    }
+
+    pub fn switch_tiles(&mut self, switch: &Switch, tiles: crate::watch::Banner) -> Result<()> {
+        let Some(mut mix) = self.mix.take() else {
+            return Ok(());
+        };
+        for (surface, scene) in mix.surfaces.iter_mut().zip(&switch.scenes) {
+            for (view, plane) in surface.artwork.iter_mut().zip(&scene.planes) {
+                if let Source::Audience(feed) = plane.source {
+                    *view = tiles
+                        .as_ref()
+                        .and_then(|t| t.get(feed))
+                        .map(|tile| self.upload(&tile.bitmap, surface.input.dest))
+                        .transpose()?;
+                }
+            }
+        }
+        mix.tiles = tiles;
+        self.mix = Some(mix);
         Ok(())
     }
 
@@ -523,7 +535,7 @@ impl Processor {
             let mut batch = Batch::new();
             for (plane, view) in switch.scenes[i].planes.iter().zip(&surface.artwork).rev() {
                 let frame = |aspect| plane.frame(side, canvas, aspect, t);
-                if plane.layer.video().is_some() {
+                if matches!(plane.source, Source::Video(_)) {
                     if let Some(screen) = tracks
                         .iter()
                         .find(|track| track.contains(i, plane.index))
@@ -532,7 +544,7 @@ impl Processor {
                         self.video(&mut batch, screen, frame)?;
                     }
                 } else if let Some(view) = view {
-                    let frame = match plane.layer.source {
+                    let frame = match plane.source {
                         Source::Audience(feed) => {
                             let Some(tile) = mix.tiles.as_ref().and_then(|tiles| tiles.get(feed))
                             else {

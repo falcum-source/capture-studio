@@ -95,7 +95,7 @@ fn fade_keeps_both_layouts_fixed_and_blends_complete_scenes_on_the_clock() {
             plane.frame(0, stage, 1.5, 1.)
         );
     }
-    let mut timeline = Timeline::new(fade);
+    let mut timeline = Timeline::new(fade, None);
     let now = Instant::now();
     for (ms, expected) in [(0, 0.), (100, 0.15625), (200, 0.5), (400, 1.), (2000, 1.)] {
         assert_eq!(
@@ -115,7 +115,7 @@ fn cold_input_cannot_stall_switch_and_hidden_sources_are_excluded() {
     let plane = &effect.scenes[0].planes[0];
     let stage = rect(0., 0., 1280., 720.);
     assert_eq!(plane.frame(0, stage, 16. / 9., 0.5).full, stage);
-    let mut timeline = Timeline::new(effect);
+    let mut timeline = Timeline::new(effect, None);
     let now = Instant::now();
     assert_eq!(timeline.sample(now, false), 0.);
     assert_eq!(timeline.sample(now + Duration::from_millis(300), false), 0.);
@@ -186,4 +186,17 @@ fn scene_selector_is_clickable_while_idle_or_live_and_remembers_the_mode() {
         assert_eq!(restored.transition, Transition::Cut);
         assert_eq!(restored.active, 9);
     }
+}
+
+#[test]
+fn rapid_reverse_starts_at_the_current_frame() {
+    let mut ui = studio();
+    let mut first = Timeline::new(switch(&mut ui, Transition::Move), None);
+    let start = Instant::now();
+    first.sample(start, true);
+    let t = first.sample(start + Duration::from_millis(100), true);
+    let mut back = Timeline::new(switch(&mut ui, Transition::Move), Some(&first));
+    let now = Instant::now();
+    assert!((back.sample(now, true) - (1. - t)).abs() < 0.005);
+    assert_eq!(back.sample(now + Duration::from_millis(100), true), 1.);
 }

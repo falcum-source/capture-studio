@@ -153,7 +153,7 @@ impl Preview {
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
-        self.end_animation();
+        let previous = self.animation.take();
         let mut switch = self.pending.take();
         ui.video_status.fill(VideoStatus::Opening);
         for &i in &plan.missing {
@@ -184,7 +184,7 @@ impl Preview {
             }
         }
         self.layout = None;
-        self.animation = switch.map(Animation::new);
+        self.animation = switch.map(|s| Animation::new(s, previous.as_ref()));
     }
 
     /// Keep updating healthy inputs while an unavailable input backs off.

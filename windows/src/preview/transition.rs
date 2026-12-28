@@ -41,9 +41,9 @@ fn transform(r: Rect, width: f32, height: f32) -> Matrix3x2 {
 }
 
 impl Animation {
-    pub(super) fn new(switch: Switch) -> Self {
+    pub(super) fn new(switch: Switch, previous: Option<&Self>) -> Self {
         Self {
-            time: Timeline::new(switch),
+            time: Timeline::new(switch, previous.map(|p| &p.time)),
             tree: None,
         }
     }
@@ -79,9 +79,11 @@ impl Animation {
 
 impl Preview {
     pub fn select(&mut self, switch: Option<Switch>) {
-        self.end_animation();
         // Two hotkeys can arrive before the first WM_PAINT reconciles inputs.
         self.pending = if self.pending.is_some() { None } else { switch };
+        if self.pending.is_none() {
+            self.end_animation();
+        }
     }
 
     pub fn pending(&self) -> bool {
@@ -133,7 +135,7 @@ impl Preview {
             return Ok(false);
         };
         if ui.page != Page::Studio
-            || ui.selected.is_some()
+            || ui.selection() != 0
             || ui.simulation.is_some()
             || ui.doc.active != animation.time.switch.scenes[1].scene
         {

@@ -3,11 +3,11 @@
 use crate::{
     draw::{rect, Rect},
     editor::Editor,
-    studio::{Layer, Placement, Source},
+    studio::{Placement, Source},
     transform::Frame,
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +19,8 @@ pub enum Transition {
     Cut = 0,
 }
 
+const DURATION: Duration = Duration::from_millis(400);
+
 impl Transition {
     pub const ALL: [Self; 3] = [Self::Cut, Self::Fade, Self::Move];
 
@@ -27,14 +29,14 @@ impl Transition {
         if self == Self::Cut {
             return 1.;
         }
-        let t = (elapsed.as_secs_f32() / 0.4).min(1.);
+        let t = (elapsed.as_secs_f32() / DURATION.as_secs_f32()).min(1.);
         t * t * (3. - 2. * t)
     }
 }
 
 pub struct Plane {
     pub index: usize,
-    pub layer: Layer,
+    pub source: Source,
     // Uncropped, so a change of crop can reveal previously hidden pixels.
     pub art: Option<(Pixmap, f32)>,
     start: [Placement; 2],
@@ -44,7 +46,7 @@ pub struct Plane {
 impl Plane {
     pub fn frame(&self, side: usize, stage: Rect, aspect: f32, t: f32) -> Frame {
         let resolve = |p: Placement| {
-            if self.layer.video().is_some() {
+            if matches!(self.source, Source::Video(_)) {
                 p.video_frame(stage, aspect)
             } else {
                 p.frame(stage, aspect, false)
@@ -103,7 +105,7 @@ impl Snapshot {
             };
             planes.push(Plane {
                 index,
-                layer: layer.clone(),
+                source: layer.source.clone(),
                 art,
                 start: layer.positions,
                 end: layer.positions,
@@ -133,7 +135,7 @@ impl Switch {
         for dst in &mut after.planes {
             let Some(src) = before.planes.iter_mut().find(|src| {
                 !used[src.index]
-                    && match (&src.layer.source, &dst.layer.source) {
+                    && match (&src.source, &dst.source) {
                         (Source::Video(_), Source::Video(_)) => same_reader(src.index, dst.index),
                         (a, b) => a == b,
                     }
@@ -151,27 +153,39 @@ impl Switch {
 /// An unavailable device must never prevent the switch from finishing.
 pub struct Timeline {
     pub switch: Switch,
-    opened: std::time::Instant,
-    started: Option<std::time::Instant>,
+    opened: Instant,
+    started: Option<Instant>,
+    elapsed: Duration,
 }
 
 impl Timeline {
-    pub fn new(switch: Switch) -> Self {
+    pub fn new(switch: Switch, previous: Option<&Self>) -> Self {
+        let opened = Instant::now();
+        // Reversing the same switch halfway through should retrace the path
+        // from the last displayed position, not snap to the far endpoint.
+        let reverse = previous.filter(|last| {
+            switch.mode == last.switch.mode
+                && switch.scenes[0].scene == last.switch.scenes[1].scene
+                && switch.scenes[1].scene == last.switch.scenes[0].scene
+        });
+        let elapsed = reverse.map_or(Duration::ZERO, |last| DURATION.saturating_sub(last.elapsed));
         Self {
             switch,
-            opened: std::time::Instant::now(),
-            started: None,
+            opened,
+            started: reverse.map(|_| opened),
+            elapsed,
         }
     }
 
-    pub fn sample(&mut self, now: std::time::Instant, ready: bool) -> f32 {
+    pub fn sample(&mut self, now: Instant, ready: bool) -> f32 {
         if self.started.is_none()
             && !ready
             && now.duration_since(self.opened) < Duration::from_millis(250)
         {
             return 0.;
         }
-        let start = *self.started.get_or_insert(now);
-        self.switch.mode.progress(now.duration_since(start))
+        let last = self.started.replace(now).unwrap_or(now);
+        self.elapsed = (self.elapsed + now.duration_since(last)).min(DURATION);
+        self.switch.mode.progress(self.elapsed)
     }
 }

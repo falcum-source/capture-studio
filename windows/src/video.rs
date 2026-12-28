@@ -27,6 +27,7 @@ pub struct Video {
     gpu: Processor,
     layer: Arc<[Artwork]>,
     tile: crate::watch::Banner,
+    streaming: bool,
     q: Quality,
     interval: u64,
     next: u64,
@@ -87,6 +88,7 @@ impl Video {
             gpu,
             layer,
             tile: None,
+            streaming: !group.slots.is_empty(),
             interval: if group.slots.is_empty() {
                 4_000_000
             } else {
@@ -140,7 +142,14 @@ impl Video {
         Ok(())
     }
 
-    pub fn audience(&mut self, tile: crate::watch::Banner) -> Result<()> {
+    pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {
+        // A separate local-only recording must never acquire stream-only feeds.
+        if !self.streaming {
+            return Ok(());
+        }
+        if let Some(switch) = switch {
+            self.gpu.switch_tiles(switch, tile.clone())?;
+        }
         if self
             .layer
             .iter()
