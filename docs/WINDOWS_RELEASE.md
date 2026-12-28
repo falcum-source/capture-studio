@@ -1,9 +1,8 @@
-# Capture Studio 0.1.26 for Windows
+# Capture Studio 0.1.27 for Windows
 
-- **Chat overlay** now shows coloured names and wrapping white text on a transparent background. It starts with Baloo Tammudu 2, a small shadow and no outline.
-- Each Twitch subscriber and YouTube member gets one of 24 animated name effects. Their effect stays the same across messages and restarts. Preview the effects, pick favourites or shuffle assignments in **Tools → Chat designer → Effects**. Use **Names** to change the audience or speed.
-- Choose the font, scale, spacing, badges, emotes, message lifetime and filters. Preview the changes or choose **Simulate on canvas** to check both layouts. **Import link** reads supported Cyan Chat v2 appearance settings locally.
-- Existing connections and alert designs stay in place. Check the taller chat area before going live.
+- **Tools → Chat designer → Names** now has a **Name glow** setting. Soft glow is on by default for animated names. Choose Bright, Pulse, Sweep or Off. Regular names, badges and message text keep their usual appearance.
+- **Effects** adds eight animations to the gallery. Try Stardust, Fireflies, Sweetheart, Meteor, Snowfall, Solar flare, Bubbles and Pixel pop.
+- If all 24 effects were selected, all 32 are now available for automatic assignment. Some viewers may get a new effect. If you chose a smaller set, those selections stay in place.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
