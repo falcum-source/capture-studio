@@ -1,13 +1,15 @@
 //! Foreground-only sampling. No paths, scene text, server URLs, keys or
 //! other user-provided strings are included in a performance export.
-use crate::outputs::SLOTS;
+use crate::{outputs::SLOTS, rtmp::PublishError};
 use std::fmt::Write;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
     pub active: bool,
     pub connected: bool,
-    pub failed: bool,
+    pub service: &'static str,
+    pub failure: Option<PublishError>,
+    pub retry: Option<(usize, PublishError)>,
     pub kbps: u64,
     pub dropped: u64,
 }
@@ -105,6 +107,15 @@ impl Performance {
                 d.kbps,
                 d.dropped
             );
+            if let Some(error) = d.failure {
+                let _ = write!(
+                    text,
+                    "{} · {} · {}\r\n",
+                    d.service,
+                    error.hint(),
+                    error.kind()
+                );
+            }
         }
         text
     }
@@ -112,10 +123,12 @@ impl Performance {
 
 impl Destination {
     pub fn label(self) -> &'static str {
-        if self.failed {
-            "Stopped"
+        if let Some(error) = self.failure {
+            error.label()
         } else if self.connected {
             "Connected"
+        } else if self.retry.is_some() {
+            "Reconnecting"
         } else {
             "Offline"
         }

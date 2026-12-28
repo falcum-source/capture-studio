@@ -14,7 +14,7 @@ use capture_studio::{
     outputs::{Group, MAX_FILES, SLOTS},
     performance::{kbps, Performance},
     record::Recorder,
-    rtmp::{routes, Endpoint},
+    rtmp::{routes, Endpoint, PublishError},
     sound::Settings,
     studio::Studio,
 };
@@ -23,7 +23,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicI32, Ordering::Relaxed},
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -68,6 +68,8 @@ pub struct State {
     saved: [OnceLock<String>; MAX_FILES],
     audio_failed: AtomicBool,
     pub streams: [Arc<Counters>; SLOTS],
+    failures: [OnceLock<PublishError>; SLOTS],
+    retries: [Mutex<Option<(usize, PublishError)>>; SLOTS],
     notes: Sender<String>,
 }
 pub struct Capture {
@@ -114,6 +116,8 @@ impl Capture {
             saved: Default::default(),
             audio_failed: AtomicBool::new(false),
             streams: Default::default(),
+            failures: Default::default(),
+            retries: Default::default(),
             notes,
         });
         Settings::from_studio(&doc).store(&state.control.settings);
@@ -203,26 +207,14 @@ impl Capture {
             .count();
         live.replay_failed = self.state.files[0].replay_failed.load(Relaxed);
         live.audio_failed = self.state.audio_failed.load(Relaxed);
-        live.failed = self
-            .state
-            .streams
-            .iter()
-            .filter(|s| s.failed.load(Relaxed))
-            .count();
         live.buffered = self.state.files[0].buffered.load(Relaxed);
         live.saving =
             self.state.files[0].exporting.load(Relaxed) || self.state.files[0].save.load(Relaxed);
-        live.connected = self
-            .state
-            .streams
-            .iter()
-            .filter(|s| s.live.load(Relaxed))
-            .count();
         let bytes = self.state.stats.sent.load(Relaxed);
         let delta = self.last_time.elapsed().as_millis() as u64;
         let refresh = delta >= 250;
         if refresh {
-            live.kbps = kbps(bytes.saturating_sub(self.last_bytes), delta);
+            report.rate = kbps(bytes.saturating_sub(self.last_bytes), delta);
             self.last_bytes = bytes;
             self.last_time = Instant::now();
         }
@@ -233,7 +225,6 @@ impl Capture {
         }
         report.formats = live.groups.len();
         report.seconds = live.seconds;
-        report.rate = live.kbps;
         if let Some(start) = self.state.clock.get() {
             report.average = kbps(bytes, start.elapsed().as_millis() as u64);
         }
@@ -254,15 +245,28 @@ impl Capture {
                 let stats = &self.state.streams[slot];
                 t.active = true;
                 t.connected = stats.live.load(Relaxed);
-                t.failed = stats.failed.load(Relaxed);
+                t.failure = self.state.failures[slot].get().copied();
+                if t.failure.is_some() {
+                    t.connected = false;
+                }
+                t.retry = if t.connected || t.failure.is_some() {
+                    None
+                } else {
+                    self.state.retries[slot].lock().ok().and_then(|r| *r)
+                };
+                t.service = live.services[slot];
                 t.dropped = stats.dropped.load(Relaxed);
                 if refresh {
                     let sent = stats.sent.load(Relaxed);
                     t.kbps = kbps(sent.saturating_sub(self.last_sent[slot]), delta);
                     self.last_sent[slot] = sent;
                 }
+                if !t.connected {
+                    t.kbps = 0;
+                }
             }
         }
+        live.update_outputs(report);
     }
     pub fn stop(&self) {
         self.state.control.stop.store(true, Relaxed);
@@ -542,7 +546,8 @@ fn run(
     let mut error = None;
     'capture: while !state.control.stop.load(Relaxed) {
         if videos.iter().all(|v| v.sinks.all_failed()) {
-            error = Some("All outputs closed. Check the connection, keys and recording folder.");
+            // The individual worker failures survive join. Let Live::completion
+            // report them even when there is no local recording or replay.
             break;
         }
         if let Ok((plan, layers)) = commands.try_recv() {
@@ -670,43 +675,16 @@ fn stream(
     }
     let stats = &state.streams[slot];
     let stop = &state.control.stop;
-    let n = slot + 1;
-    let mut attempts = 0u32;
-    while !stop.load(Relaxed) {
-        let t = Instant::now();
-        let result = target.publish(q, &rx, stats, stop);
-        let connected = stats.live.swap(false, Relaxed);
-        if result.is_ok() || stop.load(Relaxed) {
-            return;
+    let result = target.publish_with_retries(q, &rx, stats, stop, |attempt, error| {
+        if let Ok(mut retry) = state.retries[slot].lock() {
+            *retry = Some((attempt, error));
         }
-        if result.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
-            let _ = state
-                .notes
-                .try_send(format!("Output {n} was rejected. Check its stream key."));
-            break;
-        }
-        if connected && t.elapsed() > Duration::from_secs(30) {
-            attempts = 0;
-        }
-        attempts += 1;
-        if attempts > 4 {
-            let _ = state.notes.try_send(format!(
-                "Output {n} disconnected. Check the server and connection."
-            ));
-            break;
-        }
-        let _ = state
-            .notes
-            .try_send(format!("Reconnecting output {n} · attempt {attempts} of 4"));
-        // Clear encoded data while disconnected. A fresh keyframe is
-        // requested after each successful publish.
-        while rx.try_recv().is_ok() {}
-        for _ in 0..(10 << (attempts - 1)) {
-            if stop.load(Relaxed) {
-                return;
-            }
-            thread::park_timeout(Duration::from_millis(100));
-        }
+    });
+    if let Ok(mut retry) = state.retries[slot].lock() {
+        *retry = None;
     }
-    stats.failed.store(true, Relaxed);
+    if let Err(error) = result {
+        let _ = state.failures[slot].set(error);
+        stats.failed.store(true, Relaxed);
+    }
 }

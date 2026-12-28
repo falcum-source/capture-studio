@@ -183,7 +183,8 @@ impl View<'_> {
                 .centre(line(-75., 27.), &ui.doc.scene().name, 17., true, ACCENT);
             self.c
                 .centre(line(-24., 60.), &live.elapsed(), 44., true, WHITE);
-            let mut info = format!("{:.2} Mbps", live.kbps as f32 / 1000.);
+            let rate = if live.outputs > 0 { "Upload" } else { "Video" };
+            let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
             if live.outputs > 0 {
                 info.push_str(&format!(
                     "    ·    {} of {} connected",
@@ -201,6 +202,11 @@ impl View<'_> {
             self.c.centre(line(27., 27.), &info, 16., false, MUTED);
             if let Some(warning) = ui.visibility.warning().or_else(|| live.warning()) {
                 self.c.centre(line(67., 25.), warning, 14., true, RED);
+                if let Some(detail) = live.failure_detail() {
+                    self.c.centre(line(94., 24.), &detail, 14., false, WHITE);
+                }
+            } else if let Some(retry) = live.retry_detail() {
+                self.c.centre(line(67., 25.), &retry, 14., true, MUTED);
             } else if live.hot {
                 self.c.centre(
                     line(67., 25.),
