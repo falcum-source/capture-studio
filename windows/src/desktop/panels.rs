@@ -115,8 +115,7 @@ impl Floating {
 
 impl Window {
     pub(super) fn panel_for(&self, h: HWND) -> Option<Panel> {
-        Panel::ALL
-            .into_iter()
+        capture_studio::panels::windows()
             .find(|&p| self.panels[p as usize].as_ref().is_some_and(|f| f.h == h))
     }
 
@@ -136,6 +135,14 @@ impl Window {
         let slot = self.ui.panel_row.slots[panel as usize].unwrap_or_default();
         let mut origin = POINT::default();
         let _ = ClientToScreen(self.h, &mut origin);
+        if panel.feed().is_some() {
+            return Bounds {
+                x: origin.x + ((slot.x + 40.) * scale) as i32,
+                y: origin.y + (64. * scale) as i32,
+                w: (slot.w.clamp(370., 640.) * scale) as i32,
+                h: (600. * scale) as i32,
+            };
+        }
         let w = (slot.w.clamp(266., 470.) * scale) as i32;
         let h = (226. * scale) as i32;
         Bounds {
@@ -171,7 +178,7 @@ impl Window {
             self.ui.page,
             Page::Studio | Page::Menu(_) | Page::PreviewMenu(..)
         );
-        for panel in Panel::ALL {
+        for panel in capture_studio::panels::windows() {
             let slot = &mut self.panels[panel as usize];
             if let Position::Floating(saved) = self.ui.doc.panels.position(panel) {
                 if !workspace {
@@ -217,8 +224,8 @@ impl Window {
         let (w, h) = (r.right as u32, r.bottom as u32);
         let scale = (GetDpiForWindow(f.h) as f32 / 96. * self.ui.doc.appearance.scale as f32
             / 100.)
-            .min(w as f32 / 208.)
-            .min(h as f32 / 176.)
+            .min(w as f32 / if panel.feed().is_some() { 218. } else { 208. })
+            .min(h as f32 / if panel.feed().is_some() { 275. } else { 176. })
             .max(0.25);
         if f.canvas
             .as_ref()
@@ -361,6 +368,10 @@ impl Window {
 unsafe fn source_popup(h: HWND, l: LPARAM) {
     let mut popup = None;
     with_window(|window| {
+        if window.panel_for(h).is_some_and(|p| p.feed().is_some()) {
+            window.mouse(h, WM_RBUTTONUP, l);
+            return;
+        }
         if window.panel_for(h) != Some(Panel::Sources)
             || window.panel_drag.is_some()
             || window.ui.page != Page::Studio
@@ -472,7 +483,7 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 window.persist();
             }
         }),
-        WM_ERASEBKGND | WM_PAINT | WM_DPICHANGED | WM_SETCURSOR
+        WM_CTLCOLOREDIT | WM_MOUSEWHEEL | WM_ERASEBKGND | WM_PAINT | WM_DPICHANGED | WM_SETCURSOR
         | WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS
         | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED
         | 0x02a3 /* WM_MOUSELEAVE */ | WM_ACTIVATE => return procedure(h,msg,w,l),

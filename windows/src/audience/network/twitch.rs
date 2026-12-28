@@ -23,7 +23,7 @@ pub struct Login {
     pub name: String,
     access: String,
     refresh: String,
-    user: String,
+    pub(super) user: String,
 }
 struct Account {
     user: String,
@@ -78,13 +78,19 @@ fn login(client: String, reply: &Value) -> Result<Login> {
     })
 }
 
-fn code(api: &Api, client: &str) -> Result<(String, String, Duration, Instant)> {
+fn code(api: &Api, client: &str, manage: bool) -> Result<(String, String, Duration, Instant)> {
     if !(8..=96).contains(&client.len()) || !client.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return Err(Failure::Invalid);
     }
+    let mut scopes = SCOPES.to_owned();
+    if manage {
+        scopes.push_str(
+            " user:write:chat moderator:manage:banned_users moderator:manage:chat_messages",
+        );
+    }
     let response = json(
         api.request("POST", DEVICE)
-            .send_form(&[("client_id", client), ("scopes", SCOPES)]),
+            .send_form(&[("client_id", client), ("scopes", &scopes)]),
     )?;
     let user = value(&response, "user_code")?;
     if user.len() > 24 || !user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
@@ -113,11 +119,11 @@ fn exchange(api: &Api, client: &str, device: &str) -> Result<Login> {
 }
 
 /// User-initiated OAuth device authorization. The private code never leaves this worker.
-pub fn pair(client: String, cancel: Cancel, notify: impl Fn(Pairing)) {
+pub fn pair(client: String, cancel: Cancel, manage: bool, notify: impl Fn(Pairing)) {
     let Some(api) = Api::new() else {
         return notify(Pairing::Failed(PAIR_ERROR));
     };
-    let Ok((user, device, mut interval, until)) = code(&api, client.trim()) else {
+    let Ok((user, device, mut interval, until)) = code(&api, client.trim(), manage) else {
         return notify(Pairing::Failed(PAIR_ERROR));
     };
     if cancel.stopped() {
@@ -155,7 +161,7 @@ fn renew(api: &Api, old: &Login) -> Result<Login> {
     next.user = old.user.clone();
     Ok(next)
 }
-fn authorised(api: &Api, login: &Login, method: &str, url: &str) -> ureq::Request {
+pub(super) fn authorised(api: &Api, login: &Login, method: &str, url: &str) -> ureq::Request {
     api.request(method, url)
         .set("Client-Id", &login.client)
         .set("Authorization", &format!("Bearer {}", login.access))
@@ -338,6 +344,7 @@ fn stream(worker: &Worker, api: &Api, login: &Login, mut account: Account) -> Re
 }
 
 pub(super) fn run(worker: Worker, api: Api, mut login: Login, save: SecretUpdate) {
+    worker.with(|b| b.destinations[0] = login.user.clone());
     let mut backoff = 5;
     let mut recent_refresh = None;
     while !worker.cancel.stopped() {
@@ -426,7 +433,7 @@ mod tests {
                 json!({"access_token":"new-access","refresh_token":"new-refresh"}),
             ),
         ]);
-        let (user, device, interval, _) = code(&api, client).unwrap();
+        let (user, device, interval, _) = code(&api, client, false).unwrap();
         assert_eq!(user, "ABC123");
         assert_eq!(interval, Duration::from_secs(5));
         assert!(matches!(
