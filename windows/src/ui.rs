@@ -407,12 +407,13 @@ impl View<'_> {
         } else {
             layers.len()
         };
+        let rows = if scenes { ui.scene_rows() } else { ui.rows };
         let offset = if scenes {
             &mut ui.scene_offset
         } else {
             &mut ui.source_offset
         };
-        let max = n.saturating_sub(ui.rows);
+        let max = n.saturating_sub(rows);
         *offset = (*offset).min(max);
         let offset = *offset;
         if ui.live.is_some() {
@@ -468,7 +469,7 @@ impl View<'_> {
             ui.source_rows = body;
         }
         let row_at = |k: usize| rect(body.x, body.y + k as f32 * LIST_ROW, body.w, LIST_ROW);
-        for (k, i) in (offset..n).take(ui.rows).enumerate() {
+        for (k, i) in (offset..n).take(rows).enumerate() {
             let row = row_at(k);
             let id = if scenes {
                 SourceId::Layer(i)
@@ -602,7 +603,7 @@ impl View<'_> {
                 );
             }
         }
-        if ui.live.is_none() && n < ui.rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
+        if ui.live.is_none() && n < rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
             let area = row_at(n);
             let a = Action::Open(if scenes {
                 Page::AddScene
@@ -623,6 +624,14 @@ impl View<'_> {
                 ACCENT,
             );
             self.hit(area, a);
+        }
+        if scenes {
+            self.segments(
+                rect(r.x + 5., r.b() - 32., r.w - 10., 29.),
+                &["Cut", "Fade", "Move"],
+                doc.transition as usize,
+                |i| Action::SetTransition(Transition::ALL[i]),
+            );
         }
         if !scenes {
             if let Some((_, y)) = ui.source_drop() {

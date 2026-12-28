@@ -8,7 +8,9 @@ use crate::{
 use capture_studio::{
     audience::Tiles,
     editor::Artwork,
-    studio::{Quality, MAX_LAYERS, MAX_VIDEOS},
+    studio::{Quality, Source, MAX_LAYERS, MAX_VIDEOS},
+    transform::Frame,
+    transition::{Snapshot, Switch},
 };
 const MAX_INPUTS: usize = 1 + MAX_LAYERS + MAX_VIDEOS; // background, layers, cursors
 use std::mem::ManuallyDrop;
@@ -63,6 +65,50 @@ struct LayerView {
     dest: RECT,
 }
 
+// Two transient, opaque NV12 surfaces. Blending completed pictures gives the
+// same result at overlapping layers, on empty canvases and on black bars.
+struct Surface {
+    input: LayerView,
+    output: ID3D11VideoProcessorOutputView,
+    artwork: Vec<Option<LayerView>>,
+}
+
+struct Mix {
+    surfaces: [Surface; 2],
+    tiles: crate::watch::Banner,
+}
+
+struct Batch {
+    images: [Option<LayerView>; MAX_INPUTS],
+    cursors: [bool; MAX_INPUTS],
+    count: usize,
+}
+
+impl Batch {
+    fn new() -> Self {
+        Self {
+            images: std::array::from_fn(|_| None),
+            cursors: [false; MAX_INPUTS],
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, view: LayerView, cursor: bool) {
+        self.images[self.count] = Some(view);
+        self.cursors[self.count] = cursor;
+        self.count += 1;
+    }
+}
+
+fn rect([left, top, right, bottom]: [i32; 4]) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
 type CachedView = (usize, ID3D11VideoProcessorInputView);
 
 pub struct Processor {
@@ -75,6 +121,8 @@ pub struct Processor {
     layers: Vec<Option<LayerView>>,
     black: Option<LayerView>,
     max_inputs: u32,
+    can_mix: bool,
+    mix: Option<Mix>,
     cursor_disabled: bool,
     output: Vec<ID3D11VideoProcessorOutputView>,
     inputs: Inputs,
@@ -178,6 +226,10 @@ impl Processor {
                 layers: Vec::with_capacity(MAX_LAYERS),
                 black: None,
                 max_inputs,
+                can_mix: max_inputs >= 2
+                    && caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ALPHA_STREAM.0 as u32
+                        != 0,
+                mix: None,
                 cursor_disabled: false,
                 output,
                 inputs: Inputs::new(buffers)?,
@@ -270,12 +322,6 @@ impl Processor {
                 if used >= self.max_inputs as usize {
                     return Err(E_NOTIMPL.into());
                 }
-                let rect = |[left, top, right, bottom]: [i32; 4]| RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                };
                 let mut view = self.upload(&tile.bitmap, rect(dest))?;
                 view.source = rect(source);
                 self.layers[i] = Some(view);
@@ -333,87 +379,269 @@ impl Processor {
         Ok(view)
     }
 
+    pub fn finish_switch(&mut self) {
+        self.mix = None;
+        self.cache.clear();
+    }
+
+    pub fn begin_switch(&mut self, switch: &Switch, tiles: crate::watch::Banner) -> Result<()> {
+        self.mix = None;
+        if !self.can_mix {
+            return Err(E_NOTIMPL.into());
+        }
+        let surface = |snapshot: &Snapshot| -> Result<Surface> {
+            let td = texture_desc(
+                self.q.width,
+                self.q.height,
+                DXGI_FORMAT_NV12,
+                D3D11_BIND_RENDER_TARGET,
+            );
+            let mut tex = None;
+            let mut output = None;
+            let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            unsafe {
+                self.device.CreateTexture2D(&td, None, Some(&mut tex))?;
+                let tex = tex.as_ref().ok_or(E_FAIL)?;
+                self.vd.CreateVideoProcessorOutputView(
+                    tex,
+                    &self.enumerator,
+                    &desc,
+                    Some(&mut output),
+                )?;
+            }
+            let full = rect([0, 0, self.q.width as i32, self.q.height as i32]);
+            let input = LayerView {
+                view: self.view(&tex.ok_or(E_FAIL)?)?,
+                source: full,
+                dest: full,
+            };
+            let mut artwork = Vec::with_capacity(snapshot.planes.len());
+            for plane in &snapshot.planes {
+                let bitmap = plane.art.as_ref().map(|(p, _)| p);
+                artwork.push(bitmap.map(|p| self.upload(p, full)).transpose()?);
+            }
+            Ok(Surface {
+                input,
+                output: output.ok_or(E_FAIL)?,
+                artwork,
+            })
+        };
+        let surfaces = [surface(&switch.scenes[0])?, surface(&switch.scenes[1])?];
+        self.mix = Some(Mix {
+            surfaces,
+            tiles: None,
+        });
+        self.switch_tiles(switch, tiles)
+    }
+
+    pub fn switch_tiles(&mut self, switch: &Switch, tiles: crate::watch::Banner) -> Result<()> {
+        let Some(mut mix) = self.mix.take() else {
+            return Ok(());
+        };
+        for (surface, scene) in mix.surfaces.iter_mut().zip(&switch.scenes) {
+            for (view, plane) in surface.artwork.iter_mut().zip(&scene.planes) {
+                if let Source::Audience(feed) = plane.source {
+                    *view = tiles
+                        .as_ref()
+                        .and_then(|t| t.get(feed))
+                        .map(|tile| self.upload(&tile.bitmap, surface.input.dest))
+                        .transpose()?;
+                }
+            }
+        }
+        mix.tiles = tiles;
+        self.mix = Some(mix);
+        Ok(())
+    }
+
+    fn canvas(&self) -> capture_studio::draw::Rect {
+        capture_studio::draw::rect(0., 0., self.q.width as f32, self.q.height as f32)
+    }
+
+    fn video(
+        &mut self,
+        batch: &mut Batch,
+        screen: &Screen,
+        resolve: impl FnOnce(f32) -> Frame,
+    ) -> Result<()> {
+        let Some(texture) = &screen.texture else {
+            return Ok(());
+        };
+        let canvas = self.canvas();
+        let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let size = screen.size;
+        let frame = resolve(size.Width as f32 / size.Height as f32);
+        let (mut src, dst) = frame.video_rects(canvas, size.Width, size.Height);
+        if screen.video_device() {
+            for axis in 0..2 {
+                src[axis] &= !1;
+                src[axis + 2] = (src[axis + 2] & !1).max(src[axis] + 2);
+            }
+        }
+        let (source, dest) = (rect(src), rect(dst));
+        batch.push(
+            LayerView {
+                view: self.cached(texture)?,
+                source,
+                dest,
+            },
+            false,
+        );
+        if !self.cursor_disabled {
+            if let Some(p) = screen.pointer() {
+                if let (Some(tex), Some((crop, to))) = (
+                    &p.texture,
+                    p.sprite.map(p.x, p.y, bounds(source), bounds(dest)),
+                ) {
+                    if let Ok(view) = self.cached(tex) {
+                        batch.push(
+                            LayerView {
+                                view,
+                                source: rect(crop),
+                                dest: rect(to),
+                            },
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn overlay(&self, batch: &mut Batch, view: LayerView) {
+        if batch.count == 0 {
+            batch.push(self.black.clone().unwrap(), false);
+        }
+        batch.push(view, false);
+    }
+
+    fn transition(
+        &mut self,
+        mix: &Mix,
+        switch: &Switch,
+        t: f32,
+        tracks: &[Track<Option<Screen>>],
+        output: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
+        let canvas = self.canvas();
+        let side = usize::from(self.q.width < self.q.height);
+        let mut pair = Batch::new();
+        for (i, surface) in mix.surfaces.iter().enumerate() {
+            let mut batch = Batch::new();
+            for (plane, view) in switch.scenes[i].planes.iter().zip(&surface.artwork).rev() {
+                let frame = |aspect| plane.frame(side, canvas, aspect, t);
+                if matches!(plane.source, Source::Video(_)) {
+                    if let Some(screen) = tracks
+                        .iter()
+                        .find(|track| track.contains(i, plane.index))
+                        .and_then(|track| track.value.as_ref())
+                    {
+                        self.video(&mut batch, screen, frame)?;
+                    }
+                } else if let Some(view) = view {
+                    let frame = match plane.source {
+                        Source::Audience(feed) => {
+                            let Some(tile) = mix.tiles.as_ref().and_then(|tiles| tiles.get(feed))
+                            else {
+                                continue;
+                            };
+                            tile.content_frame(frame(feed.aspect()))
+                        }
+                        _ => frame(plane.art.as_ref().unwrap().1),
+                    };
+                    if frame.visible.w <= 0. || frame.visible.h <= 0. {
+                        continue;
+                    }
+                    let (src, dst) =
+                        frame.video_rects(canvas, view.source.right, view.source.bottom);
+                    self.overlay(
+                        &mut batch,
+                        LayerView {
+                            view: view.view.clone(),
+                            source: rect(src),
+                            dest: rect(dst),
+                        },
+                    );
+                }
+            }
+            self.blit(batch, &surface.output)?;
+            pair.push(surface.input.clone(), false);
+        }
+        // Both intermediates are already video-range 709. Restore the normal
+        // input settings even if the driver rejects this optional pass.
+        unsafe {
+            let set = |this: &Self, alpha, space| {
+                this.vc
+                    .VideoProcessorSetStreamAlpha(&this.processor, 1, true, alpha);
+                for slot in 0..2 {
+                    this.vc.VideoProcessorSetStreamColorSpace(
+                        &this.processor,
+                        slot,
+                        &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: space },
+                    );
+                }
+            };
+            set(self, t, (1 << 2) | (1 << 4));
+            let result = self.blit(pair, output);
+            set(self, 1., 1 << 2);
+            result
+        }
+    }
+
     pub fn convert(
         &mut self,
         scene: &[Artwork],
         tracks: &[Track<Option<Screen>>],
+        switch: Option<(&Switch, f32)>,
     ) -> Result<Option<IMFSample>> {
         let Some((index, sample)) = self.inputs.take()? else {
             return Ok(None);
         };
-        let mut images: [Option<LayerView>; MAX_INPUTS] = std::array::from_fn(|_| None);
-        let mut count = 0;
-        let mut cursors = [false; MAX_INPUTS];
-        let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
-        let rect = |[left, top, right, bottom]: [i32; 4]| RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let canvas = capture_studio::draw::rect(0., 0., self.q.width as f32, self.q.height as f32);
+        let output = self.output[index].clone();
+        if let (Some((switch, t)), Some(mix)) = (switch, self.mix.take()) {
+            if self.transition(&mix, switch, t, tracks, &output).is_ok() {
+                self.mix = Some(mix);
+                return Ok(Some(sample));
+            }
+            // Too many layers or unsupported blending: cut on this output
+            // instead of stopping the encoder, recording or other outputs.
+        }
+        let canvas = self.canvas();
+        let mut batch = Batch::new();
         for (i, layer) in scene.iter().enumerate() {
-            let Artwork::Video(id, position) = layer else {
-                if let Some(view) = &self.layers[i] {
-                    if count == 0 {
-                        images[count] = self.black.clone();
-                        count += 1;
-                    }
-                    images[count] = Some(view.clone());
-                    count += 1;
+            if let Artwork::Video(id, position) = layer {
+                if let Some(screen) = tracks
+                    .iter()
+                    .find(|track| track.layers.contains(id))
+                    .and_then(|track| track.value.as_ref())
+                {
+                    self.video(&mut batch, screen, |aspect| {
+                        position.video_frame(canvas, aspect)
+                    })?;
                 }
-                continue;
-            };
-            let Some(screen) = tracks
-                .iter()
-                .find(|t| t.layers.contains(id))
-                .and_then(|t| t.value.as_ref())
-            else {
-                continue;
-            };
-            let Some(texture) = &screen.texture else {
-                continue;
-            };
-            let size = screen.size;
-            let frame = position.video_frame(canvas, size.Width as f32 / size.Height as f32);
-            let (mut src, dst) = frame.video_rects(canvas, size.Width, size.Height);
-            if screen.video_device() {
-                for axis in 0..2 {
-                    src[axis] &= !1;
-                    src[axis + 2] = (src[axis + 2] & !1).max(src[axis] + 2);
-                }
-            }
-            let (source, dest) = (rect(src), rect(dst));
-            images[count] = Some(LayerView {
-                view: self.cached(texture)?,
-                source,
-                dest,
-            });
-            count += 1;
-            if !self.cursor_disabled {
-                if let Some(p) = screen.pointer() {
-                    if let (Some(tex), Some((crop, to))) = (
-                        &p.texture,
-                        p.sprite.map(p.x, p.y, bounds(source), bounds(dest)),
-                    ) {
-                        if let Ok(view) = self.cached(tex) {
-                            images[count] = Some(LayerView {
-                                view,
-                                source: rect(crop),
-                                dest: rect(to),
-                            });
-                            cursors[count] = true;
-                            count += 1;
-                        }
-                    }
-                }
+            } else if let Some(view) = &self.layers[i] {
+                self.overlay(&mut batch, view.clone());
             }
         }
+        self.blit(batch, &output)?;
+        Ok(Some(sample))
+    }
+
+    fn blit(&mut self, mut batch: Batch, output: &ID3D11VideoProcessorOutputView) -> Result<()> {
         // An empty scene or a disconnected input never exposes another display.
-        if count == 0 {
-            images[0] = self.black.clone();
-            count = 1;
+        if batch.count == 0 {
+            batch.push(self.black.clone().ok_or(E_FAIL)?, false);
         }
+        let Batch {
+            images,
+            cursors,
+            count,
+        } = batch;
         let mut cursor = count <= self.max_inputs as usize;
         loop {
             let stream = |s| D3D11_VIDEO_PROCESSOR_STREAM {
@@ -439,7 +667,7 @@ impl Processor {
                 } else {
                     self.vc.VideoProcessorBlt(
                         &self.processor,
-                        &self.output[index],
+                        output,
                         self.frame,
                         &streams[..slots],
                     )
@@ -458,7 +686,7 @@ impl Processor {
             break;
         }
         self.frame = self.frame.wrapping_add(1);
-        Ok(Some(sample))
+        Ok(())
     }
 }
 

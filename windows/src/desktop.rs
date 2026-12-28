@@ -22,6 +22,7 @@ use capture_studio::{
     record::{Repair, Repaired},
     studio::{valid_server, Feed, Studio, VideoSource},
     transform::Handle,
+    transition::{Snapshot, Switch, Transition},
     updates::{Command as Update, State as UpdateState},
 };
 use std::{cell::RefCell, fs, mem::size_of, path::PathBuf};
@@ -1033,7 +1034,7 @@ impl Window {
             self.preview = None;
             self.ui.preview = Preview::Paused;
         }
-        if changed {
+        if changed || self.preview.as_ref().is_some_and(|p| p.pending()) {
             self.preview_sources = self
                 .ui
                 .doc
@@ -1424,6 +1425,11 @@ impl Window {
             String::new()
         };
         let simulating = self.ui.simulation.is_some();
+        // Preserve the outgoing artwork before select_scene replaces its image cache.
+        let before = (matches!(a, Action::SelectScene(i) if i != old_scene)
+            && self.ui.doc.transition != Transition::Cut
+            && (self.capture.is_some() || self.preview.is_some()))
+        .then(|| Snapshot::new(&self.ui));
         let effect = self.ui.action(a, &input);
         if simulating && self.ui.simulation.is_none() {
             self.end_simulation();
@@ -1508,8 +1514,20 @@ impl Window {
                     self.stop_meter();
                 }
                 if old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)) {
+                    let mut switch = before.map(|previous| Switch {
+                        mode: self.ui.doc.transition,
+                        scenes: [previous, Snapshot::new(&self.ui)],
+                    });
                     if let Some(c) = &self.capture {
-                        if let Err(msg) = c.scene(&self.ui, self.plan()) {
+                        // Preview surfaces use premultiplied colours. Capture gets
+                        // its own straight-alpha artwork only when both are on.
+                        let capture_switch = if self.preview.is_some() {
+                            switch.clone()
+                        } else {
+                            switch.take()
+                        };
+                        if let Err(msg) = c.scene(&self.ui, self.plan(), capture_switch) {
+                            switch = None;
                             if matches!(a, Action::Visible(_)) {
                                 self.ui.reject_visibility();
                             } else {
@@ -1517,6 +1535,9 @@ impl Window {
                             }
                             self.ui.notice(&msg, true);
                         }
+                    }
+                    if let Some(preview) = &mut self.preview {
+                        preview.select(switch);
                     }
                 }
                 self.persist();
