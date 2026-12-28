@@ -12,10 +12,9 @@ const YOUTUBE: Ink = 0xff9696;
 
 impl View<'_> {
     pub(super) fn audience_dialog(&mut self, ui: &Editor, b: Rect, t: Tab) {
-        self.c.tint(b, 0x030407, 165);
         let width = if t == Tab::Overlay { 876. } else { 704. };
         let d = rect(b.cx() - width / 2., b.cy() - 266., width, 532.);
-        self.c.border(d, DIALOG, BORDER);
+        self.popup(d);
         let x = d.x + 22.;
         let y = d.y;
         let w = d.w - 44.;

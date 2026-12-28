@@ -122,7 +122,11 @@ impl Canvas {
     /// Punch out only the editor stage. Its overlay pixels can be uploaded
     /// above the GPU preview with alpha intact, including selection handles.
     pub fn erase(&mut self, r: Rect) {
-        let [x, y, right, bottom] = self.bounds_px(r);
+        self.erase_px(self.bounds_px(r));
+    }
+
+    pub fn erase_px(&mut self, [x, y, right, bottom]: [u32; 4]) {
+        let right = right.min(self.pixels.width());
         if right <= x || bottom <= y {
             return;
         }

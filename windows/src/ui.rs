@@ -15,12 +15,18 @@ mod menu;
 
 struct View<'a> {
     c: &'a mut Canvas,
+    popup: Option<Rect>,
     hits: Vec<Hit>,
     hover: Option<Action>,
     focus: Option<Action>,
     pressed: Option<Action>,
 }
 impl View<'_> {
+    fn popup(&mut self, area: Rect) {
+        self.popup = Some(area);
+        self.c.border(area, DIALOG, BORDER);
+    }
+
     fn hit(&mut self, area: Rect, action: Action) {
         self.hits.push(Hit { area, action });
         if self.focus == Some(action) {
@@ -253,7 +259,7 @@ impl View<'_> {
     fn draw_stage(&mut self, ui: &mut Editor, stage: Rect, side: usize) {
         let c = &mut self.c;
         use crate::editor::Preview;
-        if ui.preview == Preview::Visible && ui.doc.preview && ui.page == Page::Studio {
+        if ui.preview == Preview::Visible && ui.preview_config().is_some() {
             c.erase(stage);
         } else {
             c.fill(stage, 0x0d0e10);
@@ -787,7 +793,49 @@ impl View<'_> {
         }
     }
 }
+/// Physical window coordinates for the premultiplied pixels painted above
+/// one preview canvas. Only the popup can change on an ordinary UI repaint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PreviewOverlay {
+    pub bounds: [u32; 4],
+    pub popup: Option<[u32; 4]>,
+    dimmed: bool,
+}
+
+impl Page {
+    fn dims_preview(self) -> bool {
+        !matches!(self, Page::Studio | Page::Menu(_) | Page::Appearance)
+    }
+}
+
 impl Editor {
+    pub fn preview_overlays(&self, c: &Canvas) -> [Option<PreviewOverlay>; 2] {
+        if self.preview != Preview::Visible || self.preview_config().is_none() {
+            return [None; 2];
+        }
+        let dimmed = self.page.dims_preview();
+        let has_art = self.doc.scene().layers.iter().any(|l| l.visible);
+        // Include antialiased edges when a popup falls between physical pixels.
+        let panel = self.popup.map(|r| c.bounds_px(r.inset(-2.)));
+        self.stages.map(|stage| {
+            let bounds @ [x, y, right, bottom] = c.bounds_px(stage);
+            if x >= right || y >= bottom {
+                return None;
+            }
+            let popup = panel.and_then(|[l, t, r, b]| {
+                let clip = [l.max(x), t.max(y), r.min(right), b.min(bottom)];
+                (clip[0] < clip[2] && clip[1] < clip[3]).then_some(clip)
+            });
+            // A plain dropdown only needs the part that overlaps the video.
+            let bounds = if has_art || dimmed { bounds } else { popup? };
+            Some(PreviewOverlay {
+                bounds,
+                popup,
+                dimmed,
+            })
+        })
+    }
+
     pub fn render(&mut self, c: &mut Canvas) {
         let b = c.bounds();
         c.style = self.appearance();
@@ -796,6 +844,7 @@ impl Editor {
         hits.clear();
         let mut v = View {
             c,
+            popup: None,
             hits,
             hover: self.hover,
             focus: self.focus,
@@ -837,6 +886,9 @@ impl Editor {
         v.status(b, self);
         if self.page != Page::Studio {
             v.hits.clear();
+            if self.page.dims_preview() {
+                v.c.tint(b, 0x030407, 165);
+            }
             if let Page::Menu(i) = self.page {
                 v.menu(self, b, Some(i));
             } else if let Page::Audience(t) = self.page {
@@ -854,6 +906,7 @@ impl Editor {
         if self.page == Page::Studio && self.live.is_none() {
             v.menu(self, b, None);
         }
+        self.popup = v.popup;
         self.hits = v.hits;
     }
 }
@@ -874,10 +927,6 @@ impl View<'_> {
         );
     }
     fn dialog(&mut self, ui: &Editor, b: Rect) {
-        // Show the actual panel alpha while adjusting the appearance draft.
-        if ui.page != Page::Appearance {
-            self.c.tint(b, 0x030407, 165);
-        }
         use Page::*;
         let (title, height) = match ui.page {
             Output
@@ -922,7 +971,7 @@ impl View<'_> {
         let bottom = dialog.b() - 64.;
         let mid = |dy: f32, h: f32| rect(x, y + dy, width, h);
         let small = |dy: f32| rect(x, y + dy, width, 42.);
-        self.c.border(dialog, DIALOG, BORDER);
+        self.popup(dialog);
         if rail > 0. {
             self.c.round_alpha(
                 rect(dialog.x + 1., dialog.y + 1., rail - 1., dialog.h - 2.),

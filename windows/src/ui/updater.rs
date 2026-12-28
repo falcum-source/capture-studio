@@ -4,9 +4,8 @@ use crate::updates::{Command, State, VERSION};
 impl View<'_> {
     pub(super) fn updates(&mut self, ui: &Editor, b: Rect) {
         use State::*;
-        self.c.tint(b, 0x030407, 165);
         let panel = rect(b.cx() - 271., b.cy() - 144., 542., 288.);
-        self.c.border(panel, DIALOG, BORDER);
+        self.popup(panel);
         let x = panel.x + 24.;
         let y = panel.y;
         let w = panel.w - 48.;

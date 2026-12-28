@@ -179,6 +179,9 @@ fn timeline(bytes: &[u8], expected: f64) {
 }
 
 fn can_seek(path: &Path, time: f64) {
+    can_seek_size(path, time, quality());
+}
+fn can_seek_size(path: &Path, time: f64, q: Quality) {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-xerror", "-ss", &time.to_string(), "-i"])
         .arg(path)
@@ -190,7 +193,7 @@ fn can_seek(path: &Path, time: f64) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout.len(), 320 * 180 * 3 / 2);
+    assert_eq!(output.stdout.len(), (q.width * q.height * 3 / 2) as usize);
 }
 // Compare actual decoded markers on the playback timeline, not just track
 // lengths. The raw AAC fixture includes one 1024-sample priming packet.
@@ -563,13 +566,44 @@ fn profile_full_with_replay() {
 #[test]
 #[ignore = "requires local FFmpeg RTMP listeners"]
 fn three_loopback_streams_and_two_simultaneous_recordings() {
-    use capture_studio::{
-        live::Mode,
-        media::Fanout,
-        outputs::{RecordingSet, MAX_FILES},
-        rtmp::Endpoint,
-        studio::Studio,
-    };
+    // All three streams follow one landscape encoder. Only the recording
+    // uses the second encoder.
+    let mut doc = capture_studio::studio::Studio::default();
+    doc.tier = 1;
+    doc.outputs.files = capture_studio::outputs::RecordingSet::BothCanvases;
+    for d in &mut doc.outputs.streams {
+        d.site = 2;
+    }
+    loopback(doc, 4, &[(320, 180), (180, 320)], [0, 0, 0]);
+}
+
+#[test]
+#[ignore = "requires local FFmpeg RTMP listeners"]
+fn three_loopback_streams_and_four_simultaneous_recordings() {
+    // Use a fourth quality for the main file. Its encoder is last in
+    // the plan, so targeting the first group for replay would be wrong.
+    let mut doc = capture_studio::studio::Studio::default();
+    doc.tier = 2;
+    doc.outputs.example();
+    doc.outputs.follow = None;
+    doc.outputs.record.automatic = false;
+    doc.outputs.record.kbps = 18000;
+    doc.outputs.files = capture_studio::outputs::RecordingSet::EachFormat;
+    loopback(
+        doc,
+        8,
+        &[(480, 270), (320, 180), (180, 320), (640, 360)],
+        [0, 1, 2],
+    );
+}
+
+fn loopback(
+    mut doc: capture_studio::studio::Studio,
+    seconds: usize,
+    sizes: &[(u32, u32)],
+    routes: [usize; 3],
+) {
+    use capture_studio::{live::Mode, media::Fanout, outputs::MAX_FILES, rtmp::Endpoint};
     use std::{
         net::TcpListener,
         process::Stdio,
@@ -580,40 +614,52 @@ fn three_loopback_streams_and_two_simultaneous_recordings() {
     let dir = scratch("rtmp");
     let mut sinks = vec![];
     let mut servers = vec![];
-    let mut doc = Studio::default();
-    doc.tier = 1;
-    doc.outputs.files = RecordingSet::BothCanvases;
     doc.replay = 1;
-    for d in &mut doc.outputs.streams {
-        d.site = 2;
-    }
     doc.normalise();
     let plan = Mode::Stream.plan(&doc).unwrap();
     let mut groups = plan.groups();
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].slots, [0, 1, 2]);
-    // Scale down both encoder inputs for a fast, reproducible fixture.
-    groups[0].quality = quality();
-    groups[1].quality = Quality {
-        width: 180,
-        height: 320,
-        ..quality()
-    };
+    assert_eq!(groups.len(), sizes.len());
+    for (slot, &group) in routes.iter().enumerate() {
+        assert!(groups[group].slots.contains(&slot));
+    }
+    let main = groups.iter().position(|g| g.recording == Some(0)).unwrap();
+    assert_eq!(main, if sizes.len() == MAX_FILES { 3 } else { 0 });
+    // Encode small fixtures before connecting. Pace the encoded samples
+    // by their timestamps so a slow test host need not encode in real time.
+    let mut tracks = vec![];
+    for (g, &(width, height)) in groups.iter_mut().zip(sizes) {
+        g.quality = Quality {
+            width,
+            height,
+            ..quality()
+        };
+        let mut track = vec![];
+        generate_size(
+            seconds,
+            30,
+            &format!("{width}x{height}"),
+            |frame, kind, us, duration, data| {
+                track.push((frame, kind, us, duration, data.to_vec()));
+            },
+        );
+        tracks.push(track);
+    }
     let files: [Arc<Counters>; MAX_FILES] = Default::default();
     let (notes, messages) = bounded(12);
     let writers = Recorder::prepare(&dir, &plan, &groups, &files, &notes).unwrap();
-    let mut outputs = [
-        Fanout::new(quality().bitrate),
-        Fanout::new(quality().bitrate),
-    ];
+    let mut outputs: Vec<_> = groups
+        .iter()
+        .map(|g| Fanout::new(g.quality.bitrate))
+        .collect();
     let mut disks = vec![];
     for (i, writer) in writers.into_iter().enumerate() {
-        files[i].live.store(true, Relaxed);
-        let rx = outputs[i].add(files[i].clone());
+        let file = &files[groups[i].recording.unwrap()];
+        file.live.store(true, Relaxed);
+        let rx = outputs[i].add(file.clone());
         let writer = writer.unwrap();
         disks.push(thread::spawn(move || writer.run(rx)));
     }
-    for i in 0..3 {
+    for (i, &group) in routes.iter().enumerate() {
         let addr = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -647,10 +693,11 @@ fn three_loopback_streams_and_two_simultaneous_recordings() {
         let target = Endpoint::new(&server, &format!("test-{i}")).unwrap();
         let counters = Arc::<Counters>::default();
         let stats = counters.clone();
-        let rx = outputs[0].add(counters.clone());
+        let rx = outputs[group].add(counters.clone());
+        let profile = groups[group].quality;
         let handle = thread::spawn(move || {
             thread::sleep(Duration::from_millis(400));
-            target.publish(quality(), &rx, &stats, &AtomicBool::new(false))
+            target.publish(profile, &rx, &stats, &AtomicBool::new(false))
         });
         sinks.push((counters, handle));
     }
@@ -672,51 +719,55 @@ fn three_loopback_streams_and_two_simultaneous_recordings() {
         }
         panic!("RTMP setup failed in {}", dir.display());
     }
-    let mut portrait = vec![];
-    generate_size(4, 30, "180x320", |_, kind, us, duration, data| {
-        if kind != Kind::Audio {
-            portrait.push((kind, us, duration, data.to_vec()));
+    let epoch = Instant::now();
+    for (seq, &(_, _, us, _, _)) in tracks[0].iter().enumerate() {
+        let due = Duration::from_micros(us - tracks[0][0].2);
+        thread::sleep(due.saturating_sub(epoch.elapsed()));
+        for (i, track) in tracks.iter().enumerate() {
+            let (frame, kind, timestamp, duration, data) = &track[seq];
+            assert_eq!(us, *timestamp);
+            let accepted = outputs[i].send(*kind, us, *duration, data);
+            assert_eq!(accepted, 1 + groups[i].slots.len());
+            if *frame == seconds * 30 - 15 && i == main && *kind == Kind::Video {
+                files[0].save.store(true, Relaxed);
+            }
         }
-    });
-    let mut portrait = portrait.into_iter();
-    generate(4, |i, kind, us, duration, data| {
-        assert_eq!(outputs[0].send(kind, us, duration, data), 4);
-        if kind == Kind::Audio {
-            assert_eq!(outputs[1].send(kind, us, duration, data), 1);
-        } else {
-            let (k, t, d, encoded) = portrait.next().unwrap();
-            assert_eq!((k, t, d), (kind, us, duration));
-            assert_eq!(outputs[1].send(k, t, d, &encoded), 1);
-        }
-        if i == 90 {
-            files[0].save.store(true, Relaxed);
-        }
-        thread::sleep(Duration::from_millis(2));
-    });
+    }
     drop(outputs);
     for (counters, h) in sinks {
         h.join().unwrap().unwrap();
         assert_eq!(counters.dropped.load(Relaxed), 0);
     }
-    for (i, h) in disks.into_iter().enumerate() {
+    let check = |path: &Path, q: Quality| {
+        probe_size(path, seconds as f64, q.width, q.height);
+        check_sync(path, seconds);
+        can_seek_size(path, 2., q);
+    };
+    for (g, h) in groups.iter().zip(disks) {
         let path = dir.join(h.join().unwrap().unwrap().unwrap());
-        assert_eq!(files[i].dropped.load(Relaxed), 0);
-        let size = if i == 0 { "320x180" } else { "180x320" };
-        assert!(path.file_name().unwrap().to_string_lossy().contains(size));
-        probe_size(&path, 4., groups[i].quality.width, groups[i].quality.height);
-        check_sync(&path, 4);
-        can_seek(&path, 2.);
+        let index = g.recording.unwrap();
+        assert_eq!(files[index].dropped.load(Relaxed), 0);
+        let q = g.quality;
+        let name = format!("Recording-{}-{}x{}-", index + 1, q.width, q.height);
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&name));
+        check(&path, q);
     }
     let replays = messages
         .try_iter()
         .filter(|s| s.starts_with("Saved Replay-"))
         .collect::<Vec<_>>();
     assert_eq!(replays.len(), 1);
-    check_sync(&dir.join(replays[0].strip_prefix("Saved ").unwrap()), 4);
-    for (mut child, path) in servers {
+    check(
+        &dir.join(replays[0].strip_prefix("Saved ").unwrap()),
+        groups[main].quality,
+    );
+    for (group, (mut child, path)) in routes.into_iter().zip(servers) {
         assert!(child.wait().unwrap().success(), "See {}", dir.display());
-        probe(&path, 4.);
-        check_sync(&path, 4);
+        check(&path, groups[group].quality);
     }
     fs::remove_dir_all(dir).unwrap();
 }

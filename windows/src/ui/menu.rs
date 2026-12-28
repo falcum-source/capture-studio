@@ -85,11 +85,7 @@ impl View<'_> {
             ],
         };
         let x = 29. + index as f32 * 52.;
-        self.c.border(
-            rect(x, MENU_HEIGHT, 196., items.len() as f32 * 27. + 6.),
-            DIALOG,
-            BORDER,
-        );
+        self.popup(rect(x, MENU_HEIGHT, 196., items.len() as f32 * 27. + 6.));
         for (n, (label, a)) in items.iter().enumerate() {
             let r = rect(x + 3., MENU_HEIGHT + 3. + n as f32 * 27., 190., 27.);
             if self.over(*a) {

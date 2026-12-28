@@ -13,13 +13,12 @@ fn tab(t: Tab) -> Action {
 
 impl View<'_> {
     pub(super) fn obs_dialog(&mut self, ui: &Editor, b: Rect, t: Tab) {
-        self.c.tint(b, 0x030407, 165);
         let height = match t {
             Tab::Home => 316.,
             _ => 482.,
         };
         let dialog = rect(b.cx() - 277., b.cy() - height / 2., 554., height);
-        self.c.border(dialog, DIALOG, BORDER);
+        self.popup(dialog);
         let x = dialog.x + 24.;
         let right = dialog.r() - 24.;
         let top = dialog.y + 72.;

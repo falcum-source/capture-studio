@@ -365,6 +365,184 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
 }
 
 #[test]
+fn live_preview_survives_menu_hover_settings_navigation_and_close() {
+    use capture_studio::editor::Preview;
+    for (w, h, scale) in [(1268, 787, 1.), (1902, 1181, 1.5)] {
+        let mut ui = Editor::new(Studio::default());
+        let mut c = Canvas::new(w, h, scale);
+        ui.preview = Preview::Visible;
+        let config = ui.preview_config().unwrap();
+        ui.render(&mut c);
+        let stages = ui.stages;
+        let [left, top, right, bottom] = c.bounds_px(stages[0]);
+        let clear = |c: &Canvas| c.pixels.pixel(right - 10, bottom - 10).unwrap().alpha();
+        for i in 0..5 {
+            ui.action(Action::Open(Page::Menu(i)), "");
+            ui.render(&mut c);
+            assert_eq!(ui.preview_config(), Some(config));
+            assert_eq!(ui.stages, stages);
+            assert_eq!(clear(&c), 0);
+            let [Some(menu), None] = ui.preview_overlays(&c) else {
+                panic!("missing menu {i}")
+            };
+            let [x, y, r, b] = menu.bounds;
+            assert_eq!(menu.popup, Some(menu.bounds));
+            assert!(left <= x && top <= y && r < right && b < bottom);
+            assert!(r - x <= (200. * scale) as u32);
+            assert_eq!(
+                c.pixels.pixel((x + r) / 2, (y + b) / 2).unwrap().alpha(),
+                255
+            );
+        }
+        let item = Action::Open(Page::Profile(capture_studio::outputs::RECORDING));
+        let r = ui.area(item).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(item));
+        let sample = |c: &Canvas| {
+            c.pixels
+                .pixel(((r.x + 6.) * scale) as u32, (r.cy() * scale) as u32)
+                .unwrap()
+        };
+        let before = sample(&c);
+        let menu = ui.preview_overlays(&c);
+        ui.hover = Some(item);
+        ui.render(&mut c);
+        assert_eq!(ui.preview_overlays(&c), menu);
+        assert_ne!(before, sample(&c));
+        c.erase_px(menu[0].unwrap().bounds);
+        assert_eq!(sample(&c).alpha(), 0);
+        assert_eq!(c.pixels.pixel(10, 10).unwrap().alpha(), 255);
+        for page in [
+            Page::View,
+            Page::Profile(capture_studio::outputs::RECORDING),
+            Page::Output,
+            Page::Audio,
+            Page::Replay,
+            Page::Keys,
+            Page::Appearance,
+            Page::Hardware,
+            Page::Updates,
+            Page::Performance,
+        ] {
+            ui.action(Action::Open(page), "");
+            ui.render(&mut c);
+            assert_eq!(ui.stages, stages);
+            assert_eq!(ui.preview_config(), Some(config));
+            assert!(ui.preview == Preview::Visible);
+            assert!(ui.preview_overlays(&c)[0].unwrap().popup.is_some());
+            assert_eq!(clear(&c), if page == Page::Appearance { 0 } else { 165 });
+            assert!(ui.area(Action::Targets).is_none());
+            let close = ui.area(Action::Close).unwrap();
+            assert_eq!(ui.hit(close.cx(), close.cy()), Some(Action::Close));
+        }
+        ui.action(Action::Close, "");
+        ui.render(&mut c);
+        assert_eq!(ui.preview_overlays(&c), [None, None]);
+        assert_eq!(ui.preview_config(), Some(config));
+        assert!(ui.preview == Preview::Visible);
+        assert_eq!(clear(&c), 0);
+    }
+}
+
+#[test]
+fn preview_overlays_restore_both_canvases_after_popup_changes() {
+    use capture_studio::editor::Preview;
+    let mut ui = Editor::new(Studio::default());
+    ui.action(Action::Layout(true), "");
+    ui.open(Page::AddText);
+    ui.action(Action::Apply, "Live layer");
+    ui.preview = Preview::Visible;
+    let mut c = Canvas::new(1520, 964, 1.25);
+    ui.render(&mut c);
+    let original = c.pixels.data().to_vec();
+    let studio = ui.preview_overlays(&c);
+    for page in [
+        Page::Menu(4),
+        Page::View,
+        Page::Audio,
+        Page::Appearance,
+        Page::Studio,
+    ] {
+        ui.open(page);
+        ui.render(&mut c);
+        let overlays = ui.preview_overlays(&c);
+        for (stage, overlay) in ui.stages.iter().zip(overlays) {
+            let overlay = overlay.unwrap();
+            let [left, top, right, bottom] = c.bounds_px(*stage);
+            assert_eq!(overlay.bounds, [left, top, right, bottom]);
+            if let Some([l, t, r, b]) = overlay.popup {
+                assert!(left <= l && l < r && r <= right && top <= t && t < b && b <= bottom);
+            }
+            if page == Page::Studio {
+                for row in top..bottom {
+                    let range =
+                        ((row * 1520 + left) * 4) as usize..((row * 1520 + right) * 4) as usize;
+                    assert_eq!(c.pixels.data()[range.clone()], original[range]);
+                }
+            }
+        }
+        match page {
+            Page::Studio => assert_eq!(overlays, studio),
+            Page::Menu(4) => assert!(
+                overlays[0].unwrap().popup.is_some() && overlays[1].unwrap().popup.is_none()
+            ),
+            _ => assert!(overlays.iter().all(|area| area.unwrap().popup.is_some())),
+        }
+    }
+}
+
+#[test]
+fn preview_uses_saved_options_and_yields_to_capture() {
+    use capture_studio::{
+        editor::Preview,
+        live::{Live, Mode},
+    };
+    let mut ui = Editor::new(Studio::default());
+    let initial = ui.preview_config().unwrap();
+    ui.preview = Preview::Visible;
+    ui.open(Page::View);
+    for action in [
+        Action::PreviewRate(60),
+        Action::PreviewSize(720),
+        Action::ToggleCursor,
+        Action::TogglePreview,
+    ] {
+        ui.action(action, "");
+        assert!(ui.preview == Preview::Visible);
+        assert_eq!(ui.preview_config(), Some(initial));
+    }
+    ui.action(Action::Close, "");
+    assert!(ui.preview == Preview::Visible);
+    assert_eq!(ui.preview_config(), Some(initial));
+    let save = |ui: &mut Editor, action| {
+        ui.open(Page::View);
+        ui.action(action, "");
+        assert_eq!(ui.action(Action::Apply, ""), Effect::ApplySettings);
+        ui.doc = ui.draft.take().unwrap();
+        ui.open(Page::Studio);
+    };
+    save(&mut ui, Action::Layout(true));
+    assert_eq!(ui.preview_config(), Some(initial));
+    save(&mut ui, Action::PreviewRate(60));
+    assert_eq!(ui.preview_config().unwrap().fps, 60);
+    save(&mut ui, Action::PreviewSize(720));
+    assert_eq!(ui.preview_config().unwrap().lines, 720);
+    save(&mut ui, Action::ToggleCursor);
+    assert_ne!(ui.preview_config().unwrap().cursor, initial.cursor);
+    save(&mut ui, Action::TogglePreview);
+    assert!(ui.preview_config().is_none());
+    ui.open(Page::Menu(4));
+    assert!(ui.preview_config().is_none());
+    ui.open(Page::Studio);
+    ui.action(Action::TogglePreview, "");
+    assert!(ui.preview_config().is_some());
+    for mode in [Mode::Record, Mode::Stream, Mode::Buffer] {
+        ui.live = Some(Live::new(mode, &ui.doc));
+        ui.open(Page::Performance);
+        assert!(ui.preview_config().is_none());
+    }
+}
+
+#[test]
 fn choose_cursor_without_changing_sources_or_preview() {
     let mut ui = Editor::new(Studio::read(r#"{"preview":false}"#, || 0));
     assert!(ui.doc.cursor);

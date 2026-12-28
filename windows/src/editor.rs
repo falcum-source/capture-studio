@@ -194,6 +194,15 @@ pub enum Preview {
     Failed,
 }
 
+/// Only changes to the saved capture options require reopening the source.
+/// Canvas geometry, menus and settings drafts are presentation state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PreviewConfig {
+    pub fps: u32,
+    pub lines: u32,
+    pub cursor: bool,
+}
+
 // Windows may refuse either change. A failure says nothing about whether
 // the studio is currently excluded, so never advertise it as protected.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -281,6 +290,7 @@ pub struct Editor {
     pub hover: Option<Action>,
     pub focus: Option<Action>,
     pub stages: [Rect; 2],
+    pub(crate) popup: Option<Rect>,
     pub side: usize,
     pub layer_rects: [Vec<Rect>; 2],
     pub drag: Option<Drag>,
@@ -315,6 +325,14 @@ pub fn picture(path: &Path) -> Option<Pixmap> {
     Pixmap::decode_png(&bytes).ok()
 }
 impl Editor {
+    pub fn preview_config(&self) -> Option<PreviewConfig> {
+        (self.doc.preview && self.live.is_none()).then(|| PreviewConfig {
+            fps: self.doc.editor_fps(),
+            lines: self.doc.preview_lines,
+            cursor: self.doc.cursor,
+        })
+    }
+
     pub fn new(doc: Studio) -> Self {
         let mut ui = Self {
             obs: Default::default(),
@@ -352,6 +370,7 @@ impl Editor {
             hover: None,
             focus: None,
             stages: [Rect::default(); 2],
+            popup: None,
             side: 0,
             layer_rects: Default::default(),
             drag: None,
@@ -822,7 +841,9 @@ impl Editor {
             HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
             ToggleCursor => doc.cursor = !doc.cursor,
             TogglePreview => {
-                self.preview = Preview::Paused;
+                if !draft {
+                    self.preview = Preview::Paused;
+                }
                 doc.preview = !doc.preview;
                 if !draft && !doc.preview {
                     self.message = "Editor preview off. Capture still uses this source.".into();

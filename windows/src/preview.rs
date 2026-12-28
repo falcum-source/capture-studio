@@ -1,11 +1,12 @@
 //! Visible idle editor, including when another app has focus. One captured GPU surface feeds both canvases.
 //! A changing screen commits a DirectComposition surface, never a WM_PAINT.
-//! Only the little editor's own static artwork travels from RAM to the GPU.
+//! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
 use crate::screen::{CursorMode, Screen, Target};
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::Editor,
     studio::Layer,
+    ui::PreviewOverlay,
 };
 use std::time::{Duration, Instant};
 use windows::{
@@ -25,6 +26,8 @@ use windows::{
 #[derive(PartialEq)]
 struct Layout {
     areas: [[u32; 4]; 2],
+    overlays: [Option<PreviewOverlay>; 2],
+    accent: usize,
     layers: Vec<Layer>,
     selected: Option<usize>,
     side: usize,
@@ -55,6 +58,7 @@ pub struct Preview {
 
     frame: Option<(IDCompositionSurface, SizeInt32)>,
     layout: Option<Layout>,
+    overlays: [Option<IDCompositionSurface>; 2],
     cursors: Vec<PointerVisual>,
     pointer_image: Option<(IDCompositionSurface, i32, i32)>,
     pointer: Option<PointerState>,
@@ -67,10 +71,12 @@ pub struct Preview {
 // Release the update view before EndDraw even when the update fails.
 unsafe fn update(
     surface: &IDCompositionSurface,
+    dirty: Option<RECT>,
     write: impl FnOnce(&ID3D11Texture2D, u32, u32, u32),
 ) -> Result<()> {
     let mut origin = POINT::default();
-    let dxgi: IDXGISurface = surface.BeginDraw(None, &mut origin)?;
+    let dxgi: IDXGISurface =
+        surface.BeginDraw(dirty.as_ref().map(std::ptr::from_ref), &mut origin)?;
     let result = (|| -> Result<()> {
         if origin.x < 0 || origin.y < 0 {
             return Err(E_INVALIDARG.into());
@@ -114,6 +120,7 @@ impl Preview {
                 scaler: None,
                 frame: None,
                 layout: None,
+                overlays: [None, None],
                 cursors: Vec::with_capacity(2),
                 pointer_image: None,
                 pointer: None,
@@ -203,7 +210,7 @@ impl Preview {
             {
                 let src = self.scaler.as_ref().map_or(src, |s| &s.image);
                 let surface = &self.frame.as_ref().unwrap().0;
-                update(surface, |to, sub, x, y| {
+                update(surface, None, |to, sub, x, y| {
                     self.context
                         .CopySubresourceRegion(to, sub, x, y, 0, src, 0, None)
                 })?;
@@ -258,7 +265,7 @@ impl Preview {
         }
         let image = &self.pointer_image.as_ref().unwrap().0;
         if upload {
-            update(image, |to, sub, x, y| {
+            update(image, None, |to, sub, x, y| {
                 let dst = D3D11_BOX {
                     left: x,
                     top: y,
@@ -296,26 +303,99 @@ impl Preview {
         Ok(())
     }
 
+    // The composition tree is above the HWND bitmap. Upload just the UI
+    // covering video, with window-relative source and surface-relative damage.
+    unsafe fn paint_overlay(
+        &self,
+        c: &Canvas,
+        surface: &IDCompositionSurface,
+        bounds: [u32; 4],
+        dirty: Option<[u32; 4]>,
+    ) -> Result<()> {
+        let [left, top, right, bottom] = dirty.unwrap_or(bounds);
+        let region = dirty.map(|_| RECT {
+            left: (left - bounds[0]) as i32,
+            top: (top - bounds[1]) as i32,
+            right: (right - bounds[0]) as i32,
+            bottom: (bottom - bounds[1]) as i32,
+        });
+        let stride = c.pixels.width() * 4;
+        let data = &c.pixels.data()[top as usize * stride as usize + left as usize * 4..];
+        update(surface, region, |to, sub, x, y| {
+            let dst = D3D11_BOX {
+                left: x,
+                top: y,
+                right: x + (right - left),
+                bottom: y + (bottom - top),
+                front: 0,
+                back: 1,
+            };
+            self.context
+                .UpdateSubresource(to, sub, Some(&dst), data.as_ptr().cast(), stride, 0);
+        })
+    }
+
     /// Called only on an editor repaint, with premultiplied BGRA UI pixels.
-    pub fn layout(&mut self, ui: &Editor, c: &Canvas) -> Result<()> {
+    pub fn layout(&mut self, ui: &Editor, c: &mut Canvas) -> Result<()> {
+        let overlays = ui.preview_overlays(c);
+        self.compose(ui, c, overlays)?;
+        // Avoid drawing translucent artwork twice. On failure the regular
+        // window bitmap still has the menu and can be presented as-is.
+        for area in overlays.into_iter().flatten() {
+            c.erase_px(area.bounds);
+        }
+        Ok(())
+    }
+
+    fn compose(
+        &mut self,
+        ui: &Editor,
+        c: &Canvas,
+        overlays: [Option<PreviewOverlay>; 2],
+    ) -> Result<()> {
         let areas = ui.stages.map(|r| c.bounds_px(r));
+        let accent = ui.appearance().accent;
         let layers = &ui.doc.scene().layers;
         if self.layout.as_ref().is_some_and(|s| {
             s.areas == areas
+                && s.overlays == overlays
+                && s.accent == accent
                 && s.selected == ui.selected
                 && s.side == ui.side
                 && s.layers == *layers
                 && s.scale == c.scale
         }) {
+            // Hover, typing, live meters and settings edits change the panel
+            // even when scene geometry is unchanged. Reuse its existing surface.
+            unsafe {
+                let mut changed = false;
+                for (area, surface) in overlays.iter().zip(&self.overlays) {
+                    if let (Some(area), Some(surface)) = (area, surface) {
+                        if let Some(popup) = area.popup {
+                            if self
+                                .paint_overlay(c, surface, area.bounds, Some(popup))
+                                .is_err()
+                            {
+                                // Some drivers only accept a full-surface update.
+                                self.paint_overlay(c, surface, area.bounds, None)?;
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.device.Commit()?;
+                }
+            }
             return Ok(());
         }
         let (screen, size) = self.frame.as_ref().ok_or(E_FAIL)?;
-        let has_art = layers.iter().any(|layer| layer.visible);
         unsafe {
             self.root.RemoveAllVisuals()?;
+            self.overlays = [None, None];
             self.cursors.clear();
             self.pointer = None;
-            for [left, top, right, bottom] in areas {
+            for (i, [left, top, right, bottom]) in areas.into_iter().enumerate() {
                 if right <= left || bottom <= top {
                     continue;
                 }
@@ -346,46 +426,31 @@ impl Preview {
                     self.cursors.push(PointerVisual { visual, dest });
                 }
                 self.root.AddVisual(&clipped, true, None)?;
-                if !has_art {
+                let Some(area) = overlays[i] else {
                     continue;
-                }
+                };
+                let [left, top, right, bottom] = area.bounds;
                 let surface = self.device.CreateSurface(
-                    w,
-                    h,
+                    right - left,
+                    bottom - top,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED,
                 )?;
-                let stride = c.pixels.width() * 4;
-                let data = &c.pixels.data()[(top as usize * stride as usize + left as usize * 4)..];
-                update(&surface, |to, sub, x, y| {
-                    let dst = D3D11_BOX {
-                        left: x,
-                        top: y,
-                        right: x + w,
-                        bottom: y + h,
-                        front: 0,
-                        back: 1,
-                    };
-                    self.context.UpdateSubresource(
-                        to,
-                        sub,
-                        Some(&dst),
-                        data.as_ptr().cast(),
-                        stride,
-                        0,
-                    );
-                })?;
+                self.paint_overlay(c, &surface, area.bounds, None)?;
                 let overlay = self.device.CreateVisual()?;
                 overlay.SetContent(&surface)?;
                 overlay.SetOffsetX2(left as f32)?;
                 overlay.SetOffsetY2(top as f32)?;
                 self.root.AddVisual(&overlay, true, None)?;
+                self.overlays[i] = Some(surface);
             }
             self.move_pointer()?;
             self.device.Commit()?;
         }
         self.layout = Some(Layout {
             areas,
+            overlays,
+            accent,
             layers: layers.clone(),
             selected: ui.selected,
             side: ui.side,

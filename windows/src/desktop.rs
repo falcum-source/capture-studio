@@ -7,7 +7,9 @@ use capture_studio::studio::Backdrop;
 use capture_studio::{
     check::Report,
     draw::{Canvas, Icon, ACCENT},
-    editor::{Action, Editor, Effect, Field, Page, Preview, SourceList, WindowVisibility},
+    editor::{
+        Action, Editor, Effect, Field, Page, Preview, PreviewConfig, SourceList, WindowVisibility,
+    },
     live::Mode,
     obs::Pick,
     outputs::{Destination, SLOTS},
@@ -189,6 +191,7 @@ struct Window {
     window_list: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
     capture: Option<Capture>,
     preview: Option<crate::preview::Preview>,
+    preview_request: Option<PreviewConfig>,
     retries: usize,
     monitor: capture_studio::performance::Monitor,
     downloading: bool,
@@ -247,6 +250,7 @@ impl Window {
             window_list: None,
             capture: None,
             preview: None,
+            preview_request: None,
             retries: 0,
             monitor: Default::default(),
             downloading: false,
@@ -846,22 +850,24 @@ impl Window {
             self.redraw();
         }
     }
-    unsafe fn preview_allowed(&self) -> bool {
-        self.ui.doc.preview
-            && self.ui.page == Page::Studio
-            && self.capture.is_none()
-            && self.ui.live.is_none()
-            && !IsIconic(self.h).as_bool()
+    unsafe fn preview_config(&self) -> Option<PreviewConfig> {
+        if self.capture.is_some() || IsIconic(self.h).as_bool() {
+            return None;
+        }
+        self.ui.preview_config()
     }
     unsafe fn close_preview(&mut self) {
         let _ = KillTimer(self.h, REOPEN);
         self.preview = None;
+        self.preview_request = None;
         self.ui.preview = Preview::Paused;
         self.retries = 0;
     }
     unsafe fn failed_preview(&mut self) {
+        // Keep the request so a repaint or menu change cannot bypass backoff.
         let attempts = self.retries;
-        self.close_preview();
+        let _ = KillTimer(self.h, REOPEN);
+        self.preview = None;
         self.ui.preview = Preview::Failed;
         self.retries = attempts + 1;
         if let Some(&delay) = [400, 1200, 3000].get(attempts) {
@@ -870,13 +876,13 @@ impl Window {
     }
     unsafe fn retry_preview(&mut self) {
         let _ = KillTimer(self.h, REOPEN);
-        if self.ui.preview == Preview::Failed && self.preview_allowed() {
+        if self.ui.preview == Preview::Failed && self.preview_config().is_some() {
             self.ui.preview = Preview::Paused;
             self.redraw();
         }
     }
     unsafe fn preview_tick(&mut self, missed: u64) {
-        if !self.preview_allowed() {
+        if self.preview_config().is_none() {
             self.close_preview();
             return;
         }
@@ -895,21 +901,19 @@ impl Window {
         self.redraw();
     }
     unsafe fn sync_preview(&mut self) {
-        if !self.preview_allowed() {
+        let request = self.preview_config();
+        if self.preview_request != request {
             self.close_preview();
-            return;
+            self.preview_request = request;
         }
+        let Some(PreviewConfig { fps, lines, cursor }) = request else {
+            return;
+        };
         if self.preview.is_some() || self.ui.preview == Preview::Failed {
             return;
         }
-        let fps = self.ui.doc.editor_fps();
-        if let Ok(preview) = crate::preview::Preview::open(
-            self.h,
-            &self.target,
-            fps,
-            self.ui.doc.cursor,
-            self.ui.doc.preview_lines,
-        ) {
+        if let Ok(preview) = crate::preview::Preview::open(self.h, &self.target, fps, cursor, lines)
+        {
             self.ui.preview_stats = Default::default();
             self.ui.preview_stats.target = fps;
             self.preview = Some(preview);
@@ -1003,11 +1007,6 @@ impl Window {
         if let Some(preview) = &mut self.preview {
             if self.ui.preview == Preview::Visible {
                 failed = preview.layout(&self.ui, c).is_err();
-                if self.ui.doc.scene().layers.iter().any(|l| l.visible) {
-                    for r in self.ui.stages {
-                        c.erase(r);
-                    }
-                }
             }
         }
         let composed = self.backdrop != Backdrop::Opaque;
@@ -1357,7 +1356,6 @@ impl Window {
             }
         }
         if old_page != self.ui.page {
-            self.close_preview();
             if old_page == Page::Audience(Tab::Overlay) {
                 self.ui.audience.artwork = None;
             }
