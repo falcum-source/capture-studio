@@ -255,7 +255,7 @@ impl View<'_> {
 
     pub(super) fn windows_menu(&mut self, ui: &Editor, x: f32) {
         let width = 196.;
-        let height = (crate::panels::COUNT + 3) as f32 * 28. + 18.;
+        let height = (crate::panels::COUNT + 3) as f32 * 28. + 24.;
         self.popup(rect(x, MENU_HEIGHT, width, height));
         let mut y = MENU_HEIGHT + 3.;
         let mut item = |label: &str, action, icon: Option<Icon>, divider| {
@@ -268,7 +268,9 @@ impl View<'_> {
                 self.c.round(r, LIGHT, 5.);
             }
             if let Some(icon) = icon {
-                let colour = if matches!(action, Action::PanelCommand(Command::Toggle(_))) {
+                let colour = if matches!(icon, Icon::Check | Icon::PopOut)
+                    && !matches!(action, Action::FeedControl(..))
+                {
                     ACCENT
                 } else {
                     MUTED
@@ -281,6 +283,8 @@ impl View<'_> {
         };
         for panel in crate::panels::windows() {
             let icon = match ui.doc.panels.position(panel) {
+                Position::Hidden if panel == Panel::Chat => Some(Icon::Chat),
+                Position::Hidden if panel == Panel::Events => Some(Icon::Heart),
                 Position::Hidden => None,
                 Position::Docked => Some(Icon::Check),
                 Position::Floating(_) => Some(Icon::PopOut),
@@ -300,13 +304,13 @@ impl View<'_> {
         item(
             "Styled chat popout",
             Action::FeedControl(Panel::Chat, Control::Styled),
-            Some(Icon::Chat),
-            false,
+            Some(Icon::PopOut),
+            true,
         );
         item(
             "Alert popout",
             Action::FeedControl(Panel::Events, Control::Styled),
-            Some(Icon::Heart),
+            Some(Icon::PopOut),
             false,
         );
         item(
