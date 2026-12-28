@@ -46,7 +46,7 @@ jobs:
                       };
                       eprintln!("TCP connected");
                       let mut tls = native_tls::TlsConnector::new().unwrap().connect(&target.host,sock)
-                          .map_err(|e| io::Error::other(e.to_string()))?;
+                          .map_err(|e| match e { native_tls::HandshakeError::Failure(x) => io::Error::other(x.to_string()), _ => io::Error::other("TLS stalled") })?;
                       eprintln!("Verified TLS");
                       wire::handshake(&mut tls)?;
                       negotiate(&mut Wire::new(tls), &target)
