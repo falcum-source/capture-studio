@@ -141,7 +141,6 @@ pub enum Action {
     Toggle(Toggle),
     Layout(bool),
     TogglePreview,
-    PreviewRate(u32),
     PreviewSize(u32),
     Mixer(usize),
     AudioTab(usize),
@@ -380,8 +379,8 @@ pub fn picture(path: &Path) -> Option<Pixmap> {
 }
 impl Editor {
     pub fn preview_config(&self) -> Option<PreviewConfig> {
-        (self.doc.preview && self.live.is_none()).then(|| PreviewConfig {
-            fps: self.doc.editor_fps(),
+        (self.doc.preview && self.live.is_none()).then_some(PreviewConfig {
+            fps: crate::pacing::EDITOR_FPS,
             lines: self.doc.preview_lines,
             cursor: self.doc.cursor,
         })
@@ -794,7 +793,6 @@ impl Editor {
             Accent(_) | Typeface(_) | Rounded | Frosted(_) | ResetAppearance | Style(_) => {
                 return Effect::None
             }
-            PreviewRate(v) => doc.preview_fps = v,
             PreviewSize(v) => doc.preview_lines = v,
             Mixer(i) => {
                 self.audio_tab = i.min(1);

@@ -166,10 +166,10 @@ fn audience_controls_stay_available_during_capture_but_accounts_do_not() {
     assert_eq!(ui.page, Screen::Studio);
     assert!(ui.area(Action::Open(Screen::View)).is_some());
     ui.open(Screen::View);
-    ui.action(Action::PreviewRate(60), "");
+    ui.action(Action::PreviewSize(720), "");
     assert_eq!(ui.action(Action::Chat, ""), Effect::Chat);
     assert_eq!(ui.page, Screen::View);
-    assert_eq!(ui.draft.as_ref().unwrap().preview_fps, 60);
+    assert_eq!(ui.draft.as_ref().unwrap().preview_lines, 720);
     ui.render(&mut c);
     assert!(ui.area(open(Tab::Chat)).is_none());
     assert!(ui.area(open(Tab::Overlay)).is_none());

@@ -1,6 +1,28 @@
-//! Monotonic preview deadlines. Rendering never makes up a backlog. Capture
+//! Monotonic preview and meter deadlines. Rendering never makes up a backlog. Capture
 //! and audio have their own clocks and never depend on this scheduler.
 use std::time::{Duration, Instant};
+
+/// One wakeup for all visible editor animations, independent of output profiles.
+pub const EDITOR_FPS: u32 = 60;
+
+#[derive(Default)]
+pub struct EditorClock(Option<Clock>);
+
+impl EditorClock {
+    pub fn take(&mut self, now: Instant, preview: bool, meters: bool) -> Option<u64> {
+        if !preview && !meters {
+            self.0 = None;
+            return None;
+        }
+        self.0
+            .get_or_insert_with(|| Clock::new(now, EDITOR_FPS))
+            .take(now)
+    }
+
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        self.0.as_ref().map(|clock| clock.wait(now))
+    }
+}
 
 pub struct Clock {
     period: Duration,
@@ -97,6 +119,33 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_and_meters_share_sixty_deadlines_and_sleep_when_idle() {
+        let start = Instant::now();
+        let mut clock = EditorClock::default();
+        assert_eq!(clock.wait(start), None);
+        for (second, preview, meters) in [(0, true, false), (1, true, true), (2, false, true)] {
+            let mut ticks = 0;
+            for ms in 0..1000 {
+                let now = start + Duration::from_millis(second * 1000 + ms);
+                if let Some(missed) = clock.take(now, preview, meters) {
+                    ticks += 1;
+                    assert_eq!(missed, 0);
+                    assert_eq!(clock.take(now, preview, meters), None);
+                }
+                assert!(clock.wait(now).unwrap() <= Duration::from_millis(17));
+            }
+            assert_eq!(ticks, 60);
+        }
+        let idle = start + Duration::from_secs(3);
+        assert_eq!(clock.take(idle, false, false), None);
+        assert_eq!(clock.wait(idle), None);
+        assert_eq!(
+            clock.take(idle + Duration::from_secs(60), true, true),
+            Some(0)
+        );
+    }
+
     #[test]
     fn deadlines_keep_phase_under_jitter_and_skip_stalls() {
         for fps in [15, 30, 60] {

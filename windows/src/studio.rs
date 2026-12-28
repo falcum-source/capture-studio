@@ -335,7 +335,6 @@ pub struct Studio {
     pub gains: [u8; 2],
     pub vertical: bool,
     pub preview: bool,
-    pub preview_fps: u32,
     pub preview_lines: u32,
     pub microphone: String,
     pub desktop_output: String,
@@ -371,7 +370,6 @@ impl Default for Studio {
             gains: [100, 100],
             vertical: false,
             preview: true,
-            preview_fps: 0,
             preview_lines: 0,
             microphone: String::new(),
             desktop_output: String::new(),
@@ -470,20 +468,10 @@ impl Studio {
         settings.overlay = self.audience_options();
         settings
     }
-    pub fn editor_fps(&self) -> u32 {
-        match self.preview_fps {
-            15 | 30 | 60 => self.preview_fps,
-            _ if self.tier == 0 => 15,
-            _ => 30,
-        }
-    }
     pub fn normalise(&mut self) {
         self.appearance.normalise();
         if !matches!(self.preview_lines, 0 | 540 | 720 | 1080) {
             self.preview_lines = 0;
-        }
-        if !matches!(self.preview_fps, 0 | 15 | 30 | 60) {
-            self.preview_fps = 0;
         }
         if self.microphone.len() > 2048 || self.microphone.contains('\0') {
             self.microphone.clear();

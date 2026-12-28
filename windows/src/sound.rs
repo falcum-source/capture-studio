@@ -42,11 +42,24 @@ pub struct Peaks([AtomicU32; 2]);
 impl Peaks {
     pub fn add(&self, levels: [u16; 2]) {
         for (peak, value) in self.0.iter().zip(levels) {
-            peak.fetch_max(value as u32, Relaxed);
+            // Reserve zero for a display interval with no new PCM block.
+            peak.fetch_max(u32::from(value) + 1, Relaxed);
         }
     }
     pub fn read(&self) -> [u16; 2] {
-        self.0.each_ref().map(|p| p.swap(0, Relaxed) as u16)
+        self.read_display(&mut [0; 2])
+    }
+
+    /// A 60 Hz tick can fall between delayed 10 ms blocks. Bridge one such
+    /// gap, but show sampled silence immediately and clear stalled inputs.
+    pub fn read_display(&self, previous: &mut [u16; 2]) -> [u16; 2] {
+        std::array::from_fn(|i| match self.0[i].swap(0, Relaxed) {
+            0 => std::mem::take(&mut previous[i]),
+            value => {
+                previous[i] = (value - 1) as u16;
+                previous[i]
+            }
+        })
     }
 }
 pub const MODEL_SIZE: usize = 1_553_664;
@@ -331,6 +344,22 @@ mod routing_tests {
         let saved = Studio::read(&serde_json::to_string(&doc).unwrap(), || 0);
         assert_eq!(Routes::from_studio(&saved, 48), desktop);
     }
+    #[test]
+    fn meter_bridges_one_late_block_but_displays_actual_silence_immediately() {
+        let levels = Peaks::default();
+        let mut previous = [0; 2];
+        let active = [32768, 9600];
+        levels.add(active);
+        levels.add([1, 0]);
+        assert_eq!(levels.read_display(&mut previous), active);
+        assert_eq!(levels.read_display(&mut previous), active);
+        assert_eq!(levels.read_display(&mut previous), [0, 0]);
+        levels.add(active);
+        assert_eq!(levels.read_display(&mut previous), active);
+        levels.add([0, 0]);
+        assert_eq!(levels.read_display(&mut previous), [0, 0]);
+    }
+
     #[test]
     fn monitor_is_post_gain_mic_only_and_meters_hold_then_reset() {
         let mut m = Mixer::default();
