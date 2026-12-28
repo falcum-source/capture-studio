@@ -201,7 +201,7 @@ const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
 const RESTORE_BROWSER_TIMER: usize = 33;
 const PICK: u32 = WM_APP + 1;
-const FIELDS: [Field; 16] = [
+const FIELDS: [Field; 17] = [
     Field::Name,
     Field::Server,
     Field::Key,
@@ -218,6 +218,7 @@ const FIELDS: [Field; 16] = [
     Field::CropRight,
     Field::CropBottom,
     Field::Bitrate,
+    Field::StreamDelay,
 ];
 
 struct RepairJob {
@@ -276,7 +277,7 @@ impl Window {
         for (i, field) in FIELDS.iter().enumerate() {
             let style = match field {
                 Field::Key => ES_AUTOHSCROLL | ES_PASSWORD,
-                Field::Bitrate => ES_NUMBER | ES_CENTER,
+                Field::Bitrate | Field::StreamDelay => ES_NUMBER | ES_CENTER,
                 Field::BrowserCss => ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                 _ => ES_AUTOHSCROLL,
             };
@@ -304,6 +305,7 @@ impl Window {
                     Field::Server => capture_studio::editor::URL_LIMIT + 1,
                     Field::Key => 1025,
                     Field::Bitrate => 9,
+                    Field::StreamDelay => 4,
                     Field::BrowserWidth | Field::BrowserHeight => 5,
                     Field::BrowserFps => 3,
                     Field::BrowserCss => capture_studio::editor::CSS_LIMIT + 1,
@@ -1669,6 +1671,15 @@ impl Window {
         let old_site =
             old_slot.and_then(|i| self.ui.draft.as_ref().map(|d| d.outputs.streams[i].site));
         if let Some(i) = old_slot {
+            if self.ui.area(Action::Field(Field::StreamDelay)).is_some()
+                && !matches!(a, Action::Close | Action::StreamDelay(_) | Action::Field(_))
+            {
+                if let Err(message) = self.ui.set_stream_delay(&self.read(Field::StreamDelay)) {
+                    self.ui.notice(message, true);
+                    self.redraw();
+                    return;
+                }
+            }
             if self.ui.area(Action::Field(Field::Bitrate)).is_some()
                 && !matches!(
                     a,
@@ -1907,9 +1918,11 @@ impl Window {
             self.pending = Default::default();
         }
         if new_slot.is_some() && !matches!(a, Action::Field(_)) {
-            let rate = self.ui.edit_value(Field::Bitrate);
-            if self.read(Field::Bitrate) != rate {
-                self.set(Field::Bitrate, &rate);
+            for field in [Field::Bitrate, Field::StreamDelay] {
+                let value = self.ui.edit_value(field);
+                if self.read(field) != value {
+                    self.set(field, &value);
+                }
             }
         }
         if old_site != new_site || old_slot != new_slot {

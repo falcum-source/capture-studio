@@ -74,6 +74,17 @@ impl View<'_> {
             Action::Automatic,
             false,
         );
+        let suggested =
+            (d.site == 2 && p.lines == 1440).then(|| recommended_1440_kbps(d.site, d.codec));
+        if let Some(rate) = suggested.filter(|&n| n != p.kbps) {
+            self.button(
+                rect(r.r() - 286., video_y - 17., 148., 34.),
+                None,
+                &format!("Use {} Mbps", rate / 1000),
+                Action::SuggestedBitrate,
+                false,
+            );
+        }
         let first = y(204., 278.);
         let second = y(266., 359.);
         let offset = 12. + 5. * t;
@@ -117,6 +128,14 @@ impl View<'_> {
         let rate_y = rate_label + offset;
         self.c
             .text(r.x, rate_label, "Video bitrate (kbps)", 13., true, MUTED);
+        let hint = if d.site == 1 {
+            "Max 6,000"
+        } else if suggested == Some(p.kbps) {
+            "Suggested"
+        } else {
+            "500–50,000"
+        };
+        self.c.right(r.x + col, rate_label, hint, 13., false, MUTED);
         self.button(
             rect(r.x, rate_y, 42., h),
             None,
@@ -132,35 +151,26 @@ impl View<'_> {
             Action::Bitrate(1000),
             false,
         );
-        let suggested =
-            (d.site == 2 && p.lines == 1440).then(|| recommended_1440_kbps(d.site, d.codec));
-        let hint = if d.site == 1 {
-            "Twitch limit"
-        } else if suggested.is_some() {
-            "Suggested for 1440p"
-        } else {
-            "Bitrate range"
-        };
-        self.c.text(right, rate_label, hint, 13., true, MUTED);
-        if let Some(rate) = suggested.filter(|&n| n != p.kbps) {
-            self.button(
-                rect(right, rate_y, 148., h),
-                None,
-                &format!("Use {} Mbps", rate / 1000),
-                Action::SuggestedBitrate,
-                false,
-            );
-        } else {
-            let text = if let Some(rate) = suggested {
-                format!("{} Mbps", rate / 1000)
-            } else if d.site == 1 {
-                "6,000 kbps".into()
-            } else {
-                "500 to 50,000 kbps".into()
-            };
-            self.c
-                .text(right, rate_y + h / 2., &text, 14., false, WHITE);
-        }
+        let presets = [0, 10, 30, 60];
+        self.c.text(
+            right,
+            rate_label,
+            "Stream delay (seconds)",
+            13.,
+            true,
+            MUTED,
+        );
+        self.c.right(r.r(), rate_label, "0–600", 13., false, MUTED);
+        self.field(rect(right, rate_y, 72., h), Field::StreamDelay);
+        self.segments(
+            rect(right + 80., rate_y, col - 80., h),
+            &["Off", "10", "30", "60"],
+            presets
+                .iter()
+                .position(|&s| s == d.delay_seconds)
+                .unwrap_or(presets.len()),
+            |i| Action::StreamDelay(presets[i]),
+        );
         true
     }
 }

@@ -122,9 +122,14 @@ impl View<'_> {
                     true,
                     WHITE,
                 );
+                let label = if d.delay_left > 0 && d.failure.is_none() {
+                    format!("Buffering delay · {} s", d.delay_left)
+                } else {
+                    d.label().to_owned()
+                };
                 self.c.fit_text(
                     rect(x + 119., at - 13., 195., 26.),
-                    d.label(),
+                    &label,
                     13.,
                     false,
                     if d.failure.is_some() {

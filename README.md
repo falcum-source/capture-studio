@@ -306,6 +306,16 @@ New Windows recordings and replays get a duration and seek index as they finish.
 
 For a file made with an earlier Capture Studio build, open **Settings → Replay → Fix MP4 timeline**. Pick the original MP4 and wait for **Saved Repaired-…**. Open the new file beside the original. It needs room for a second copy, keeps the encoded video and audio unchanged, and leaves the original alone. The button shows the percentage copied. To stop, choose **Cancel repair**. Closing the studio cancels an unfinished copy. If the last sample was cut short, the app saves the complete samples and tells you what it skipped. It cannot replace missing video or fix unrelated MP4s.
 
+## Delay a stream
+
+1. Before going live, open **Settings → Multistream** and click **Edit** beside a destination.
+2. In the lower right, under **Stream delay (seconds)**, choose **10**, **30** or **60**, or type a whole number from **1** to **600**. Choose **Off** or enter **0** for no added delay. Existing destinations start with delay off.
+3. Click **Outputs** to review each delay. For example, set Twitch to 30 seconds and leave YouTube off to send YouTube immediately. To delay all destinations, set the same value on each one. Click **Save settings**.
+
+The countdown starts as Capture Studio buffers that output. **Performance** shows the time left for each destination. The app connects after the countdown, so the service's own connection and playback time can add to the delay. Video, live audio and Twitch VOD audio stay together. Preview, recording and replay stay current.
+
+**End stream discards anything still waiting to go out.** To show the entire ending, keep a closing scene on screen for the longest delay plus a few extra seconds before ending the stream. Each delay uses a temporary file in your recording folder. If buffering fails, the affected stream stops to prevent sending anything early.
+
 ## Stream to multiple destinations
 
 1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube or Custom RTMP and enter a stream key. Under **Video settings**, set the resolution, frame rate and bitrate. YouTube also offers a codec choice. Click **Outputs** to return, then add another destination on either canvas. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
