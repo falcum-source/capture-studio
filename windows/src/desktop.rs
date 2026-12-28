@@ -1297,7 +1297,6 @@ impl Window {
         {
             preview.sync(plan, &mut self.ui);
             self.ui.preview_stats = Default::default();
-            self.ui.preview_stats.target = fps;
             self.ui.preview_stats.shared = feed.is_some();
             self.preview = Some(preview);
             self.ui.preview = Preview::Visible;
@@ -2526,10 +2525,22 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             });
             return DefWindowProcW(h,msg,w,l);
         }
-        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
+        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window| {
+            if window.ui.hover.is_some() || window.ui.pressed.is_some() {
+                window.ui.hover = None;
+                window.ui.pressed = None;
+                window.redraw();
+            }
+        }),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
+            let mut repaint = true;
             with_window(|window| {
+                // Alt+Tab alone changes no pixels on a settled opaque studio.
+                // Menus, Acrylic, dialogs and reentrant calls still need paint.
+                repaint = h != window.h || window.canvas.is_none()
+                    || window.ui.page != Page::Studio || window.ui.dropdown.is_some()
+                    || window.backdrop != Backdrop::Opaque;
                 if !active {
                     window.ui.dismiss_dropdown();
                 }
@@ -2543,7 +2554,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             });
             // Opening another studio window can re-enter while WINDOW is
             // borrowed. Queue a paint on the HWND that changed activation.
-            if !IsIconic(h).as_bool() {
+            if repaint && !IsIconic(h).as_bool() {
                 let _ = InvalidateRect(h, None, false);
             }
         }

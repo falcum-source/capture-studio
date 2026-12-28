@@ -201,6 +201,22 @@ pub(super) fn bgra(canvas: &mut Canvas, [l, t, r, b]: [u32; 4]) {
 pub(super) unsafe fn region(
     hwnd: HWND,
     canvas: &Canvas,
+    bounds: [u32; 4],
+    pixels: &mut Vec<u8>,
+    composed: bool,
+) -> bool {
+    let dc = GetDC(hwnd);
+    if dc.is_invalid() {
+        return false;
+    }
+    let ok = copy_region(dc, canvas, bounds, pixels, composed);
+    ReleaseDC(hwnd, dc);
+    ok
+}
+
+unsafe fn copy_region(
+    dc: HDC,
+    canvas: &Canvas,
     [l, t, r, b]: [u32; 4],
     pixels: &mut Vec<u8>,
     composed: bool,
@@ -219,17 +235,11 @@ pub(super) unsafe fn region(
         let pos = y as usize * stride + l as usize * 4;
         pixels.extend_from_slice(&canvas.pixels.data()[pos..pos + width]);
     }
-    let dc = GetDC(hwnd);
-    if dc.is_invalid() {
-        return false;
-    }
-    let ok = if composed {
+    if composed {
         present(dc, &bounds, pixels)
     } else {
         opaque(dc, &bounds, pixels)
-    };
-    ReleaseDC(hwnd, dc);
-    ok
+    }
 }
 
 pub(super) unsafe fn meters(
@@ -239,15 +249,29 @@ pub(super) unsafe fn meters(
     pixels: &mut Vec<u8>,
     composed: bool,
 ) -> bool {
+    // Share one display context across all changed strips this tick. If no
+    // visible strip changed, avoid both the GDI calls and the pixel copies.
+    let mut dc = HDC::default();
+    let mut ok = true;
     for (i, peak) in peaks.into_iter().enumerate() {
         if let Some(bounds) = canvas.repaint_meter(i, peak) {
             bgra(canvas, bounds);
-            if !region(hwnd, canvas, bounds, pixels, composed) {
-                return false;
+            if dc.is_invalid() {
+                dc = GetDC(hwnd);
+                if dc.is_invalid() {
+                    return false;
+                }
+            }
+            if !copy_region(dc, canvas, bounds, pixels, composed) {
+                ok = false;
+                break;
             }
         }
     }
-    true
+    if !dc.is_invalid() {
+        ReleaseDC(hwnd, dc);
+    }
+    ok
 }
 
 pub(super) unsafe fn opaque(dc: HDC, bounds: &RECT, pixels: &[u8]) -> bool {

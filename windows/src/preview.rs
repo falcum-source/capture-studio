@@ -422,6 +422,7 @@ impl Preview {
             }
         }
         let stats = &mut ui.preview_stats;
+        stats.target = self.fps;
         if let Some(previous) = self.last.replace(now) {
             stats.add(
                 focused,
