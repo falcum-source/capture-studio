@@ -523,15 +523,18 @@ fn run(
         let shared = state.clone();
         let (tx, rx) = bounded(1);
         let pending = rx.clone();
+        // One request at a time. Never block capture on the chat renderer
+        // or accumulate old animation frames if composition falls behind.
+        let (request, frames) = bounded(1);
         let settings = doc.audience.clone();
         let simulcast = capture_studio::audience::simulcast(doc);
         if workers
             .start("audience", move || {
-                crate::watch::produce(shared, settings, simulcast, tx, pending)
+                crate::watch::produce(shared, settings, simulcast, tx, pending, frames)
             })
             .is_ok()
         {
-            banners = Some(rx);
+            banners = Some((rx, request));
         } else {
             let _ = state
                 .notes
@@ -560,7 +563,11 @@ fn run(
             }
             changed = true;
         }
-        if let Some(tile) = banners.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(tile) = banners.as_ref().and_then(|(rx, request)| {
+            let ready = rx.try_recv().ok();
+            let _ = request.try_send(());
+            ready
+        }) {
             for video in &mut videos {
                 if video.audience(tile.clone()).is_err() && !audience_warning {
                     audience_warning = true;

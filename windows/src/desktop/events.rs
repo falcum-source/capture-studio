@@ -1,5 +1,5 @@
 //! An independent, read-only view of the existing audience board. No extra
-//! network connections or polling quota. Only animate an active chat window.
+//! network connections or polling quota. Animate visible chat on the editor clock.
 use super::*;
 use capture_studio::{
     audience::{
@@ -37,6 +37,21 @@ fn popout(feed: Feed) -> &'static std::thread::LocalKey<Popout> {
         Feed::Alerts => &EVENTS,
     }
 }
+pub(super) unsafe fn animated_chat() -> Option<HWND> {
+    CHAT.with(|p| {
+        let h = p.handle.get();
+        if h.is_invalid() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let data = p.data.try_borrow().ok()?;
+        data.page
+            .lines
+            .iter()
+            .any(|l| data.chat.animated_name(l))
+            .then_some(h)
+    })
+}
+
 pub(super) unsafe fn clear_samples() {
     for feed in [Feed::Chat, Feed::Alerts] {
         popout(feed).with(|window| {
@@ -105,9 +120,6 @@ pub(super) unsafe fn show(feed: Feed) {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
         SetTimer(h, 1, 1000, None);
-        if feed == Feed::Chat {
-            SetTimer(h, 2, 70, None);
-        }
         let _ = PostMessageW(h, WM_TIMER, WPARAM(1), LPARAM(0));
         let _ = ShowWindow(h, SW_SHOW);
     }
@@ -396,16 +408,6 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let dc = BeginPaint(h, &mut p);
             slot.with(|p| paint(h, dc, feed, &mut p.data.borrow_mut()));
             let _ = EndPaint(h, &p);
-        }
-        WM_TIMER if w.0 == 2 => {
-            if GetForegroundWindow() == h && !IsIconic(h).as_bool() {
-                slot.with(|p| {
-                    let data = p.data.borrow();
-                    if data.page.lines.iter().any(|l| data.chat.animated_name(l)) {
-                        let _ = InvalidateRect(h, None, false);
-                    }
-                });
-            }
         }
         WM_TIMER | WM_MOVE | WM_SIZE | WM_MOUSEWHEEL => {
             if !IsIconic(h).as_bool() {
