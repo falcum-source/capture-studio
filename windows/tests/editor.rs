@@ -1755,3 +1755,237 @@ fn legacy_audience_preferences_migrate_once_without_replacing_layers() {
     migrated.scene_mut().layers.clear();
     assert!(reload(&migrated).scene().layers.is_empty());
 }
+
+fn click_setting(ui: &mut Editor, canvas: &mut Canvas, a: Action) -> Effect {
+    ui.render(canvas);
+    let r = ui
+        .area(a)
+        .unwrap_or_else(|| panic!("Missing control {a:?}"));
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    ui.action(a, "")
+}
+
+#[test]
+fn multistream_shares_one_staged_capture_across_both_canvases() {
+    use capture_studio::editor::SourceList::{Displays, Windows};
+    let mut ui = Editor::new(Studio::read("", || 1));
+    let mut c = Canvas::new(756, 512, 1.);
+    let original = ui.doc.scene().layers.clone();
+    let game = capture_studio::studio::VideoSource {
+        session: Some((1, "Game".into())),
+        name: String::new(),
+        ..input(Windows)
+    };
+    ui.open(Page::Output);
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    assert_eq!(ui.page, Page::Profile(0));
+    click_setting(&mut ui, &mut c, Action::Site(2));
+    click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Browse(Windows)),
+        Effect::Targets(Windows)
+    );
+    ui.source_list = Windows;
+    ui.open(Page::Targets);
+    ui.targets.push("Game".into());
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Target(0)),
+        Effect::Target(0)
+    );
+    assert!(ui.stage_target(game.clone()));
+    assert_eq!(ui.page, Page::Output);
+    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
+    assert_eq!(ui.doc.scene().layers, original);
+    click_setting(&mut ui, &mut c, Action::StreamCanvas(true));
+    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Browse(Displays)),
+        Effect::Targets(Displays)
+    );
+    ui.source_list = Displays;
+    ui.open(Page::Targets);
+    click_setting(&mut ui, &mut c, Action::Close);
+    assert_eq!(ui.page, Page::Output);
+    assert!(ui.stream_vertical);
+    assert_eq!(ui.preview_doc().scene().stream_source(), Some((0, &game)));
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    assert_eq!(ui.page, Page::Profile(1));
+    click_setting(&mut ui, &mut c, Action::Site(2));
+    click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+    let draft = ui.draft.as_ref().unwrap();
+    assert!(draft.vertical);
+    assert_eq!(draft.outputs.on_canvas(false).count(), 1);
+    assert_eq!(draft.outputs.on_canvas(true).count(), 1);
+    let groups = draft.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].quality.width, groups[1].quality.height);
+    assert_eq!(groups[0].quality.height, groups[1].quality.width);
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::Apply),
+        Effect::ApplySettings
+    );
+    click_setting(&mut ui, &mut c, Action::Close);
+    assert_eq!(ui.preview_doc().scene().layers, original);
+    assert_eq!(ui.doc.outputs.active().count(), 0);
+    assert!(ui.draft.is_none());
+}
+
+#[test]
+fn multistream_switches_control_routes_and_reused_slots_get_new_keys() {
+    use capture_studio::{live::Mode, rtmp::routes};
+    let mut ui = Editor::new(Studio::read("2 1 0 2", || 1));
+    let mut c = Canvas::new(1134, 768, 1.5);
+    ui.open(Page::Output);
+    let first = ui.doc.outputs.streams[0].credential(0);
+    assert_eq!(first, "app.capturestudio/stream/2");
+    click_setting(&mut ui, &mut c, Action::ToggleOutput(0));
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(draft.upload_kbps(), 0);
+    assert!(Mode::Stream.plan(draft).is_err());
+    assert!(Mode::Record.plan(draft).is_ok());
+    assert!(routes(draft, |_| panic!("Paused key requested"))
+        .unwrap()
+        .iter()
+        .all(Option::is_none));
+    let restored = Studio::read(&serde_json::to_string(draft).unwrap(), || panic!());
+    assert!(restored.outputs.streams[0].paused);
+    assert_eq!(restored.outputs.streams[0].credential(0), first);
+    assert!(!restored.full);
+    click_setting(&mut ui, &mut c, Action::ToggleOutput(0));
+    for (i, site) in [(1, 1), (2, 2)] {
+        click_setting(&mut ui, &mut c, Action::AddOutput);
+        assert_eq!(ui.page, Page::Profile(i));
+        click_setting(&mut ui, &mut c, Action::Site(site));
+        if i == 2 {
+            click_setting(&mut ui, &mut c, Action::Orientation(true));
+        }
+        click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+    }
+    assert!(ui.stream_vertical);
+    ui.render(&mut c);
+    assert!(ui.area(Action::AddOutput).is_none());
+    assert_eq!(ui.action(Action::AddOutput, ""), Effect::None);
+    let draft = ui.draft.as_ref().unwrap();
+    assert_eq!(draft.groups()[0].slots, vec![0, 1]);
+    let upload = draft.upload_kbps();
+    let portrait = draft.outputs.streams[2].clone();
+    click_setting(&mut ui, &mut c, Action::ToggleOutput(2));
+    let draft = ui.draft.as_ref().unwrap();
+    assert!(draft.upload_kbps() < upload);
+    assert_eq!(draft.groups().len(), 1);
+    let planned = routes(draft, |name| {
+        assert_ne!(name, portrait.credential(2));
+        Some(b"test-key".to_vec())
+    })
+    .unwrap();
+    assert!(planned[0].is_some() && planned[1].is_some() && planned[2].is_none());
+    click_setting(&mut ui, &mut c, Action::StreamCanvas(false));
+    assert_eq!(ui.action(Action::RemoveOutput(0), ""), Effect::None);
+    click_setting(&mut ui, &mut c, Action::ConfirmRemoval(Some(0)));
+    click_setting(&mut ui, &mut c, Action::ConfirmRemoval(None));
+    assert_eq!(
+        ui.draft.as_ref().unwrap().outputs.streams[0].credential(0),
+        first
+    );
+    click_setting(&mut ui, &mut c, Action::ConfirmRemoval(Some(0)));
+    click_setting(&mut ui, &mut c, Action::RemoveOutput(0));
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    click_setting(&mut ui, &mut c, Action::Site(2));
+    let out = &ui.draft.as_ref().unwrap().outputs;
+    assert_ne!(out.streams[0].credential(0), first);
+    assert_eq!(out.streams[2].credential(2), portrait.credential(2));
+    assert!(out.streams[2].paused);
+}
+
+#[test]
+fn three_outputs_fit_one_canvas_without_overlapping_controls() {
+    let mut ui = Editor::new(Studio::read("", || 2));
+    ui.doc.outputs.example();
+    ui.doc.outputs.wide_only();
+    ui.open(Page::Output);
+    let mut canvas = Canvas::new(756, 512, 1.);
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::AddOutput).is_none());
+    for i in 0..3 {
+        for a in [
+            Action::Open(Page::Profile(i)),
+            Action::ToggleOutput(i),
+            Action::ConfirmRemoval(Some(i)),
+        ] {
+            let r = ui.area(a).unwrap();
+            assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+            assert!(r.b() <= ui.area(Action::CheckPc).unwrap().y);
+        }
+    }
+    click_setting(&mut ui, &mut canvas, Action::ConfirmRemoval(Some(2)));
+    click_setting(&mut ui, &mut canvas, Action::RemoveOutput(2));
+    click_setting(&mut ui, &mut canvas, Action::AddOutput);
+    assert_eq!(ui.page, Page::Profile(2));
+}
+
+#[test]
+fn multistream_changes_only_the_shared_layer_even_in_a_full_scene() {
+    use capture_studio::{
+        editor::SourceList::{Webcams, Windows},
+        studio::{Source, MAX_VIDEOS},
+    };
+    let mut doc = Studio::default();
+    doc.scene_mut().layers[0].positions[1].crop.left = 0.2;
+    for _ in 1..MAX_VIDEOS {
+        doc.add_layer(Source::Video(input(Webcams)));
+    }
+    doc.add_layer(Source::Text("Score".into()));
+    let mut ui = Editor::new(doc);
+    let original = ui.doc.scene().layers.clone();
+    let i = original.len() - 1;
+    ui.open(Page::Output);
+    let browse = Action::Browse(Windows);
+    assert_eq!(ui.action(browse, ""), Effect::Targets(Windows));
+    ui.open(Page::Targets);
+    ui.source_list = Windows;
+    assert!(ui.stage_target(input(Windows)));
+    let scene = ui.preview_doc().scene();
+    assert_eq!(scene.layers.len(), original.len());
+    assert_eq!(&scene.layers[..i], &original[..i]);
+    assert_eq!(scene.layers[i].positions, original[i].positions);
+    assert_eq!(scene.stream_source(), Some((i, &input(Windows))));
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.scene().layers, original);
+
+    ui.doc.scene_mut().layers[i].locked = true;
+    ui.open(Page::Output);
+    assert_eq!(ui.action(browse, ""), Effect::Redraw);
+    assert!(ui.error && ui.message.contains("Unlock"));
+    ui.action(Action::Close, "");
+    ui.doc.scene_mut().layers[i].visible = false;
+    ui.open(Page::Output);
+    assert_eq!(ui.action(browse, ""), Effect::Redraw);
+    assert!(ui.error && ui.message.contains("Remove"));
+    assert!(ui.preview_doc().scene().stream_source().is_none());
+}
+
+#[test]
+fn multistream_adds_one_shared_display_to_an_empty_scene_and_keeps_it_on_restart() {
+    use capture_studio::{editor::SourceList::Displays, studio::Placement};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.scene_mut().layers.clear();
+    ui.open(Page::Output);
+    for vertical in [true, false] {
+        ui.action(Action::StreamCanvas(vertical), "");
+        assert_eq!(
+            ui.action(Action::Browse(Displays), ""),
+            Effect::Targets(Displays)
+        );
+        ui.open(Page::Targets);
+        ui.source_list = Displays;
+        assert!(ui.stage_target(input(Displays)));
+        assert_eq!(ui.preview_doc().scene().layers.len(), 1);
+    }
+    let doc = Studio::read(
+        &serde_json::to_string(ui.preview_doc()).unwrap(),
+        || panic!(),
+    );
+    assert_eq!(doc.scene().stream_source(), Some((0, &input(Displays))));
+    assert_eq!(doc.scene().layers[0].positions, [Placement::FIT; 2]);
+    assert!(ui.doc.scene().layers.is_empty());
+}

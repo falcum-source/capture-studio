@@ -158,6 +158,11 @@ pub enum Action {
     RetryPreview,
     ToggleCursor,
     Gain(usize),
+    StreamCanvas(bool),
+    AddOutput,
+    ToggleOutput(usize),
+    ConfirmRemoval(Option<usize>),
+    RemoveOutput(usize),
     Site(usize),
     Orientation(bool),
     Resolution(u32),
@@ -351,6 +356,8 @@ pub struct Editor {
     pub message: String,
     pub error: bool,
     pub draft: Option<Studio>,
+    pub stream_vertical: bool,
+    pub removing_output: Option<usize>,
     pub checking: bool,
     pub repairing: Option<u8>,
     pub listening: Option<usize>,
@@ -431,6 +438,8 @@ impl Editor {
             message: String::new(),
             error: false,
             draft: None,
+            stream_vertical: false,
+            removing_output: None,
             checking: false,
             repairing: None,
             listening: None,
@@ -582,10 +591,38 @@ impl Editor {
         self.open(Page::Studio);
         true
     }
+    /// Update the shared layer only in the settings draft. The editor keeps
+    /// rendering the original layers until the Windows host saves the draft.
+    pub fn stage_target(&mut self, input: VideoSource) -> bool {
+        if self.page != Page::Targets
+            || self.source_list != input.kind
+            || !matches!(input.kind, SourceList::Displays | SourceList::Windows)
+        {
+            return false;
+        }
+        let Some(doc) = self.draft.as_mut() else {
+            return false;
+        };
+        let scene = doc.scene_mut();
+        if let Some((i, _)) = scene.stream_source() {
+            if scene.layers[i].locked {
+                return false;
+            }
+            scene.layers[i].source = Source::Video(input);
+        } else {
+            if scene.videos().count() >= MAX_VIDEOS {
+                return false;
+            }
+            scene.layers.push(input.layer(0));
+        }
+        self.open(Page::Output);
+        true
+    }
     pub fn open(&mut self, page: Page) {
         if !matches!(page, Page::Targets | Page::Browser) {
             self.editing_video = None;
         }
+        self.removing_output = None;
         if page != Page::Targets {
             self.finding_sources = false;
             self.targets.clear();
@@ -621,9 +658,15 @@ impl Editor {
                 | Page::Keys
                 | Page::SceneKeys(_)
         ) {
-            self.draft.get_or_insert_with(|| self.doc.clone());
-        } else {
+            let draft = self.draft.get_or_insert_with(|| self.doc.clone());
+            if let Page::Profile(i) = page {
+                if let Some(d) = draft.outputs.streams.get(i) {
+                    self.stream_vertical = d.profile.vertical;
+                }
+            }
+        } else if page != Page::Targets {
             self.draft = None;
+            self.stream_vertical = false;
             self.report = None;
         }
     }
@@ -754,6 +797,8 @@ impl Editor {
         if matches!(
             action,
             Action::Tier(_)
+                | Action::ToggleOutput(_)
+                | Action::RemoveOutput(_)
                 | Action::Site(_)
                 | Action::Follow(_)
                 | Action::RecordingSet(_)
@@ -881,7 +926,22 @@ impl Editor {
             ChangeSource(_) | Browse(_) => {
                 let list = if let Browse(list) = action {
                     if self.page != Page::Targets {
-                        if doc.scene().videos().count() >= MAX_VIDEOS {
+                        let scene = doc.scene();
+                        let shared = if self.page == Page::Output {
+                            scene.stream_source()
+                        } else {
+                            None
+                        };
+                        if let Some((i, _)) = shared {
+                            if scene.layers[i].locked {
+                                self.notice("Unlock the shared source in Sources first.", true);
+                                return Effect::Redraw;
+                            }
+                        } else if scene.videos().count() >= MAX_VIDEOS {
+                            if draft {
+                                self.notice("Remove a video layer in Sources to make room.", true);
+                                return Effect::Redraw;
+                            }
                             return Effect::None;
                         }
                         self.editing_video = None;
@@ -924,6 +984,10 @@ impl Editor {
             }
             Open(page) => {
                 self.open(page);
+                return Effect::Redraw;
+            }
+            Close if self.page == Page::Targets && draft => {
+                self.open(Page::Output);
                 return Effect::Redraw;
             }
             Close => {
@@ -1034,10 +1098,64 @@ impl Editor {
                 doc.vertical = vertical;
                 self.side = 0;
             }
+            StreamCanvas(vertical) if self.page == Page::Output && draft => {
+                self.stream_vertical = vertical;
+                self.removing_output = None;
+                return Effect::Redraw;
+            }
+            AddOutput if self.page == Page::Output && draft => {
+                let Some(i) = doc.outputs.free_slot() else {
+                    return Effect::None;
+                };
+                let d = &mut doc.outputs.streams[i];
+                *d = Default::default();
+                d.profile.vertical = self.stream_vertical;
+                self.open(Page::Profile(i));
+                return Effect::Redraw;
+            }
+            ToggleOutput(i) if self.page == Page::Output && draft => {
+                let Some(d) = doc
+                    .outputs
+                    .streams
+                    .get_mut(i)
+                    .filter(|d| d.site != 0 && d.profile.vertical == self.stream_vertical)
+                else {
+                    return Effect::None;
+                };
+                d.paused = !d.paused;
+            }
+            ConfirmRemoval(i) if self.page == Page::Output && draft => {
+                self.removing_output = i;
+                return Effect::Redraw;
+            }
+            RemoveOutput(i)
+                if self.page == Page::Output && draft && self.removing_output == Some(i) =>
+            {
+                let Some(d) = doc
+                    .outputs
+                    .streams
+                    .get_mut(i)
+                    .filter(|d| d.site != 0 && d.profile.vertical == self.stream_vertical)
+                else {
+                    return Effect::None;
+                };
+                *d = Default::default();
+                self.removing_output = None;
+            }
+            StreamCanvas(_) | AddOutput | ToggleOutput(_) | ConfirmRemoval(_) | RemoveOutput(_) => {
+                return Effect::None
+            }
             Site(i) => {
                 if let Page::Profile(slot @ 0..=2) = self.page {
                     let d = &mut doc.outputs.streams[slot];
-                    d.site = i;
+                    if i != d.site && i < SITES.len() {
+                        let Ok(id) = getrandom::u64() else {
+                            self.notice("Could not create an output. Try again.", true);
+                            return Effect::Redraw;
+                        };
+                        d.key_id = Some(id);
+                        d.site = i;
+                    }
                 }
             }
             Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | Automatic => {
@@ -1047,7 +1165,12 @@ impl Editor {
                         p.automatic = action == Automatic;
                     }
                     match action {
-                        Orientation(v) => p.vertical = v,
+                        Orientation(v) => {
+                            p.vertical = v;
+                            if i < crate::outputs::SLOTS {
+                                self.stream_vertical = v;
+                            }
+                        }
                         Resolution(lines) => p.lines = lines,
                         Fps(fps) => p.fps = fps,
                         Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
@@ -1057,7 +1180,18 @@ impl Editor {
             }
             Follow(i) => doc.outputs.follow = i,
             RecordingSet(files) => doc.outputs.files = files,
-            Example => doc.outputs.example(),
+            Example if draft && doc.outputs.streams.iter().all(|d| d.site == 0) => {
+                // A sample must never inherit an old broadcast's saved keys.
+                let Ok(id) = getrandom::u64() else {
+                    self.notice("Could not create the example. Try again.", true);
+                    return Effect::Redraw;
+                };
+                doc.outputs.example();
+                for d in &mut doc.outputs.streams {
+                    d.key_id = Some(id);
+                }
+            }
+            Example => return Effect::None,
             MatchQuality if draft => doc.match_output_quality(),
             MatchQuality => return Effect::None,
             Listen(i) => {

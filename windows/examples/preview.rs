@@ -23,7 +23,10 @@ fn main() {
         ("devices", 980, 600, Page::Audio),
         ("menu", 1024, 640, Page::Menu(4)),
         ("settings", 1130, 715, Page::Output),
+        ("choose-service", 756, 512, Page::Output),
         ("multi", 1150, 720, Page::Output),
+        ("multi-vertical", 1150, 720, Page::Output),
+        ("multi-game", 1150, 720, Page::Output),
         ("profile", 1150, 720, Page::Profile(2)),
         ("check", 1150, 720, Page::Hardware),
         ("keys", 1150, 720, Page::Keys),
@@ -152,9 +155,25 @@ fn main() {
         }
         ui.audience.advanced = name == "media";
         ui.audience.kind = if name == "media" { 1 } else { 0 };
-        if name == "multi" {
+        if name == "choose-service" {
+            ui.action(Action::AddOutput, "");
+        }
+        if name.starts_with("multi") {
             ui.action(Action::Tier(2), "");
             ui.action(Action::Example, "");
+            ui.action(Action::StreamCanvas(name == "multi-vertical"), "");
+            if name == "multi-game" {
+                ui.action(Action::ConfirmRemoval(Some(1)), "");
+                ui.action(Action::RemoveOutput(1), "");
+                ui.source_list = capture_studio::editor::SourceList::Windows;
+                ui.open(Page::Targets);
+                ui.stage_target(capture_studio::studio::VideoSource {
+                    kind: ui.source_list,
+                    device: String::new(),
+                    name: String::new(),
+                    session: Some((1, "My game".into())),
+                });
+            }
         }
         if name == "check" {
             use capture_studio::check::{check, Hardware};
