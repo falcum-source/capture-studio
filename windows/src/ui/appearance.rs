@@ -90,9 +90,11 @@ impl View<'_> {
             (Backdrop::Opaque, _) => "Increase transparency to see through the editor.",
             (_, Backdrop::Opaque) => "Transparency unavailable here. The editor stays opaque.",
             (Backdrop::Acrylic, Backdrop::Clear) => {
-                "Windows Acrylic unavailable. Using clear transparency."
+                "On supported PCs, frosting appears when you return to the editor."
             }
-            (_, Backdrop::Acrylic) => "Windows Acrylic · Windows may limit effects to save power.",
+            (_, Backdrop::Acrylic) => {
+                "Frosting clears when you switch apps. Transparency stays on."
+            }
             _ => "Clear transparency · Preview and output keep their own opacity.",
         };
         self.c.fit_text(row(249.), hint, 13., false, MUTED);

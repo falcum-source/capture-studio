@@ -955,6 +955,32 @@ fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
 }
 
 #[test]
+fn switching_windows_preserves_editor_transparency_and_restores_frosting() {
+    use capture_studio::draw::{BASE, CARD, RAIL, WHITE};
+    use capture_studio::studio::Backdrop::{Acrylic, Clear, Opaque};
+
+    let mut canvas = Canvas::new(4, 4, 1.);
+    for (transparency, frosted, active, inactive, alpha) in [
+        (0, true, Opaque, Opaque, 255),
+        (50, false, Clear, Clear, 128),
+        (50, true, Acrylic, Clear, 128),
+        (100, true, Acrylic, Clear, 0),
+    ] {
+        canvas.style.transparency = transparency;
+        canvas.style.frosted = frosted;
+        for (focused, expected) in [(true, active), (false, inactive), (true, active)] {
+            canvas.backdrop = canvas.style.backdrop().for_window(focused);
+            assert_eq!(canvas.backdrop, expected);
+            for bg in [BASE, CARD, RAIL] {
+                canvas.clear(bg);
+                assert_eq!(canvas.pixels.pixel(0, 0).unwrap().alpha(), alpha);
+            }
+            assert_eq!(canvas.opacity(WHITE), 255);
+        }
+    }
+}
+
+#[test]
 fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
     use capture_studio::draw::{rect, BASE, BORDER, CARD, DIALOG, RAIL};
     let mut c = Canvas::new(100, 100, 1.);

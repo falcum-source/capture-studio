@@ -964,7 +964,9 @@ impl Window {
         self.failed_preview();
     }
     unsafe fn sync_surface(&mut self) {
-        let wanted = self.ui.appearance().backdrop();
+        // Acrylic belongs to the editor HWND, even when Settings owns input.
+        let active = GetForegroundWindow() == self.h;
+        let wanted = self.ui.appearance().backdrop().for_window(active);
         if self.surface != Some(wanted) {
             self.surface = Some(wanted);
             if self.paint_session.is_some() {
@@ -1727,11 +1729,20 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
         WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.drag.take().is_some() && window.ui.draft.is_none(){window.persist();}}),
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
-        WM_ACTIVATE=>with_window(|window|{
-            let active=w.0&0xffff!=WA_INACTIVE as usize;
-            window.timer(active);
-            if active{window.tick();window.redraw();}
-        }),
+        WM_ACTIVATE => {
+            let active = w.0 & 0xffff != WA_INACTIVE as usize;
+            with_window(|window| {
+                window.timer(active);
+                if active {
+                    window.tick();
+                }
+            });
+            // Opening another studio window can re-enter while WINDOW is
+            // borrowed. Queue a paint on the HWND that changed activation.
+            if !IsIconic(h).as_bool() {
+                let _ = InvalidateRect(h, None, false);
+            }
+        }
         WM_TIMER if w.0==LEVEL_TIMER=>with_window(|window|window.meters()),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
