@@ -3,8 +3,8 @@
 use super::*;
 use capture_studio::studio::Backdrop;
 use windows::Win32::UI::Controls::{
-    BeginBufferedPaint, BufferedPaintInit, BufferedPaintSetAlpha, BufferedPaintUnInit,
-    EndBufferedPaint, GetBufferedPaintBits, BPBF_TOPDOWNDIB,
+    BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint,
+    GetBufferedPaintBits, BPBF_TOPDOWNDIB,
 };
 
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -23,28 +23,38 @@ pub(super) unsafe fn install_edit(edit: HWND) -> Result<()> {
 }
 
 // A native EDIT paints through GDI, which clears alpha even with an opaque
-// brush. Let Windows render the selection, password glyphs and scrolled text,
-// then restore alpha for just the control, leaving the editor backdrop alone.
-unsafe fn paint_edit(edit: HWND, dc: HDC, bounds: &RECT) {
-    let mut target = HDC::default();
-    let buffer = BeginBufferedPaint(dc, bounds, BPBF_TOPDOWNDIB, None, &mut target);
-    let draw = |dc: HDC| {
-        FillRect(dc, bounds, edit_brush(dc));
-        SendMessageW(
-            edit,
-            WM_PRINTCLIENT,
-            WPARAM(dc.0 as _),
-            LPARAM(PRF_CLIENT as _),
-        );
+// brush. OR in a single stretched BGRA pixel (0, 0, 0, 255) after Windows
+// paints. This changes only the alpha byte. The original glyphs, selection
+// and password masking survive, with no screen readback or text re-render.
+unsafe fn restore_edit_alpha(dc: HDC, bounds: &RECT) {
+    let pixel = 0xff000000u32;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: 1,
+            biHeight: 1,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
-    if buffer != 0 {
-        draw(target);
-        let opaque = BufferedPaintSetAlpha(buffer, None, 255).is_ok();
-        if EndBufferedPaint(buffer, opaque).is_ok() && opaque {
-            return;
-        }
-    }
-    draw(dc);
+    StretchDIBits(
+        dc,
+        bounds.left,
+        bounds.top,
+        bounds.right - bounds.left,
+        bounds.bottom - bounds.top,
+        0,
+        0,
+        1,
+        1,
+        Some(std::ptr::addr_of!(pixel).cast()),
+        &info,
+        DIB_RGB_COLORS,
+        SRCPAINT,
+    );
 }
 
 unsafe extern "system" fn edit_proc(
@@ -55,29 +65,19 @@ unsafe extern "system" fn edit_proc(
     id: usize,
     _: usize,
 ) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_PAINT if w.0 == 0 => {
-            let mut bounds = RECT::default();
-            if GetClientRect(edit, &mut bounds).is_ok() {
-                let mut paint = PAINTSTRUCT::default();
-                let dc = BeginPaint(edit, &mut paint);
-                paint_edit(edit, dc, &bounds);
-                let _ = EndPaint(edit, &paint);
-                return LRESULT(0);
-            }
-        }
-        WM_NCDESTROY => {
-            let _ = RemoveWindowSubclass(edit, Some(edit_proc), id);
-        }
-        _ => {}
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(edit, Some(edit_proc), id);
     }
     let result = DefSubclassProc(edit, msg, w, l);
     // Native edits can also paint directly during input, outside WM_PAINT.
     if matches!(
         msg,
-        WM_SETFOCUS
+        WM_PAINT
+            | WM_ERASEBKGND
+            | WM_SETFOCUS
             | WM_KILLFOCUS
+            | WM_IME_COMPOSITION
+            | WM_CONTEXTMENU
             | WM_CHAR
             | WM_KEYDOWN
             | WM_PASTE
@@ -94,7 +94,14 @@ unsafe extern "system" fn edit_proc(
             | WM_HSCROLL
     ) || (msg == WM_MOUSEMOVE && GetCapture() == edit)
     {
-        let _ = InvalidateRect(edit, None, false);
+        let mut bounds = RECT::default();
+        if IsWindowVisible(edit).as_bool() && GetClientRect(edit, &mut bounds).is_ok() {
+            let dc = GetDC(edit);
+            if !dc.is_invalid() {
+                restore_edit_alpha(dc, &bounds);
+                ReleaseDC(edit, dc);
+            }
+        }
     }
     result
 }
@@ -373,18 +380,13 @@ fn buffered_paint_preserves_alpha_in_a_private_bitmap() {
 #[test]
 fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
     unsafe {
-        let _session = PaintSession::start().expect("UxTheme buffered paint");
-        let class = w!("CaptureStudioEditTest");
-        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        RegisterClassW(&WNDCLASSW {
-            hInstance: instance,
-            lpszClassName: class,
-            lpfnWndProc: Some(procedure),
-            ..Default::default()
-        });
+        use windows::Win32::UI::Shell::GetWindowSubclass;
+
+        // A message-only parent is never displayed. Check all real controls
+        // install the hook, including password and multiline edits.
         let owner = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            class,
+            w!("STATIC"),
             w!(""),
             WINDOW_STYLE::default(),
             0,
@@ -393,10 +395,19 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             0,
             HWND_MESSAGE,
             None,
-            instance,
+            None,
             None,
         )?;
-        let fields = Window::create_fields(owner)?;
+        for edit in Window::create_fields(owner)? {
+            let mut data = 0;
+            GetWindowSubclass(edit, Some(edit_proc), 1, Some(&mut data)).ok()?;
+            SetWindowTextW(edit, w!("Test"))?;
+            assert_eq!(GetWindowTextLengthW(edit), 4);
+        }
+        DestroyWindow(owner)?;
+
+        // Test the same operation on a private bitmap. Hidden EDIT controls
+        // need not support WM_PRINTCLIENT, so draw real GDI glyphs here.
         let dc = CreateCompatibleDC(HDC::default());
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -418,21 +429,24 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             bottom: 32,
             ..Default::default()
         };
-        for edit in fields {
-            SetWindowPos(edit, None, 0, 0, 200, 32, SWP_NOZORDER | SWP_NOACTIVATE)?;
-            for text in [w!(""), w!("Test")] {
-                SetWindowTextW(edit, text)?;
-                paint_edit(edit, dc, &bounds);
-                assert!(GdiFlush().as_bool());
-                let pixels = std::slice::from_raw_parts(dest.cast::<u32>(), 200 * 32);
-                assert!(pixels.iter().all(|p| p >> 24 == 255));
-                assert_eq!(pixels.last(), Some(&0xff14161b));
-                assert_eq!(pixels.iter().any(|&p| p != 0xff14161b), !text.is_empty());
-            }
-        }
+        FillRect(dc, &bounds, edit_brush(dc));
+        assert!(TextOutW(dc, 6, 4, &"Test".encode_utf16().collect::<Vec<_>>()).as_bool());
+        assert!(GdiFlush().as_bool());
+        let snapshot = || std::slice::from_raw_parts(dest.cast::<u32>(), 200 * 32).to_vec();
+        let before = snapshot();
+        assert!(before.iter().any(|p| p & 0x00ffffff != 0x14161b));
+        assert!(before.iter().any(|p| p >> 24 == 0));
+        restore_edit_alpha(dc, &bounds);
+        assert!(GdiFlush().as_bool());
+        let after = snapshot();
+        assert!(after
+            .iter()
+            .zip(&before)
+            .all(|(&a, &b)| a == b | 0xff000000));
+        assert_eq!(after.last(), Some(&0xff14161b));
         SelectObject(dc, previous);
         let _ = DeleteObject(image);
         let _ = DeleteDC(dc);
-        DestroyWindow(owner)
+        Ok(())
     }
 }

@@ -1,4 +1,4 @@
-# Capture Studio 0.1.43 for Windows
+# Capture Studio 0.1.44 for Windows
 
 - **Glass** replaces Modern in **Alert designer**. A rounded, translucent card fits the text and picks up your accent colour. Your titles, images and saved canvas positions carry over.
 - Every alert style eases in, holds still while viewers read, then eases out. Select **Simulate on canvas** to try it without going live.
