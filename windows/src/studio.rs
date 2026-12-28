@@ -491,10 +491,16 @@ impl Studio {
         s
     }
     pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
-        self.scene().videos().filter(|(i, _)| {
-            let layer = &self.scene().layers[*i];
-            layer.shown(0) || (self.vertical && layer.shown(1))
-        })
+        // Preserve the horizontal Selected app when a vertical-only window
+        // is added. Include each linked source only once for capture.
+        let scene = self.scene();
+        scene
+            .order(0)
+            .filter(|&i| scene.layers[i].shown(0))
+            .chain(scene.order(1).filter(|&i| {
+                self.vertical && scene.layers[i].shown(1) && !scene.layers[i].shown(0)
+            }))
+            .filter_map(|i| scene.layers[i].video().map(|v| (i, v)))
     }
 
     pub fn app_audio(&self) -> Option<&VideoSource> {
@@ -594,14 +600,13 @@ impl Studio {
 
     pub fn insert_layer(&mut self, source: Source, scope: Scope) {
         let scene = self.scene_mut();
+        let included =
+            |layer: &Layer| scope == Scope::Linked || layer.linked() || layer.layout.scope == scope;
         if let Source::Video(v) = source {
             if scene.videos().count() < MAX_VIDEOS {
                 let count = scene
                     .videos()
-                    .filter(|(i, _)| {
-                        scope == Scope::Linked
-                            || scene.layers[*i].on(usize::from(scope == Scope::Vertical))
-                    })
+                    .filter(|(i, _)| included(&scene.layers[*i]))
                     .count();
                 let mut layer = v.layer(count);
                 layer.layout.scope = scope;
@@ -615,10 +620,7 @@ impl Studio {
         let overlay = scene
             .layers
             .iter()
-            .filter(|l| {
-                l.video().is_none()
-                    && (scope == Scope::Linked || l.on(usize::from(scope == Scope::Vertical)))
-            })
+            .filter(|l| l.video().is_none() && included(l))
             .count();
         scene.layers.insert(
             0,

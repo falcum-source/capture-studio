@@ -289,3 +289,51 @@ fn a_translucent_camera_preserves_artwork_below_and_zero_opacity_keeps_it_editab
     .apply(&mut px);
     assert_eq!(px.data(), [21, 21, 21, 100]);
 }
+
+#[test]
+fn selected_app_follows_the_horizontal_stack_then_the_vertical_stack() {
+    let mut ui = editor();
+    let window = |name: &str| VideoSource {
+        kind: SourceList::Windows,
+        name: name.into(),
+        device: String::new(),
+        session: None,
+    };
+    assert!(ui.select_target(window("Game")));
+    ui.action(CanvasSide(1), "");
+    ui.action(LinkHorizontal(0), "");
+    assert!(ui.select_target(window("Chat")));
+    assert!(ui.select_target(window("Stats")));
+    assert_eq!(ui.doc.visible_videos().count(), 3);
+    assert_eq!(ui.doc.app_audio().unwrap().name, "Game");
+    ui.action(CanvasSide(0), "");
+    ui.action(Visible(2), "");
+    assert_eq!(ui.doc.app_audio().unwrap().name, "Stats");
+    ui.action(CanvasSide(1), "");
+    ui.action(Move(1, true), "");
+    assert_eq!(ui.doc.app_audio().unwrap().name, "Chat");
+    ui.action(Layout(false), "");
+    assert!(ui.doc.app_audio().is_none());
+}
+
+#[test]
+fn a_missing_vertical_picture_does_not_block_horizontal_images_or_output() {
+    let mut ui = editor();
+    let path = std::env::temp_dir().join(format!("cs-layout-{}.png", std::process::id()));
+    ui.doc.insert_layer(
+        Source::Picture(path.with_extension("missing")),
+        Scope::Vertical,
+    );
+    ui.load_images();
+    let mut image = tiny_skia::Pixmap::new(32, 24).unwrap();
+    image.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+    image.save_png(&path).unwrap();
+    let added = ui.add_picture(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(added, Effect::Persist);
+    assert!(ui.artwork(360, 640, true).is_err());
+    effects(&mut ui, 0, 100, 0);
+    let output = ui.overlay_at(640, 360).unwrap().unwrap();
+    let px = output.pixels().iter().find(|p| p.alpha() == 255).unwrap();
+    assert_eq!([px.red(), px.green(), px.blue()], [54; 3]);
+}

@@ -960,11 +960,19 @@ impl Editor {
             self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
             return Effect::Redraw;
         }
+        // An already missing file on the other canvas must not block a new
+        // image. Still reject a file that would evict any loaded picture.
+        let loaded: Vec<_> = self
+            .images
+            .iter()
+            .filter(|(_, image)| image.is_some())
+            .map(|(path, _)| path.clone())
+            .collect();
         let before = self.snapshot();
         self.doc
             .insert_layer(Source::Picture(path.clone()), Scope::only(self.side));
         self.load_images();
-        if self.image(&path).is_none() || self.images.iter().any(|p| p.1.is_none()) {
+        if self.image(&path).is_none() || loaded.iter().any(|p| self.image(p).is_none()) {
             self.doc.scene_mut().layers.remove(0);
             self.load_images();
             self.notice("Check missing pictures or use smaller images.", true);
@@ -1446,7 +1454,14 @@ impl Editor {
                         self.source_offset = 0;
                     }
                     Page::EditText(i) => {
-                        doc.scene_mut().layers[i].source = Source::Text(name.to_owned())
+                        let Some(layer) = doc.scene_mut().layers.get_mut(i).filter(|l| {
+                            l.on(self.side)
+                                && !l.row(self.side).locked
+                                && matches!(l.source, Source::Text(_))
+                        }) else {
+                            return Effect::None;
+                        };
+                        layer.source = Source::Text(name.to_owned());
                     }
                     _ => return Effect::None,
                 }

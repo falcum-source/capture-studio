@@ -68,10 +68,10 @@ impl Editor {
             return;
         }
         if let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) {
+            let scene = self.doc.scene();
             if side != self.side
-                && self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
-                    self.is_selected(i)
-                        && (!l.on(side) || l.row(side).group != l.row(self.side).group)
+                && (0..scene.layers.len()).any(|i| {
+                    self.is_selected(i) && scene.members(i, side) != scene.members(i, self.side)
                 })
             {
                 self.clear_selection();
