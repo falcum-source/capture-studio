@@ -165,8 +165,26 @@ impl Video {
         self.dirty = true;
     }
 
+    pub fn prepare_edit(
+        &mut self,
+        layer: &[Artwork],
+        plan: &crate::screen::Plan,
+    ) -> Result<crate::gpu::PreparedScene> {
+        self.gpu.prepare_edit(layer, plan)
+    }
+
     pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
         self.gpu.scene(&layer)?;
+        self.update_layers(layer);
+        Ok(())
+    }
+
+    pub fn apply_scene(&mut self, layer: Arc<[Artwork]>, prepared: crate::gpu::PreparedScene) {
+        self.gpu.apply_scene(prepared);
+        self.update_layers(layer);
+    }
+
+    fn update_layers(&mut self, layer: Arc<[Artwork]>) {
         self.finish_switch();
         self.layer = layer;
         // A missing dynamic plane must not interrupt recording or streaming.
@@ -178,7 +196,6 @@ impl Video {
             self.tile = None;
         }
         self.requested = true;
-        Ok(())
     }
 
     pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {

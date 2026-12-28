@@ -16,6 +16,7 @@ pub enum Tab {
 pub enum Command {
     Permissions,
     ChatSection(usize),
+    ChatFilters,
     ChatAdjust(super::chat::Control),
     ChatColour(usize),
     ChatPaint(usize),
@@ -81,6 +82,20 @@ pub struct Desk {
     pub protected: bool,
 }
 impl Desk {
+    /// Start each session at the newest message, even if the previous chat
+    /// was scrolled back or had an open moderation confirmation.
+    pub fn use_board(&mut self, board: Shared) {
+        self.board = board;
+        self.offset = 0;
+        self.snapshot = Snapshot::default();
+        self.feed_revision = 0;
+        for feed in &mut self.feeds {
+            feed.offset = 0;
+            feed.reset_selection();
+            feed.notice.clear();
+        }
+    }
+
     pub fn view(&mut self, alerts: bool) -> bool {
         let Ok(b) = self.board.try_lock() else {
             return false;
@@ -107,6 +122,11 @@ impl Editor {
         match cmd {
             Permissions => {
                 self.audience.permissions = !self.audience.permissions;
+                return Effect::Redraw;
+            }
+            ChatFilters => {
+                self.audience.chat_section = 6;
+                self.open(Page::Audience(Tab::ChatDesign));
                 return Effect::Redraw;
             }
             ChatSection(i) => {

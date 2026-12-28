@@ -82,7 +82,7 @@ impl Editor {
         let layers = &self.doc.scene().layers;
         // The row includes its eye, lock and options buttons. A second right
         // click can retarget the menu even after it replaced the studio hit map.
-        let source = if self.live.is_some() {
+        let source = if !self.can_edit_sources() {
             None
         } else if self.in_source_list(panel, x, y) {
             let row = ((y - self.source_rows.y) / LIST_ROW) as usize;
@@ -164,7 +164,7 @@ impl Editor {
         use TransformCommand::*;
         if self.page != Page::Studio
             || self.drag.is_some()
-            || self.live.is_some()
+            || !self.can_edit_sources()
             || !self.can_transform(command)
         {
             return Effect::None;

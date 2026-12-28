@@ -64,7 +64,7 @@ impl Editor {
 
     /// Shift-click toggles the entire clicked group, or just one ungrouped row.
     pub fn shift_select(&mut self, id: SourceId, x: f32, y: f32) {
-        if self.page != Page::Studio || self.live.is_some() || self.drag.is_some() {
+        if self.page != Page::Studio || !self.can_edit_sources() || self.drag.is_some() {
             return;
         }
         if let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) {
@@ -125,7 +125,7 @@ impl Editor {
     /// A held key records the starting layout only once.
     pub fn nudge(&mut self, step: (i32, i32), repeat: bool) -> bool {
         if self.page != Page::Studio
-            || self.live.is_some()
+            || !self.can_edit_sources()
             || !self.doc.preview
             || self.drag.is_some()
             || self.selected.is_none()

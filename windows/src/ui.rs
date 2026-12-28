@@ -205,16 +205,45 @@ impl View<'_> {
             info.push_str(&format!("    ·    Replay  {} s", live.buffered));
         }
         let x = 140. + self.c.measure(&state, 13., true);
-        let info_width = self.c.measure(&info, 12.5, false).min(bar.r() - x - 12.);
+        let mut right = bar.r() - 12.;
+        if live.active(Mode::Stream) {
+            // Keep the private feed reachable even if the user closed Controls.
+            let private = ui.doc.audience_options().chat
+                && !ui.doc.audience.overlay.simulcast
+                && crate::audience::simulcast(&ui.doc);
+            right -= 76.;
+            self.button(
+                rect(right, bar.y + 2., 76., bar.h - 4.),
+                Some(Icon::Chat),
+                "Chat",
+                Action::Chat,
+                false,
+            );
+            if private {
+                right -= 184.;
+                self.button(
+                    rect(right, bar.y + 2., 178., bar.h - 4.),
+                    None,
+                    "Chat preview only · Filtering",
+                    Action::Audience(crate::audience::Command::ChatFilters),
+                    false,
+                );
+            }
+            right -= 10.;
+        }
+        if self.c.measure(&info, 12.5, false) > right - x {
+            info = info.replace("    ·    ", " · ").replace(" of ", "/");
+        }
+        let info_width = self.c.measure(&info, 12.5, false).min(right - x);
         self.c.fit_text(
-            rect(bar.r() - info_width - 12., bar.y, info_width, bar.h),
+            rect(right - info_width, bar.y, info_width, bar.h),
             &info,
             12.5,
             false,
             MUTED,
         );
-        let w = bar.r() - info_width - x - 30.;
-        if w > 20. {
+        let w = right - info_width - x - 18.;
+        if w >= 48. {
             self.c.fit_text(
                 rect(x, bar.y, w, bar.h),
                 &ui.doc.scene().name,
@@ -294,7 +323,7 @@ impl View<'_> {
                     if side == ui.side { WHITE } else { MUTED },
                 );
             }
-            if both && ui.live.is_none() {
+            if both && ui.can_edit_sources() {
                 self.hit(
                     rect(stage.x, stage.y, stage.w, stage.h + 30.),
                     Action::CanvasSide(side),
@@ -353,14 +382,14 @@ impl View<'_> {
                 ui.draw_layer(self.c, stage, i, side)
             };
             ui.layer_frames[side][i] = frame;
-            if ui.live.is_none() && ui.doc.scene().layers[i].shown(side) {
+            if ui.can_edit_sources() && ui.doc.scene().layers[i].shown(side) {
                 self.hit(
                     frame.clip(stage),
                     Action::Select(ui.doc.scene().layers[i].id(i)),
                 );
             }
         }
-        if ui.live.is_some() || side != ui.side {
+        if !ui.can_edit_sources() || side != ui.side {
             return;
         }
         let Some(r) = ui.selection_bounds(side) else {
@@ -506,11 +535,12 @@ impl View<'_> {
                 17.,
                 if selected { ACCENT } else { MUTED },
             );
-            let reserve = if scenes || ui.live.is_some() {
-                35.
+            let editable = if scenes {
+                ui.live.is_none()
             } else {
-                95.
+                ui.can_edit_sources()
             };
+            let reserve = if scenes || !editable { 35. } else { 95. };
             let mut start = row.x + 37.;
             if !scenes && doc.vertical && layers[i].linked() {
                 self.c
@@ -534,7 +564,7 @@ impl View<'_> {
                 selected,
                 colour,
             );
-            if ui.live.is_some() {
+            if !editable {
                 if scenes {
                     self.hit(row, action);
                 } else {
@@ -600,7 +630,11 @@ impl View<'_> {
                 );
             }
         }
-        if ui.live.is_none() && n < rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
+        if ui.can_edit_sources()
+            && (!scenes || ui.live.is_none())
+            && n < rows
+            && n < if scenes { MAX_SCENES } else { MAX_LAYERS }
+        {
             let area = row_at(n);
             let a = Action::Open(if scenes {
                 Page::AddScene
@@ -907,7 +941,10 @@ impl View<'_> {
                 false,
                 MUTED,
             );
-        } else if ui.page == Page::Studio && ui.live.is_none() && ui.selection().count_ones() > 1 {
+        } else if ui.page == Page::Studio
+            && ui.can_edit_sources()
+            && ui.selection().count_ones() > 1
+        {
             let count = ui.selection().count_ones();
             let hint = if ui.can_group() {
                 "Ctrl+G to group"
@@ -922,7 +959,7 @@ impl View<'_> {
                 MUTED,
             );
         } else if ui.page == Page::Studio
-            && ui.live.is_none()
+            && ui.can_edit_sources()
             && ui.doc.preview
             && ui
                 .selected
@@ -992,7 +1029,7 @@ impl Editor {
             return [None; 2];
         }
         let dimmed = self.draft.is_none() && self.dims_preview();
-        let has_art = (self.live.is_none() && self.selected.is_some())
+        let has_art = (self.can_edit_sources() && self.selected.is_some())
             || self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
                 (l.shown(0) || l.shown(1))
                     && (l.video().is_none()
@@ -1213,8 +1250,9 @@ impl View<'_> {
                     .is_some_and(|v| v.kind == SourceList::Browser && v.session.is_some());
                 let retry =
                     layer.video().is_some() && matches!(ui.video_status[i], VideoStatus::Failed(_));
-                let extra = usize::from(matches!(layer.source, Source::Audience(_)) || refresh)
-                    + usize::from(retry);
+                let extra = usize::from(
+                    (ui.live.is_none() && matches!(layer.source, Source::Audience(_))) || refresh,
+                ) + usize::from(retry);
                 (
                     if layer.linked() && ui.doc.vertical {
                         "Source options · Linked"
@@ -2440,7 +2478,7 @@ impl View<'_> {
                             true,
                         );
                         1.
-                    } else if matches!(layer.source, Source::Audience(_)) {
+                    } else if ui.live.is_none() && matches!(layer.source, Source::Audience(_)) {
                         let running = ui.simulation.is_some();
                         option(
                             self,

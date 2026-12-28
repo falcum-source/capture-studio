@@ -122,6 +122,8 @@ struct LiveTexture {
     view: ID3D11VideoProcessorInputView,
 }
 
+pub(crate) struct PreparedScene(Vec<Option<LayerView>>);
+
 pub struct Processor {
     context: ID3D11DeviceContext,
     live: [Option<LiveTexture>; 2],
@@ -305,6 +307,29 @@ impl Processor {
     }
 
     pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
+        let prepared = self.prepare_scene(scene)?;
+        self.apply_scene(prepared);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_edit(
+        &mut self,
+        scene: &[Artwork],
+        plan: &crate::screen::Plan,
+    ) -> Result<PreparedScene> {
+        // Stream zero must be opaque. Browser, translucent and artwork bases
+        // need a black input behind them. Reserve space for chat even when
+        // the next message hasn't arrived yet. The cursor is optional.
+        let opaque_base = matches!(scene.first(), Some(Artwork::Video(i, _, fx))
+            if fx.opacity == 100 && plan.targets.iter().any(|(index, target)|
+                index == i && target.kind() != capture_studio::editor::SourceList::Browser));
+        if scene.len() + usize::from(!opaque_base) > self.max_inputs as usize {
+            return Err(E_NOTIMPL.into());
+        }
+        self.prepare_scene(scene)
+    }
+
+    fn prepare_scene(&mut self, scene: &[Artwork]) -> Result<PreparedScene> {
         // Reject unsupported transforms before replacing a running scene.
         for layer in scene {
             if let Artwork::Video(_, pos, fx) | Artwork::Live(_, pos, fx) = layer {
@@ -356,12 +381,15 @@ impl Processor {
             };
             layers.push(view);
         }
+        Ok(PreparedScene(layers))
+    }
+
+    pub(crate) fn apply_scene(&mut self, prepared: PreparedScene) {
         self.blur.clear();
-        self.layers = layers;
+        self.layers = prepared.0;
         self.live = [None, None];
         self.cache.clear();
         self.current.fill(false);
-        Ok(())
     }
     pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
         // Clear all previous live pixels even if an upload subsequently fails.

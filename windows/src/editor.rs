@@ -3,6 +3,7 @@ pub use browser::*;
 mod dropdown;
 pub use dropdown::{ChoiceList, Dropdown};
 mod history;
+pub use history::Snapshot as SceneSnapshot;
 mod selection;
 mod sources;
 mod transforms;
@@ -484,6 +485,41 @@ pub fn picture(path: &Path) -> Option<Pixmap> {
     Pixmap::decode_png(&bytes).ok()
 }
 impl Editor {
+    /// Output switches replace the encoder groups that scene updates target.
+    /// Keep their layout stable until the video thread confirms the change.
+    pub fn can_edit_sources(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|live| live.started && !live.changing && !live.stopping)
+    }
+
+    fn live_source_action(&self, action: Action) -> bool {
+        use Action::*;
+        self.can_edit_sources()
+            && match action {
+                Open(
+                    Page::AddSource
+                    | Page::HorizontalSources(_)
+                    | Page::AddText
+                    | Page::LayerOptions(_)
+                    | Page::SourceEffects(_)
+                    | Page::RemoveLayer(_)
+                    | Page::EditText(_),
+                ) => true,
+                Apply => matches!(
+                    self.page,
+                    Page::AddText | Page::EditText(_) | Page::EditTransform | Page::Browser
+                ),
+                Delete => matches!(self.page, Page::RemoveLayer(_)),
+                Picture | AddFeed(_) | Browse(_) | Target(_) | MoreTargets(_) | ChangeSource(_)
+                | Browser(_) | RefreshBrowser(_) | AddOnCanvas(_) | Select(_) | Lock(_)
+                | LinkHorizontal(_) | MakeIndependent(_) | DuplicateSource(_) | SetEffects(..)
+                | Move(..) | Reorder(..) | Group | Ungroup | Undo | Redo | ResetCapture
+                | Transform(_) => true,
+                _ => false,
+            }
+    }
+
     pub fn preview_config(&self) -> Option<PreviewConfig> {
         self.doc.preview.then_some(PreviewConfig {
             fps: crate::pacing::EDITOR_FPS,
@@ -796,7 +832,7 @@ impl Editor {
         self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
     }
     pub fn select_target(&mut self, input: VideoSource) -> bool {
-        if self.draft.is_some() {
+        if self.draft.is_some() || !self.can_edit_sources() {
             return false;
         }
         let before = self.snapshot();
@@ -1041,7 +1077,7 @@ impl Editor {
         self.load_images();
     }
     pub fn add_picture(&mut self, path: PathBuf) -> Effect {
-        if !self.doc.scene().overlay_room() {
+        if !self.can_edit_sources() || !self.doc.scene().overlay_room() {
             return Effect::None;
         }
         if picture(&path).is_none() {
@@ -1129,6 +1165,7 @@ impl Editor {
         }
         if self.live.is_some()
             && !visibility
+            && !self.live_source_action(action)
             && !matches!(
                 action,
                 Start(_)
@@ -2094,7 +2131,7 @@ impl Editor {
             self.motion(x, y);
             return true;
         }
-        if self.page != Page::Studio || self.live.is_some() {
+        if self.page != Page::Studio || !self.can_edit_sources() {
             return false;
         }
         if let Action::Select(id) = a {

@@ -2,7 +2,7 @@
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
-    to_bgra, AlertRenderer, Channel, Settings, Tiles,
+    AlertRenderer, Channel, Settings, Tiles,
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
@@ -125,6 +125,7 @@ pub fn produce(
 ) {
     let _connection = listen(network.board.clone(), &settings);
     let mut previewing = false;
+    let mut publishing = false;
     let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
     let mut alerts = AlertRenderer::default();
@@ -138,15 +139,15 @@ pub fn produce(
             break;
         };
         let now = Instant::now();
+        let visible = state.preview.enabled.load(Relaxed);
         let display = network
             .board
             .lock()
             .ok()
-            .and_then(|mut b| b.configured_display(&options, simulcast, now));
+            .and_then(|mut b| b.overlay_display(&options, simulcast, visible, now));
         let images_changed = emotes
             .as_mut()
             .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer));
-        let visible = state.preview.enabled.load(Relaxed);
         if images_changed || display != last || visible != previewing {
             previewing = visible;
             let previous = last.as_ref().and_then(|d| d.alert.as_ref());
@@ -174,7 +175,7 @@ pub fn produce(
                     .and_then(|d| d.design.image.as_deref())
                     .and_then(capture_studio::editor::picture);
             }
-            let mut next = display.as_ref().map(|d| {
+            let next = display.as_ref().map(|d| {
                 Arc::new(Tiles::render_cached(
                     d,
                     art.as_ref(),
@@ -190,13 +191,14 @@ pub fn produce(
                 }
                 *tiles = if previewing { next.clone() } else { None };
             }
-            if let Some(tiles) = next.as_mut().map(Arc::make_mut) {
-                for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
-                    to_bgra(&mut tile.bitmap);
-                }
+            let next = next.and_then(|tiles| tiles.into_stream(options.overlay, simulcast));
+            // Clear the last public tile once when a source becomes private.
+            // Private animations must not force fresh GPU work on every frame.
+            if publishing || next.is_some() {
+                publishing = next.is_some();
+                let _ = pending.try_recv();
+                let _ = tx.try_send(next);
             }
-            let _ = pending.try_recv();
-            let _ = tx.try_send(next);
             last = display;
         }
         let idle = Duration::from_millis(if options.overlay.chat { 100 } else { 1000 });

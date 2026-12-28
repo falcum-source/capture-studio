@@ -263,6 +263,23 @@ impl Tiles {
         let alerts = alerts.render(display, art);
         Self { chat, alerts }
     }
+    /// Keep the preview in premultiplied RGBA. Convert only permitted public
+    /// pixels to the encoder's straight-alpha BGRA, copying only if shared.
+    pub fn into_stream(
+        mut self: Arc<Self>,
+        options: super::Options,
+        simulcast: bool,
+    ) -> Option<Arc<Self>> {
+        if !options.permitted(simulcast) {
+            return None;
+        }
+        let tiles = Arc::make_mut(&mut self);
+        for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
+            to_bgra(&mut tile.bitmap);
+        }
+        Some(self)
+    }
+
     pub fn get(&self, feed: crate::studio::Feed) -> Option<&Tile> {
         match feed {
             crate::studio::Feed::Chat => self.chat.as_ref(),
