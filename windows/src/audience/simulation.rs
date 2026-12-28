@@ -85,8 +85,8 @@ impl Simulation {
             let Some(at) = now.checked_sub(Duration::from_secs((90 - i) * 30)) else {
                 continue;
             };
-            let wave = (i as f64 * 0.19).sin() * 8. + (i as f64 * 0.56).cos() * 4.;
-            sim.board.channels[0].count = Some(13 + i / 6 + (i * 43 % 13));
+            let wave = (i as f64 * 0.19).sin() * 11. + (i as f64 * 0.56).cos() * 6.;
+            sim.board.channels[0].count = Some(10 + i / 6 + (i * i * 7 % 17));
             sim.board.channels[1].count = Some((32. + wave) as u64 + i / 4 + (i * 17 % 9));
             sim.board.sample_viewers(at);
         }

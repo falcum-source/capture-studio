@@ -7,7 +7,7 @@ use crate::{
     panels::Panel,
 };
 
-pub(super) fn clock(at: std::time::Instant) -> String {
+pub(super) fn clock(at: std::time::Instant, seconds: bool) -> String {
     #[cfg(windows)]
     let now = {
         let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -19,7 +19,11 @@ pub(super) fn clock(at: std::time::Instant) -> String {
         .unwrap_or_default()
         .as_secs();
     let t = (now + 86400 - at.elapsed().as_secs() % 86400) % 86400;
-    format!("{:02}:{:02}", t / 3600, t / 60 % 60)
+    if seconds {
+        format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+    } else {
+        format!("{:02}:{:02}", t / 3600, t / 60 % 60)
+    }
 }
 
 fn wrap<'a>(c: &Canvas, mut text: &'a str, width: f32) -> Vec<&'a str> {
@@ -406,7 +410,7 @@ impl View<'_> {
             self.c.right(
                 slot.r() - 8.,
                 slot.y + 14.,
-                &clock(l.received),
+                &clock(l.received, false),
                 11.5,
                 false,
                 MUTED,

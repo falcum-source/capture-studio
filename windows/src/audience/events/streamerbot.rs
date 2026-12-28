@@ -199,41 +199,6 @@ impl Feeds {
     }
 }
 
-fn super_payment(data: &Value) -> Option<Payment> {
-    let details = if data["superChat"].is_object() {
-        &data["superChat"]
-    } else if data["superSticker"].is_object() {
-        &data["superSticker"]
-    } else {
-        data
-    };
-    let mut code = field(details, &["currency", "currencyCode"]);
-    let amount = number(&details["amountMicros"]).or_else(|| {
-        let value = &details["amount"];
-        let mut text = field(details, &["amount", "amountDisplayString"]).trim();
-        if code.is_empty() {
-            for (symbol, currency) in [("$", "USD"), ("€", "EUR"), ("£", "GBP")] {
-                if text.starts_with(symbol) {
-                    code = currency;
-                    break;
-                }
-            }
-            if let Some((prefix, _)) = text.split_once(' ') {
-                if prefix.len() == 3 && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
-                    code = prefix;
-                }
-            }
-        }
-        text = text
-            .trim_start_matches(code)
-            .trim_start_matches(['$', '€', '£'])
-            .trim();
-        let units = value.as_f64().or_else(|| text.parse().ok())?;
-        (units.is_finite() && units > 0.).then(|| (units * 1_000_000.).round() as u64)
-    })?;
-    Payment::youtube(code, amount)
-}
-
 fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Event> {
     let m = if data["message"].is_object() {
         &data["message"]
@@ -368,7 +333,7 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
                 count(&["gifts", "subBombCount", "count"]).unwrap_or(1),
             ),
             4 => count(&["bits"]).and_then(Payment::bits),
-            9 => super_payment(data),
+            9 => super::super_payment(data),
             _ => None,
         };
         let badge = |name: &str| {

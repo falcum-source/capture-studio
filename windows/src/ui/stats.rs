@@ -220,12 +220,14 @@ impl View<'_> {
         }
         bottom -= 4.;
         let chart = rect(x, y, w, bottom - y);
-        if let Some(peak) = peak {
-            self.viewer_plot(chart, &stats, peak);
+        if let Some(high) = stats.points.iter().map(|p| p.1).max() {
+            self.viewer_plot(chart, &stats, high);
         } else {
             let accounts = !ui.doc.audience.configured() && ui.live.is_none();
             let hint = if accounts {
                 "Connect accounts"
+            } else if !ui.doc.audience.configured() {
+                "No audience account connected"
             } else {
                 "Waiting for viewer counts"
             };
@@ -302,13 +304,19 @@ impl View<'_> {
         let (end_x, end_y) = points[points.len() - 1];
         self.c.dot(end_x, end_y, 3., ACCENT);
         let baseline = plot.b() + 11.;
-        self.c
-            .text(plot.x, baseline, &clock(first), 10., false, MUTED);
+        self.c.text(
+            plot.x,
+            baseline,
+            &clock(first, span < 60.),
+            10.,
+            false,
+            MUTED,
+        );
         if samples.len() > 1 {
             self.c.right(
                 plot.r(),
                 baseline,
-                &clock(samples.last().unwrap().0),
+                &clock(samples.last().unwrap().0, span < 60.),
                 10.,
                 false,
                 MUTED,
@@ -317,7 +325,7 @@ impl View<'_> {
                 let middle = first + std::time::Duration::from_secs_f32(span / 2.);
                 self.c.centre(
                     rect(plot.x, baseline - 8., plot.w, 16.),
-                    &clock(middle),
+                    &clock(middle, false),
                     10.,
                     false,
                     MUTED,
@@ -361,7 +369,7 @@ impl View<'_> {
                 WHITE,
             );
             self.c
-                .text(left + 8., tip.y + 28., &clock(at), 11., false, MUTED);
+                .text(left + 8., tip.y + 28., &clock(at, true), 11., false, MUTED);
         }
     }
 }

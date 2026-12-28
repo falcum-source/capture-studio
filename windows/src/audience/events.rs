@@ -8,6 +8,47 @@ fn s(value: &Value) -> &str {
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| s(value).parse().ok())
 }
+fn super_payment(data: &Value) -> Option<Payment> {
+    let details = if data["superChat"].is_object() {
+        &data["superChat"]
+    } else if data["superSticker"].is_object() {
+        &data["superSticker"]
+    } else {
+        data
+    };
+    let mut code = s(&details["currency"]);
+    if code.is_empty() {
+        code = s(&details["currencyCode"]);
+    }
+    let amount = number(&details["amountMicros"]).or_else(|| {
+        let value = &details["amount"];
+        let mut text = s(value).trim();
+        if text.is_empty() {
+            text = s(&details["amountDisplayString"]).trim()
+        };
+        if code.is_empty() {
+            for (symbol, currency) in [("$", "USD"), ("€", "EUR"), ("£", "GBP")] {
+                if text.starts_with(symbol) {
+                    code = currency;
+                    break;
+                }
+            }
+            if let Some((prefix, _)) = text.split_once(' ') {
+                if prefix.len() == 3 && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    code = prefix;
+                }
+            }
+        }
+        text = text
+            .trim_start_matches(code)
+            .trim_start_matches(['$', '€', '£'])
+            .trim();
+        let units = value.as_f64().or_else(|| text.parse().ok())?;
+        (units.is_finite() && units > 0.).then(|| (units * 1_000_000.).round() as u64)
+    })?;
+    Payment::youtube(code, amount)
+}
+
 fn who(value: &Value) -> String {
     let n = plain(s(value), 60);
     if n.is_empty() {
@@ -202,13 +243,11 @@ pub fn youtube(body: &Value, source: usize, history: bool) -> Page {
                     || s(&snippet["type"]) == "memberMilestoneChatEvent";
                 line.author.moderator = author["isChatModerator"] == true;
                 line.author.owner = author["isChatOwner"] == true;
-                let paid = match s(&snippet["type"]) {
-                    "superChatEvent" => &snippet["superChatDetails"],
-                    "superStickerEvent" => &snippet["superStickerDetails"],
-                    _ => &Value::Null,
+                line.payment = match s(&snippet["type"]) {
+                    "superChatEvent" => super_payment(&snippet["superChatDetails"]),
+                    "superStickerEvent" => super_payment(&snippet["superStickerDetails"]),
+                    _ => None,
                 };
-                line.payment = number(&paid["amountMicros"])
-                    .and_then(|amount| Payment::youtube(s(&paid["currency"]), amount));
                 line.kind = match s(&snippet["type"]) {
                     "newSponsorEvent" | "memberMilestoneChatEvent" => 7,
                     "membershipGiftingEvent" | "giftMembershipReceivedEvent" | "giftEvent" => 8,
