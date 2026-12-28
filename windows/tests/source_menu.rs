@@ -357,3 +357,38 @@ fn menu_shortcuts_match_their_actions() {
         assert!(Studio::default().bind(0, Some(binding)).is_err());
     }
 }
+
+#[test]
+fn detached_source_rows_have_their_own_coordinates_and_share_the_transform_actions() {
+    use capture_studio::panels::{Bounds, Command, Panel};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.add_layer(Source::Text("Caption".into()));
+    ui.action(
+        PanelCommand(Command::Float(Panel::Sources, Bounds::default())),
+        "",
+    );
+    ui.preview = Preview::Visible;
+    ui.render(&mut Canvas::new(920, 560, 1.));
+    ui.render_panel(Panel::Sources, &mut Canvas::new(398, 318, 1.5));
+    let row = ui.area_in(Some(Panel::Sources), Lock(0)).unwrap();
+    assert!(ui
+        .source_context(Some(Panel::Mixer), row.cx(), row.cy())
+        .is_none());
+    let context = ui
+        .source_context(Some(Panel::Sources), row.cx(), row.cy())
+        .unwrap();
+    assert!(!context.preview);
+    assert_eq!(context.source, Some(0));
+    assert_eq!(ui.selected, Some(SourceId::Layer(0)));
+    assert_eq!(context.rows(&ui)[0].1, TransformMenu);
+    assert!(ui.can_transform(Stretch));
+    assert_eq!(ui.action(Transform(Stretch), ""), Effect::Persist);
+    assert_eq!(ui.doc.scene().layers[0].positions[0].height, 1.);
+    assert_eq!(ui.doc.scene().layers[1].positions[0], Placement::FIT);
+    ui.action(Undo, "");
+    ui.render(&mut Canvas::new(920, 560, 1.));
+    // Floating row geometry must never steal a right-click on the main window.
+    let menu = ui.source_context(None, row.cx(), row.cy()).unwrap();
+    assert!(menu.preview);
+    assert_ne!(menu.source, Some(0));
+}

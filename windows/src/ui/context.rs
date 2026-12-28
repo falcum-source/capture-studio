@@ -5,7 +5,7 @@ const WIDTH: f32 = 188.;
 const SUB_WIDTH: f32 = 288.;
 const GAP: f32 = 6.;
 
-const TRANSFORMS: [(TransformCommand, &str, &str); 14] = {
+pub const TRANSFORMS: [(TransformCommand, &str, &str); 14] = {
     use TransformCommand::*;
     [
         (Edit, "Edit Transform…", "Ctrl+E"),
@@ -24,6 +24,43 @@ const TRANSFORMS: [(TransformCommand, &str, &str); 14] = {
         (CentreHorizontal, "Centre Horizontally", ""),
     ]
 };
+
+impl ContextMenu {
+    pub fn rows(self, ui: &Editor) -> Vec<(&'static str, Action, bool)> {
+        use Action::*;
+        let mut rows = Vec::new();
+        if let Some(i) = self.source {
+            let layer = &ui.doc.scene().layers[i];
+            rows.push(("Transform", TransformMenu, true));
+            if ui.can_group() {
+                rows.push(("Group", Group, true));
+            }
+            if ui.can_ungroup() {
+                rows.push(("Ungroup", Ungroup, true));
+            }
+            rows.push((
+                if layer.visible { "Hide" } else { "Show" },
+                Visible(i),
+                true,
+            ));
+            rows.push((if layer.locked { "Unlock" } else { "Lock" }, Lock(i), true));
+            rows.push(("Remove", Open(Page::RemoveLayer(i)), !layer.locked));
+            rows.push(("Properties", Open(Page::LayerOptions(i)), true));
+        }
+        if self.preview {
+            rows.push((
+                if ui.doc.preview {
+                    "Disable Preview"
+                } else {
+                    "Enable Preview"
+                },
+                TogglePreview,
+                true,
+            ));
+        }
+        rows
+    }
+}
 
 impl View<'_> {
     fn context_row(
@@ -70,36 +107,7 @@ impl View<'_> {
 
     pub(super) fn context_menu(&mut self, ui: &Editor, menu: ContextMenu, b: Rect) {
         use Action::*;
-        let mut rows = Vec::new();
-        if let Some(i) = menu.source {
-            let layer = &ui.doc.scene().layers[i];
-            rows.push(("Transform", TransformMenu, true));
-            if ui.can_group() {
-                rows.push(("Group", Group, true));
-            }
-            if ui.can_ungroup() {
-                rows.push(("Ungroup", Ungroup, true));
-            }
-            rows.push((
-                if layer.visible { "Hide" } else { "Show" },
-                Visible(i),
-                true,
-            ));
-            rows.push((if layer.locked { "Unlock" } else { "Lock" }, Lock(i), true));
-            rows.push(("Remove", Open(Page::RemoveLayer(i)), !layer.locked));
-            rows.push(("Properties", Open(Page::LayerOptions(i)), true));
-        }
-        if menu.preview {
-            rows.push((
-                if ui.doc.preview {
-                    "Disable Preview"
-                } else {
-                    "Enable Preview"
-                },
-                TogglePreview,
-                true,
-            ));
-        }
+        let rows = menu.rows(ui);
         let area = if menu.preview {
             ui.preview_area
         } else {

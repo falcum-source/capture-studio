@@ -429,6 +429,11 @@ impl Canvas {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
+    PopOut,
+    Dock,
+    Cut,
+    Fade,
+    Move,
     Gamepad,
     Camera,
     Chat,
@@ -485,6 +490,29 @@ impl Canvas {
         }};}
         let mut stroke = 1.85 * s;
         match icon {
+            PopOut => {
+                l!(10, 4, 4, 4, 4, 20, 20, 20, 20, 14);
+                l!(11, 13, 20, 4);
+                l!(13, 4, 20, 4, 20, 11);
+            }
+            Dock => {
+                l!(3, 4, 21, 4, 21, 20, 3, 20, 3, 4);
+                l!(3, 14, 21, 14);
+                l!(11, 14, 11, 20);
+            }
+            Cut => {
+                l!(3, 7, 9, 7, 9, 17, 3, 17, 3, 7);
+                l!(15, 7, 21, 7, 21, 17, 15, 17, 15, 7);
+            }
+            Fade => {
+                p.push_circle(x + s * 9., cy, s * 6.);
+                p.push_circle(x + s * 15., cy, s * 6.);
+            }
+            Move => {
+                l!(3, 12, 21, 12);
+                l!(7, 8, 3, 12, 7, 16);
+                l!(17, 8, 21, 12, 17, 16);
+            }
             Logo => {
                 stroke = 2.65 * s;
                 l!(8, 2, 4, 2, 2, 4, 2, 8);

@@ -137,7 +137,7 @@ pub fn to_bgra(bitmap: &mut Pixmap) {
 }
 
 impl Tile {
-    pub(crate) fn content_frame(
+    pub fn content_frame(
         &self,
         mut frame: crate::transform::Frame,
         feed: crate::studio::Feed,

@@ -2,7 +2,9 @@
 //! A changing screen commits a DirectComposition surface, never a WM_PAINT.
 //! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
 mod feed;
+mod transition;
 use crate::screen::{CursorMode, Plan, Screen, Target, Track};
+use capture_studio::transition::Switch;
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
@@ -13,6 +15,7 @@ use capture_studio::{
 pub use feed::Feed;
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use std::time::{Duration, Instant};
+use transition::Animation;
 use windows::{
     core::{Interface, Result},
     Foundation::Numerics::Matrix3x2,
@@ -45,8 +48,8 @@ struct PointerVisual {
     orientation: Orientation,
 }
 
-fn image_matrix(orientation: Orientation, size: SizeInt32, dest: Rect) -> Matrix3x2 {
-    let [a, b, c, d, x, y] = orientation.matrix(size.Width as f32, size.Height as f32, dest);
+fn image_matrix(orientation: Orientation, width: f32, height: f32, dest: Rect) -> Matrix3x2 {
+    let [a, b, c, d, x, y] = orientation.matrix(width, height, dest);
     Matrix3x2 {
         M11: a,
         M12: b,
@@ -95,6 +98,8 @@ pub struct Preview {
     lines: u32,
     cursor: CursorMode,
     layout: Option<Layout>,
+    pending: Option<Switch>,
+    animation: Option<Animation>,
     overlays: [Option<IDCompositionSurface>; 2],
     last: Option<Instant>,
 }
@@ -186,6 +191,8 @@ impl Preview {
                 cursor,
                 lines,
                 layout: None,
+                pending: None,
+                animation: None,
                 overlays: [None, None],
                 last: None,
             })
@@ -210,12 +217,14 @@ impl Preview {
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
+        let previous = self.animation.take();
+        let mut switch = self.pending.take();
         ui.video_status.fill(VideoStatus::Opening);
         for &i in &plan.missing {
             ui.video_status[i] = VideoStatus::Failed(E_INVALIDARG.0);
         }
         let (dev, fps, cursor, lines) = (&self.dev, self.fps, self.cursor, self.lines);
-        plan.reconcile(&mut self.tracks, |target| {
+        plan.reconcile(&mut self.tracks, switch.as_mut(), |target| {
             let mut picture = Picture {
                 device: self.device.clone(),
                 context: self.context.clone(),
@@ -244,6 +253,7 @@ impl Preview {
             }
         }
         self.layout = None;
+        self.animation = switch.map(|s| Animation::new(s, previous.as_ref()));
     }
 
     /// Keep updating healthy inputs while an unavailable input backs off.
@@ -334,6 +344,17 @@ impl Preview {
             }
         }
         drop(frames);
+        let ready = self.animation.is_some() && self.ready();
+        if let Some(animation) = &mut self.animation {
+            if redraw {
+                animation.invalidate();
+            } else if animation.tick(now, ready).unwrap_or(false) {
+                updated = true;
+            } else {
+                self.end_animation();
+                redraw = true;
+            }
+        }
         if redraw {
             self.layout = None;
         }
@@ -342,7 +363,7 @@ impl Preview {
                 if ui.live_tiles.as_ref().map(Arc::as_ptr) != tiles.as_ref().map(Arc::as_ptr) {
                     ui.live_tiles.clone_from(&tiles);
                     self.live_frame = self.live_frame.wrapping_add(1);
-                    redraw = true;
+                    redraw |= self.animation.is_none();
                 }
             }
         }
@@ -549,7 +570,12 @@ impl Picture {
             if upload {
                 cursor.visual.SetContent(image)?;
             }
-            let mut transform = image_matrix(cursor.orientation, *size, cursor.dest);
+            let mut transform = image_matrix(
+                cursor.orientation,
+                size.Width as f32,
+                size.Height as f32,
+                cursor.dest,
+            );
             transform.M31 += next.x as f32 * transform.M11 + next.y as f32 * transform.M21;
             transform.M32 += next.x as f32 * transform.M12 + next.y as f32 * transform.M22;
             cursor.visual.SetTransform2(&transform)?;
@@ -616,6 +642,15 @@ impl Preview {
 
     /// Called only on an editor repaint, with premultiplied BGRA UI pixels.
     pub fn layout(&mut self, ui: &Editor, c: &mut Canvas) -> Result<()> {
+        if self.animation.is_some() {
+            if self.animation_layout(ui, c).unwrap_or(false) {
+                for area in ui.stages {
+                    c.erase(area);
+                }
+                return Ok(());
+            }
+            self.end_animation();
+        }
         let overlays = ui.preview_overlays(c);
         self.compose(ui, c, overlays)?;
         // Avoid drawing translucent artwork twice. On failure the regular
@@ -717,7 +752,12 @@ impl Preview {
                     let visible = px(frame.clip(ui.stages[i]));
                     let output = picture.scaler.as_ref().map_or(*size, |s| s.size);
                     let orientation = layers[index].positions[i].orientation;
-                    image.SetTransform2(&image_matrix(orientation, output, dest))?;
+                    image.SetTransform2(&image_matrix(
+                        orientation,
+                        output.Width as f32,
+                        output.Height as f32,
+                        dest,
+                    ))?;
                     let clipped = self.device.CreateVisual()?;
                     let clip = self.device.CreateRectangleClip()?;
                     clip.SetLeft2(visible.x)?;

@@ -44,20 +44,47 @@ impl TransformCommand {
 
 impl Editor {
     pub fn preview_menu(&mut self, x: f32, y: f32) -> bool {
+        let Some(menu) = self.source_context(None, x, y) else {
+            return false;
+        };
+        self.page = Page::PreviewMenu(menu);
+        self.hover = None;
+        self.focus = Some(if menu.source.is_some() {
+            Action::TransformMenu
+        } else {
+            Action::TogglePreview
+        });
+        self.hits.clear();
+        true
+    }
+
+    pub(super) fn in_source_list(&self, panel: Option<Panel>, x: f32, y: f32) -> bool {
+        self.source_rows.contains(x, y)
+            && match self.doc.panels.position(Panel::Sources) {
+                panels::Position::Docked => panel.is_none(),
+                panels::Position::Floating(_) => panel == Some(Panel::Sources),
+                panels::Position::Hidden => false,
+            }
+    }
+
+    pub fn source_context(&mut self, panel: Option<Panel>, x: f32, y: f32) -> Option<ContextMenu> {
         if self.draft.is_some()
             || self.drag.is_some()
             || !matches!(self.page, Page::Studio | Page::PreviewMenu(..))
         {
-            return false;
+            return None;
         }
-        let preview = self.preview_area.contains(x, y);
-        let side = self.stages.iter().position(|stage| stage.contains(x, y));
+        let preview = panel.is_none() && self.preview_area.contains(x, y);
+        let side = self
+            .stages
+            .iter()
+            .position(|stage| preview && stage.contains(x, y));
         let layers = &self.doc.scene().layers;
         // The row includes its eye, lock and options buttons. A second right
         // click can retarget the menu even after it replaced the studio hit map.
         let source = if self.live.is_some() {
             None
-        } else if self.source_rows.contains(x, y) {
+        } else if self.in_source_list(panel, x, y) {
             let row = ((y - self.source_rows.y) / LIST_ROW) as usize;
             let index = row + self.source_offset;
             (row < self.rows && index < layers.len()).then_some(index)
@@ -86,23 +113,15 @@ impl Editor {
                 self.select_source(id);
             }
         } else if !preview {
-            return false;
+            return None;
         }
-        self.page = Page::PreviewMenu(ContextMenu {
+        Some(ContextMenu {
             x: x.round() as i32,
             y: y.round() as i32,
             source,
             preview,
             expanded: false,
-        });
-        self.hover = None;
-        self.focus = Some(if source.is_some() {
-            Action::TransformMenu
-        } else {
-            Action::TogglePreview
-        });
-        self.hits.clear();
-        true
+        })
     }
 
     fn transform_targets(&self) -> impl Iterator<Item = (usize, &Layer)> {
@@ -114,7 +133,7 @@ impl Editor {
             .filter(|(i, l)| self.is_selected(*i) && l.visible && !l.locked)
     }
 
-    pub(crate) fn can_transform(&self, command: TransformCommand) -> bool {
+    pub fn can_transform(&self, command: TransformCommand) -> bool {
         use TransformCommand::*;
         let count = self.transform_targets().count();
         count > 0
@@ -208,6 +227,20 @@ impl Editor {
                 if command != CentreHorizontal {
                     dest.y = stage.cy() - bounds.h / 2.;
                 }
+                let (mut dx, mut dy) = (dest.x - bounds.x, dest.y - bounds.y);
+                for (i, frame, _) in &items {
+                    frame.limit_move(
+                        stage,
+                        self.doc.scene().layers[*i].video().is_some(),
+                        &mut dx,
+                        &mut dy,
+                    );
+                }
+                if dx == 0. && dy == 0. {
+                    return Effect::Redraw;
+                }
+                dest.x = bounds.x + dx;
+                dest.y = bounds.y + dy;
             }
             Clockwise | Anticlockwise => {
                 let scale = (stage.w / bounds.h).min(stage.h / bounds.w).min(1.);
