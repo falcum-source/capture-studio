@@ -12,12 +12,13 @@ use std::{
 
 pub const SAMPLES: usize = 960;
 
-/// Snapshot routes at capture start. Empty endpoint IDs are Windows Default.
+/// Snapshot routes at capture start or when saving input settings. Empty endpoint IDs are Windows Default.
 /// None means no monitoring. Never substitute desktop audio for a failed app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Routes {
     pub pid: u32,
     pub selected_app: bool,
+    desktop_for_window: bool,
     pub routing: routing::Routing,
     pub tracks: Vec<usize>,
     pub desktop: String,
@@ -25,8 +26,38 @@ pub struct Routes {
     pub listen: Option<String>,
 }
 impl Routes {
+    pub fn inputs_changed(old: &Studio, new: &Studio) -> bool {
+        old.microphone != new.microphone
+            || old.desktop_output != new.desktop_output
+            || old.desktop_for_window != new.desktop_for_window
+            || old.listen_output != new.listen_output
+            || old.routing != new.routing
+    }
+
+    /// Changing mic, mix or monitoring must not replace the live app with
+    /// another window (or the whole desktop) after a scene switch.
+    pub fn needs_new_readers(&mut self, current: &Self) -> bool {
+        if self.desktop_for_window == current.desktop_for_window
+            && self.routing.apps_only == current.routing.apps_only
+        {
+            self.pid = current.pid;
+            self.selected_app = current.selected_app;
+        }
+        self.desktop_for_window != current.desktop_for_window
+            || self.desktop != current.desktop
+            || self.microphone != current.microphone
+            || self.listen != current.listen
+            || self.routing.apps_only != current.routing.apps_only
+            || self.routing.apps.iter().map(|app| &app.path).ne(current
+                .routing
+                .apps
+                .iter()
+                .map(|app| &app.path))
+    }
+
     pub fn from_studio(doc: &Studio, window_pid: u32) -> Self {
         Self {
+            desktop_for_window: doc.desktop_for_window,
             selected_app: !doc.desktop_for_window
                 && !doc.routing.apps_only
                 && (window_pid != 0 || doc.app_audio().is_some()),

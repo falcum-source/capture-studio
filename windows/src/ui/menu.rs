@@ -7,7 +7,7 @@ impl View<'_> {
             self.hit(b, Action::Close);
         }
         let windows = crate::panels::WINDOWS_MENU;
-        let x = if ui.live.is_some() { 4. } else { 309. };
+        let x = 309.;
         let r = rect(x, 1., 78., 24.);
         let button = if active == Some(windows) {
             Action::Close
@@ -22,33 +22,31 @@ impl View<'_> {
             crate::updates::BUILD_LABEL
         };
 
-        if ui.live.is_none() {
-            self.c.round_alpha(
-                rect(0., 0., b.w, MENU_HEIGHT),
-                RAIL,
-                0.,
-                self.c.opacity(RAIL),
-                true,
-            );
-            self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
-            self.c.right(b.r() - 12., 13., version, 12., false, MUTED);
-            for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
-                .iter()
-                .enumerate()
-            {
-                let x = 29. + i as f32 * 52.;
-                let r = rect(x, 1., if i == 4 { 72. } else { 52. }, 24.);
-                let a = if active == Some(i) {
-                    Action::Close
-                } else {
-                    Open(Menu(i))
-                };
-                if self.over(a) || active == Some(i) {
-                    self.c.round(r, LIGHT, 7.);
-                }
-                self.c.centre(r, label, 12.5, false, WHITE);
-                self.hit(r, a);
+        self.c.round_alpha(
+            rect(0., 0., b.w, MENU_HEIGHT),
+            RAIL,
+            0.,
+            self.c.opacity(RAIL),
+            true,
+        );
+        self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
+        self.c.right(b.r() - 12., 13., version, 12., false, MUTED);
+        for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
+            .iter()
+            .enumerate()
+        {
+            let x = 29. + i as f32 * 52.;
+            let r = rect(x, 1., if i == 4 { 72. } else { 52. }, 24.);
+            let a = if active == Some(i) {
+                Action::Close
+            } else {
+                Open(Menu(i))
+            };
+            if self.over(a) || active == Some(i) {
+                self.c.round(r, LIGHT, 7.);
             }
+            self.c.centre(r, label, 12.5, false, WHITE);
+            self.hit(r, a);
         }
         if active == Some(windows) || self.over(button) {
             self.c.round(r, LIGHT, 6.);
@@ -59,10 +57,10 @@ impl View<'_> {
             self.windows_menu(ui, x);
             return;
         }
-        if ui.live.is_some() {
-            return;
-        }
         let Some(index) = active else {
+            if ui.live.is_some() {
+                return;
+            }
             let right = b.r() - 24. - self.c.measure(version, 12., false);
             if let Some(sim) = &ui.simulation {
                 let width = ((right - r.r() - 8.) / 3.).clamp(101., 142.);
@@ -157,6 +155,7 @@ impl View<'_> {
         for (n, (label, a)) in items.iter().enumerate() {
             let r = rect(x + 3., MENU_HEIGHT + 3. + n as f32 * 27., 190., 27.);
             let (enabled, shortcut) = match a {
+                Open(Updates | Obs(_)) if ui.live.is_some() => (false, ""),
                 Action::Group => (ui.can_group(), "Ctrl+G"),
                 Action::Ungroup => (ui.can_ungroup(), "Ctrl+Shift+G"),
                 Action::Undo => (ui.has_edit(false), "Ctrl+Z"),

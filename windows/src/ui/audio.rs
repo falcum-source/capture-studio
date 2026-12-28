@@ -24,7 +24,7 @@ fn mixer_gain_uses_the_linear_amplitude_ratio() {
 impl View<'_> {
     fn dropdown(&mut self, ui: &Editor, doc: &Studio, r: Rect, kind: AudioEndpoint) {
         let a = Action::AudioList(kind);
-        if ui.live.is_none() {
+        if ui.page == Page::Audio {
             self.c.round(r, if self.over(a) { LIGHT } else { RAIL }, 8.);
             self.c.icon(Icon::Down, r.r() - 19., r.cy(), 17., MUTED);
             self.hit(r, a);
@@ -477,7 +477,7 @@ impl View<'_> {
     }
 
     fn app_mixer(&mut self, ui: &Editor, doc: &Studio, r: Rect) {
-        let live = ui.live.is_some();
+        let live = ui.page == Page::LiveAudio;
         let apps = &doc.routing.apps;
         if !doc.routing.apps_only || apps.is_empty() {
             let cx = r.cx();
@@ -497,12 +497,12 @@ impl View<'_> {
                 MUTED,
             );
             if live {
-                self.c.centre(
-                    rect(r.x, r.y + 232., r.w, 30.),
-                    "Stop capture to choose apps.",
-                    14.,
+                self.button(
+                    rect(cx - 85., r.y + 230., 170., 36.),
+                    Some(Icon::Sliders),
+                    "Audio settings",
+                    Action::Open(Page::Audio),
                     true,
-                    WHITE,
                 );
             } else {
                 self.button(
@@ -536,7 +536,15 @@ impl View<'_> {
             false,
             if on { MUTED } else { RED },
         );
-        if !live {
+        if live {
+            self.button(
+                rect(r.r() - 136., r.y + 42., 136., 32.),
+                None,
+                "Audio settings",
+                Action::Open(Page::Audio),
+                false,
+            );
+        } else {
             self.button(
                 rect(r.r() - 136., r.y + 42., 136., 32.),
                 Some(Icon::Plus),
@@ -685,7 +693,7 @@ impl View<'_> {
             self.choices(ui, doc, x, y, w, kind);
             return;
         }
-        let live = ui.live.is_some();
+        let live = ui.page == Page::LiveAudio;
         let i = ui.audio_tab;
         let mic = i == 1;
         let on = if mic { doc.mic } else { doc.device };
@@ -894,9 +902,17 @@ impl View<'_> {
             Action::Gain(i),
         );
         if live {
+            self.button(
+                row(342.),
+                Some(Icon::Sliders),
+                "Devices and tracks",
+                Action::Open(Page::Audio),
+                false,
+            );
+        } else if ui.live.is_some() {
             self.c.fit_text(
                 row(342.),
-                "Changes apply live. Stop capture to change devices.",
+                "Save settings to apply input changes to this capture.",
                 13.,
                 false,
                 MUTED,

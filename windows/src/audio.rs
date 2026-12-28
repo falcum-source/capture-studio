@@ -34,6 +34,9 @@ pub struct Control {
     pub hot: AtomicBool,
     pub settings: AtomicU32,
     pub tracks: AtomicU32,
+    // At most one unconsumed device change. The sound thread owns the
+    // WASAPI readers and keeps the existing AAC encoders and timeline.
+    pub routes: std::sync::Mutex<Option<Routes>>,
     pub model_updated: AtomicBool,
     pub peaks: Peaks,
     pub app_levels: AppLevels,
@@ -497,7 +500,7 @@ impl<'a> Feed<'a> {
 }
 
 pub fn run(
-    route: Routes,
+    mut route: Routes,
     clock: Instant,
     rate: u32,
     path: &Path,
@@ -516,10 +519,40 @@ pub fn run(
     let mut subscribed = route.tracks.iter().fold(0u32, |mask, &i| mask | (1 << i));
     let mut cue = capture_studio::audience::sound::Cue::default();
     let mut inputs = Feed::list(&route);
+    let mut alert_mask = route.routing.alerts;
     let mut last = None;
     let mut us = 0;
     while !control.stop.load(Relaxed) {
-        let s = Settings::load(&control.settings, control.hot.load(Relaxed));
+        // Take input changes and the corresponding levels together. Release
+        // the lock before opening devices or processing a single sample.
+        let (next, s, trims) = {
+            let mut slot = control.routes.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                slot.take(),
+                Settings::load(&control.settings, control.hot.load(Relaxed)),
+                control.app_levels.load(),
+            )
+        };
+        if let Some(mut next) = next {
+            alert_mask = next.routing.alerts;
+            if next.needs_new_readers(&route) {
+                drop(inputs);
+                listen = None;
+                route = next;
+                inputs = Feed::list(&route);
+                last = None;
+            } else {
+                for input in &mut inputs {
+                    input.mask = if input.mic {
+                        next.routing.microphone
+                    } else if let Some((i, _)) = input.app {
+                        next.routing.apps[i].tracks
+                    } else {
+                        next.routing.device
+                    };
+                }
+            }
+        }
         if last != Some(s) || control.model_updated.swap(false, Relaxed) {
             let previous = last.unwrap_or_default();
             if s.device && !previous.device && inputs.len() == 1 {
@@ -588,7 +621,6 @@ pub fn run(
             subscribed = requested;
         }
         let mut levels = [0; 2];
-        let trims = control.app_levels.load();
         for input in &mut inputs {
             let Some(source) = &mut input.source else {
                 continue;
@@ -630,7 +662,7 @@ pub fn run(
         }
         let mut alerts = [0; SAMPLES];
         cue.mix(&mut alerts);
-        mixes.add(route.routing.alerts, &alerts, 100);
+        mixes.add(alert_mask, &alerts, 100);
         for ((_, block), encoder) in mixes.drain().zip(&mut encoders) {
             encoder.feed(&block, us)?;
         }

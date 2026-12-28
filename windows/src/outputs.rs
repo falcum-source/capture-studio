@@ -212,7 +212,22 @@ impl Outputs {
         }
         self.active().next().map(|(i, _)| i)
     }
+    /// Freeze the local encoders independently of a followed destination.
+    /// Settings can change while their files and replay ring are still open.
+    pub(crate) fn pin_local(&mut self, current: &Self, files_open: bool) {
+        // With only replay open, pin file zero and allow a new recording
+        // to resolve any additional formats from the saved preferences.
+        (self.record, self.record_codec) = current.local_format();
+        self.follow = None;
+        if files_open {
+            self.local_formats = current.recording_formats();
+        }
+        self.record_track = current.record_track;
+    }
     fn local_format(&self) -> (Profile, Codec) {
+        if let Some(format) = self.local_formats.first() {
+            return *format;
+        }
         self.followed()
             .map_or((self.record, self.record_codec), |i| {
                 let d = &self.streams[i];

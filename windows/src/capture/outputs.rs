@@ -23,12 +23,14 @@ pub(crate) struct Network {
 #[derive(Clone, Default)]
 pub(super) struct Active {
     pub files: Option<Arc<Files>>,
+    pub replay: Option<Arc<Counters>>,
     pub network: Option<Arc<Network>>,
 }
 
 impl Active {
     pub fn next(&self, doc: &Studio) -> Self {
         Self {
+            replay: (doc.replay != 0).then(|| self.replay.clone().unwrap_or_default()),
             files: doc.full.then(|| self.files.clone().unwrap_or_default()),
             network: doc
                 .outputs
@@ -47,6 +49,7 @@ pub(super) struct Prepared {
     targets: [Option<Endpoint>; SLOTS],
     delays: [Option<Delay>; SLOTS],
     movies: Vec<Option<Recorder>>,
+    replay: Option<Result<Recorder, String>>,
 }
 impl Prepared {
     pub fn new(
@@ -64,6 +67,31 @@ impl Prepared {
         } else {
             Default::default()
         };
+        let seconds = SECONDS[doc.replay];
+        if old
+            .replay
+            .as_ref()
+            .is_some_and(|s| u64::from(seconds) > s.replay_seconds.load(Relaxed))
+        {
+            Recorder::check_replay_space(dir, doc.outputs.local().quality(doc.tier), seconds)
+                .map_err(|e| format!("Can’t extend replay. {e}"))?;
+        }
+        let replay = next
+            .replay
+            .as_ref()
+            .filter(|_| old.replay.is_none())
+            .map(|stats| {
+                Recorder::open_codec(
+                    dir.to_owned(),
+                    false,
+                    seconds,
+                    doc.outputs.local().quality(doc.tier),
+                    doc.outputs.local_codec(),
+                    stats.clone(),
+                    state.notes.clone(),
+                )
+                .map_err(|e| format!("Can’t buffer replay. {e}"))
+            });
         let movies = if let Some(files) = next.files.as_ref().filter(|_| old.files.is_none()) {
             Recorder::movies(dir, doc, &doc.groups(), &files.stats, &state.notes)
                 .map_err(|e| format!("Can’t record. {e}"))?
@@ -74,6 +102,7 @@ impl Prepared {
             targets,
             delays,
             movies,
+            replay,
         })
     }
 }
@@ -160,53 +189,6 @@ impl Workers {
         })
     }
 
-    /// The replay is a permanent, independent subscriber. Closing a movie
-    /// queue never clears or restarts buffered footage on the same encoder.
-    pub fn replay(
-        &mut self,
-        doc: &Studio,
-        groups: &[Group],
-        videos: &mut [Video],
-    ) -> Result<(), String> {
-        let seconds = SECONDS[doc.replay];
-        if seconds == 0 {
-            return Ok(());
-        }
-        let index = groups
-            .iter()
-            .position(|g| g.recording == Some(0))
-            .ok_or("Missing replay profile.")?;
-        let stats = self.state.replay.clone();
-        let result = Recorder::open_codec(
-            self.dir.clone(),
-            false,
-            seconds,
-            groups[index].quality,
-            groups[index].codec,
-            stats.clone(),
-            self.state.notes.clone(),
-        )
-        .map_err(|e| format!("Can’t buffer replay. {e}"))
-        .and_then(|recorder| {
-            self.disk(
-                recorder,
-                &mut videos[index].sinks,
-                doc.outputs.record_track,
-                stats.clone(),
-                None,
-            )
-        });
-        if let Err(message) = result {
-            if !doc.full && doc.outputs.active().next().is_none() {
-                return Err(message);
-            }
-            stats.failed.store(true, Relaxed);
-            stats.replay_failed.store(true, Relaxed);
-            let _ = self.state.notes.try_send(message);
-        }
-        Ok(())
-    }
-
     /// Stage queues off the active fanouts. No packets or network traffic
     /// until all requested writers exist, even if a thread cannot start.
     pub fn stage(
@@ -224,6 +206,7 @@ impl Workers {
             mut targets,
             mut delays,
             movies,
+            replay,
         } = prepared;
         if let Some(files) = &next.files {
             for ((group, queue), writer) in groups.iter().zip(&mut queues).zip(movies) {
@@ -236,6 +219,32 @@ impl Workers {
                         Some((files.clone(), i)),
                     )?;
                 }
+            }
+        }
+        if let (Some(recorder), Some(stats)) = (replay, &next.replay) {
+            let index = groups
+                .iter()
+                .position(|g| g.recording == Some(0))
+                .ok_or("Missing replay profile.")?;
+            let result = recorder.and_then(|recorder| {
+                self.disk(
+                    recorder,
+                    &mut queues[index],
+                    doc.outputs.record_track,
+                    stats.clone(),
+                    None,
+                )
+            });
+            if let Err(message) = result {
+                if next.files.is_none() && next.network.is_none()
+                    || self.active.files.is_some()
+                    || self.active.network.is_some()
+                {
+                    return Err(message);
+                }
+                stats.failed.store(true, Relaxed);
+                stats.replay_failed.store(true, Relaxed);
+                let _ = self.state.notes.try_send(message);
             }
         }
         let mut triggers = Vec::new();
@@ -315,7 +324,32 @@ impl Workers {
                     v.sinks.remove(stats);
                 }
             }
+            if let Some(old) = self
+                .active
+                .replay
+                .as_ref()
+                .filter(|_| next.replay.is_none())
+            {
+                v.sinks.remove(old);
+            }
             v.sinks.attach(queue);
+            let track = doc.outputs.record_track;
+            if let Some(replay) = &next.replay {
+                replay
+                    .replay_seconds
+                    .store(SECONDS[doc.replay].into(), Relaxed);
+                v.sinks.route(replay, track, None);
+            }
+            if let Some(files) = &next.files {
+                for stats in &files.stats {
+                    v.sinks.route(stats, track, None);
+                }
+            }
+            if let Some(net) = &next.network {
+                for (i, d) in doc.outputs.active() {
+                    v.sinks.route(&net.stats[i], d.track, d.vod_track());
+                }
+            }
         }
         self.state
             .control

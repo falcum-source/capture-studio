@@ -493,12 +493,33 @@ impl Editor {
             .is_none_or(|live| live.started && !live.changing && !live.stopping)
     }
 
+    pub fn simulcast(&self) -> bool {
+        self.live
+            .as_ref()
+            .map_or_else(|| crate::audience::simulcast(&self.doc), |l| l.simulcast)
+    }
+
+    /// Keep a portrait output's readers alive even after the saved settings
+    /// switch the workspace back to a single canvas.
+    pub fn capture_vertical(&self) -> bool {
+        self.doc.vertical
+            || self.live.as_ref().is_some_and(|live| {
+                live.groups
+                    .iter()
+                    .any(|g| g.quality.width < g.quality.height)
+            })
+    }
+
     fn live_source_action(&self, action: Action) -> bool {
         use Action::*;
         self.can_edit_sources()
             && match action {
                 Open(
-                    Page::AddSource
+                    Page::AddScene
+                    | Page::SceneOptions
+                    | Page::Rename
+                    | Page::RemoveScene
+                    | Page::AddSource
                     | Page::HorizontalSources(_)
                     | Page::AddText
                     | Page::LayerOptions(_)
@@ -508,16 +529,45 @@ impl Editor {
                 ) => true,
                 Apply => matches!(
                     self.page,
-                    Page::AddText | Page::EditText(_) | Page::EditTransform | Page::Browser
+                    Page::AddScene
+                        | Page::Rename
+                        | Page::AddText
+                        | Page::EditText(_)
+                        | Page::EditTransform
+                        | Page::Browser
                 ),
-                Delete => matches!(self.page, Page::RemoveLayer(_)),
-                Picture | AddFeed(_) | Browse(_) | Target(_) | MoreTargets(_) | ChangeSource(_)
-                | Browser(_) | RefreshBrowser(_) | AddOnCanvas(_) | Select(_) | Lock(_)
-                | LinkHorizontal(_) | MakeIndependent(_) | DuplicateSource(_) | SetEffects(..)
-                | Move(..) | Reorder(..) | Group | Ungroup | Undo | Redo | ResetCapture
-                | Transform(_) => true,
+                Delete => matches!(self.page, Page::RemoveLayer(_) | Page::RemoveScene),
+                Duplicate | Picture | AddFeed(_) | Browse(_) | Target(_) | MoreTargets(_)
+                | ChangeSource(_) | Browser(_) | RefreshBrowser(_) | AddOnCanvas(_) | Select(_)
+                | Lock(_) | LinkHorizontal(_) | MakeIndependent(_) | DuplicateSource(_)
+                | SetEffects(..) | Move(..) | Reorder(..) | Group | Ungroup | Undo | Redo
+                | ResetCapture | Transform(_) => true,
                 _ => false,
             }
+    }
+
+    fn live_settings_action(&self, action: Action) -> bool {
+        use Action::*;
+        // Only a settings draft can change output profiles. Update installs,
+        // maintenance and simulations stay idle-only.
+        match action {
+            Open(
+                Page::View
+                | Page::Appearance
+                | Page::Output
+                | Page::Profile(_)
+                | Page::Hardware
+                | Page::Audio
+                | Page::Replay
+                | Page::Keys
+                | Page::SceneKeys(_)
+                | Page::Menu(_),
+            ) => self.can_edit_sources(),
+            Open(_) | Update(_) | CheckPc | TestLevels | Repair | Obs(_) | Simulate | Sample(_) => {
+                false
+            }
+            _ => self.draft.is_some(),
+        }
     }
 
     pub fn preview_config(&self) -> Option<PreviewConfig> {
@@ -1166,6 +1216,7 @@ impl Editor {
         if self.live.is_some()
             && !visibility
             && !self.live_source_action(action)
+            && !self.live_settings_action(action)
             && !matches!(
                 action,
                 Start(_)
@@ -1338,7 +1389,7 @@ impl Editor {
                 return Effect::Redraw;
             }
             AudioTab(i) => {
-                if i != APP_MIXER && (i > 3 || (self.live.is_some() && i > 1)) {
+                if i != APP_MIXER && (i > 3 || (self.page == Page::LiveAudio && i > 1)) {
                     return Effect::None;
                 }
                 self.audio_tab = i;

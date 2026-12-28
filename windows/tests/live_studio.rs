@@ -89,12 +89,15 @@ fn live_sources_and_history_keep_capture_settings_and_samples_out() {
     }
     for a in [
         Open(Page::Updates),
-        Open(Page::Output),
-        Open(Page::View),
         Open(Page::Audience(Tab::Accounts)),
         Simulate,
     ] {
         assert_eq!(ui.action(a, ""), Effect::None);
+    }
+    for page in [Page::View, Page::Output] {
+        assert_eq!(ui.action(Open(page), ""), Effect::Redraw);
+        assert!(ui.draft.is_some());
+        assert_eq!(ui.action(Close, ""), Effect::Redraw);
     }
     ui.action(Open(Page::AddSource), "");
     ui.render(&mut canvas);
@@ -195,6 +198,14 @@ fn twitch_protection_follows_active_outputs_and_is_reachable_while_live() {
     assert!(!simulcast(&ui.doc));
     ui.doc.outputs.streams[1].paused = false;
     assert!(simulcast(&ui.doc));
+    ui.live
+        .as_mut()
+        .unwrap()
+        .reconfigure(&Mode::Stream.plan(&ui.doc).unwrap());
+    // Changing the next stream's destinations must not hide current protection.
+    ui.doc.outputs.streams[1].paused = true;
+    assert!(!simulcast(&ui.doc));
+    assert!(ui.simulcast());
     let mut canvas = Canvas::new(850, 520, 1.);
     ui.render(&mut canvas);
     let action = Audience(Command::ChatFilters);
@@ -208,4 +219,119 @@ fn twitch_protection_follows_active_outputs_and_is_reachable_while_live() {
     assert!(!ui.doc.audience_options().permitted(true));
     assert_eq!(ui.action(Audience(Command::Simulcast), ""), Effect::Persist);
     assert!(ui.doc.audience_options().permitted(true));
+}
+
+#[test]
+fn edit_settings_and_manage_scenes_during_every_output_combination() {
+    use capture_studio::editor::{AudioEndpoint, Toggle};
+    use capture_studio::outputs::RECORDING;
+    for (mode, both) in [
+        (Mode::Buffer, false),
+        (Mode::Record, false),
+        (Mode::Stream, false),
+        (Mode::Stream, true),
+    ] {
+        let mut ui = running(mode);
+        if both {
+            let live = ui.live.as_mut().unwrap();
+            live.reconfigure(&live.change(&ui.doc, Mode::Record, true).unwrap());
+        }
+        let mut canvas = Canvas::new(850, 520, 1.);
+        ui.render(&mut canvas);
+        for action in [
+            Open(Page::Menu(4)),
+            Open(Page::AddScene),
+            Open(Page::SceneOptions),
+        ] {
+            let hit = ui.area(action).unwrap();
+            assert_eq!(ui.hit(hit.cx(), hit.cy()), Some(action));
+        }
+        assert_eq!(ui.action(Open(Page::Menu(4)), ""), Effect::Redraw);
+        ui.render(&mut canvas);
+        for page in [
+            Page::View,
+            Page::Profile(RECORDING),
+            Page::Output,
+            Page::Audio,
+            Page::Replay,
+            Page::Keys,
+            Page::Hardware,
+            Page::Appearance,
+        ] {
+            let a = Open(page);
+            let area = ui.area(a).unwrap();
+            assert_eq!(ui.hit(area.cx(), area.cy()), Some(a));
+            assert_eq!(ui.action(a, ""), Effect::Redraw);
+            assert!(ui.draft.is_some());
+            ui.render(&mut canvas);
+            assert!(ui.area(CheckPc).is_none());
+            assert_eq!(ui.action(CheckPc, ""), Effect::None);
+            assert_eq!(ui.action(Repair, ""), Effect::None);
+        }
+        assert_eq!(ui.action(Open(Page::Audio), ""), Effect::Redraw);
+        ui.action(AudioTab(1), "");
+        ui.render(&mut canvas);
+        assert!(ui.area(AudioList(AudioEndpoint::Microphone)).is_some());
+        assert!(ui.area(TestLevels).is_none());
+        assert!(ui.area(AudioTab(2)).is_some() && ui.area(AudioTab(3)).is_some());
+        ui.action(Toggle(Toggle::Mic), "");
+        ui.action(Open(Page::Replay), "");
+        ui.action(Replay(2), "");
+        assert_eq!(ui.action(Apply, ""), Effect::ApplySettings);
+        assert_eq!(ui.doc.replay, 1);
+        assert!(ui.draft.as_ref().unwrap().mic);
+        ui.action(Close, "");
+        assert!(!ui.doc.mic);
+        ui.action(Open(Page::AddScene), "");
+        assert_eq!(ui.action(Apply, "Intermission"), Effect::Persist);
+        assert_eq!(ui.doc.scene().name, "Intermission");
+        assert_eq!(ui.action(Duplicate, ""), Effect::Persist);
+        ui.action(Open(Page::Rename), "");
+        assert_eq!(ui.action(Apply, "Ending"), Effect::Persist);
+        ui.action(Open(Page::RemoveScene), "");
+        assert_eq!(ui.action(Delete, ""), Effect::Persist);
+        assert_eq!(ui.doc.scene().name, "Intermission");
+        let live = ui.live.as_ref().unwrap();
+        assert_eq!(live.mode, mode);
+        assert_eq!(live.full, both || mode == Mode::Record);
+        assert_eq!(live.replay, 1);
+    }
+}
+
+#[test]
+fn rejecting_a_scene_removal_restores_the_live_scene_without_replacing_its_neighbor() {
+    let mut ui = running(Mode::Record);
+    ui.action(Open(Page::AddScene), "");
+    ui.action(Apply, "Other");
+    for index in [1, 0] {
+        ui.action(SelectScene(index), "");
+        let accepted = ui.snapshot();
+        let name = ui.doc.scene().name.clone();
+        let other = ui.doc.scenes[1 - index].clone();
+        ui.action(Open(Page::RemoveScene), "");
+        assert_eq!(ui.action(Delete, ""), Effect::Persist);
+        assert!(!accepted.matches(&ui));
+        accepted.restore(&mut ui);
+        assert_eq!(ui.doc.scenes.len(), 2);
+        assert_eq!(ui.doc.scene().name, name);
+        assert_eq!(ui.doc.scenes[0].name, other.name);
+        assert_eq!(ui.doc.scenes[0].layers, other.layers);
+    }
+}
+
+#[test]
+fn a_running_portrait_output_keeps_its_sources_when_saved_layout_changes() {
+    let mut ui = running(Mode::Stream);
+    ui.doc.outputs.streams[0].profile.vertical = true;
+    ui.live
+        .as_mut()
+        .unwrap()
+        .reconfigure(&Mode::Stream.plan(&ui.doc).unwrap());
+    ui.doc.scene_mut().layers[0].keep_side(1);
+    ui.doc.outputs.wide_only();
+    ui.doc.vertical = false;
+    assert_eq!(ui.doc.visible_videos().count(), 0);
+    assert_eq!(ui.doc.videos_for_layout(ui.capture_vertical()).count(), 1);
+    ui.live = None;
+    assert!(!ui.capture_vertical());
 }

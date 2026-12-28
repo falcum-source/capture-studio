@@ -1,4 +1,11 @@
-# Capture Studio 0.1.62 for Windows
+# Capture Studio 0.1.63 for Windows
+
+- The full menu bar stays visible above the capture timer. Create, duplicate, rename or delete scenes while streaming, recording or buffering replays.
+- Open **Settings → Audio** to change microphones, playback devices, apps and track assignments. **Save settings** applies them to the running capture.
+- Change replay length without clearing the existing buffer, or turn replay on and off while streaming or recording. Preview, cursor, appearance and shortcut settings are also available.
+- Save new video formats, stream destinations, keys and delays for the next start. Open files and connected streams keep their current format and destination.
+
+### Also included from 0.1.62
 
 - **Chat** in the live toolbar opens the private feed. New messages appear on visible chat overlays. Connecting Streamer.bot or a Twitch account no longer hides chat when streaming two YouTube outputs.
 - During a Twitch simulcast, **Chat preview only · Filtering** lets you review the sharing setting. Combined overlays stay private unless you allow them.

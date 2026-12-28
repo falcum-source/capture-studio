@@ -492,14 +492,20 @@ impl Studio {
         s
     }
     pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
+        self.videos_for_layout(self.vertical)
+    }
+    pub fn videos_for_layout(
+        &self,
+        vertical: bool,
+    ) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
         // Preserve the horizontal Selected app when a vertical-only window
         // is added. Include each linked source only once for capture.
         let scene = self.scene();
         scene
             .order(0)
             .filter(|&i| scene.layers[i].shown(0))
-            .chain(scene.order(1).filter(|&i| {
-                self.vertical && scene.layers[i].shown(1) && !scene.layers[i].shown(0)
+            .chain(scene.order(1).filter(move |&i| {
+                vertical && scene.layers[i].shown(1) && !scene.layers[i].shown(0)
             }))
             .filter_map(|i| scene.layers[i].video().map(|v| (i, v)))
     }
@@ -511,10 +517,13 @@ impl Studio {
     }
 
     pub fn audience_options(&self) -> crate::audience::Options {
+        self.overlay_for_layout(self.vertical)
+    }
+    fn overlay_for_layout(&self, vertical: bool) -> crate::audience::Options {
         let mut options = self.audience.overlay;
         let visible = |feed| {
             self.scene().layers.iter().any(|layer| {
-                (layer.shown(0) || (self.vertical && layer.shown(1)))
+                (layer.shown(0) || (vertical && layer.shown(1)))
                     && layer.source == Source::Audience(feed)
             })
         };
@@ -523,8 +532,11 @@ impl Studio {
         options
     }
     pub fn audience_settings(&self) -> crate::audience::Settings {
+        self.audience_for_layout(self.vertical)
+    }
+    pub fn audience_for_layout(&self, vertical: bool) -> crate::audience::Settings {
         let mut settings = self.audience.clone();
-        settings.overlay = self.audience_options();
+        settings.overlay = self.overlay_for_layout(vertical);
         settings
     }
     pub fn normalise(&mut self) {

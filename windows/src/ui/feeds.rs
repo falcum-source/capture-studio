@@ -86,7 +86,7 @@ impl View<'_> {
             self.chat_tabs(
                 rect(r.x + 1., top, r.w - 2., 35.),
                 filter,
-                ui.live.is_none(),
+                ui.can_edit_sources(),
             );
             top += 35.;
         }

@@ -2,6 +2,17 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Editing during capture
+
+The menus stay at the top while you stream, record or buffer replays. The timer and stream status appear just below them.
+
+- Add, duplicate, rename or delete scenes from **Scenes**. Choosing or creating a scene puts it on air. Source edits and mixer faders also affect the current capture. Use **Edit → Undo** to undo a source edit.
+- Open **Settings**, make changes and choose **Save settings**. You can switch audio devices and apps, change track assignments, adjust preview and cursor settings, update shortcuts, and change the replay length. Switching devices can briefly interrupt that input. **Cancel** discards your draft.
+- In **Settings → Replay**, turn buffering on or off during a stream or recording. Increasing the length keeps the footage already buffered. If replay is the only output, use **Stop replay** in Controls to end it.
+- An open file, replay buffer or stream keeps its video format, including resolution, frame rate, bitrate and codec. Stop and start the affected output to use a new format. The main recording and replay share a format. New destinations, stream keys, delay changes and enabling or disabling a Twitch VOD track take effect the next time you start streaming. PC mode changes apply to the next capture.
+
+Wait until capture ends to run the PC or audio tests, connect accounts, import from OBS, repair MP4 files or install updates. Keep Settings off a shared display when entering private information.
+
 ## Share or duplicate a source
 
 In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it.
@@ -56,7 +67,7 @@ Click **Group** in the Sources header or press **Ctrl+G**. Matching labels such 
 
 ## Undo and redo
 
-In the studio, press **Ctrl+Z** to undo and **Shift+Z** or **Ctrl+Shift+Z** to redo. While idle, you can also find these commands in **Edit**. One drag counts as one change, even for a group. You can undo adding, editing, removing, reordering, hiding, locking and grouping sources, as well as moving, resizing, fitting and cropping them.
+In the studio, press **Ctrl+Z** to undo and **Shift+Z** or **Ctrl+Shift+Z** to redo. You can also find these commands in **Edit**. One drag counts as one change, even for a group. You can undo adding, editing, removing, reordering, hiding, locking and grouping sources, as well as moving, resizing, fitting and cropping them.
 
 History follows the active scene and keeps up to 64 changes across scenes until you close the app. A new edit clears redo for that scene. Text fields keep their own shortcuts. Canvas shortcuts also work during capture.
 
@@ -117,7 +128,7 @@ On first launch and when upgrading an older scene, the primary display appears a
 - **Device capture** and **Webcam** can both list the same camera or capture card. Choosing the same device twice shares one reader. A visible camera can turn on when you open its scene. Hide it or turn off preview to release it while idle. Choose audio separately in the mixer.
 - If a camera fails, the other layers keep running. Check **Windows Settings → Privacy & security → Camera → Let desktop apps access your camera**, close other apps using it and choose **⋯ → Retry preview** on the red row. If it still fails, report the error code shown there. After reconnecting a device, choose **Change source → Refresh**.
 - **Browser** shows a live web page or local HTML overlay through Microsoft Edge WebView2 Runtime. Use **Window capture** for an existing tab with its browser controls.
-- Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Changing a video source during capture leaves your audio routing as it was at the start.
+- Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Changing a video source leaves your audio selection in place. Use **Settings → Audio** to change it.
 
 ### Browser sources on Windows
 
@@ -167,9 +178,9 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 
 Each of the six tracks is a stereo mix. Sources can feed any number of tracks, including none. A track without sources is silent. Existing setups and newly added apps start on track 1. Streams that share video quality can use different tracks. Each distinct track in use gets one audio encoder. A separate Twitch VOD track adds one audio stream to the upload estimate.
 
-**Sound → Apps** captures up to six programs independently of video layers. Open the apps first. Click **Refresh** if one is missing. The picker includes windows and programs with playback sessions. Capture Studio saves the program paths and looks them up when capture starts. An unavailable app stays silent. Reopen or reselect it before starting a new session. An empty list captures no app or desktop sound.
+**Sound → Apps** captures up to six programs independently of video layers. Open the apps first. Click **Refresh** if one is missing. The picker includes windows and programs with playback sessions. Capture Studio saves the program paths and looks them up when capture starts. An unavailable app stays silent. If an app is missing during capture, reopen it and select it again in **Settings → Audio → Sound**. An empty list captures no app or desktop sound.
 
-Windows app capture needs build 20348 or later. Each app includes its child processes, with up to four independent process trees per app. If a selected launcher contains another selected app, Capture Studio skips the overlapping launcher to avoid duplicating audio. Choose the game itself. Changing scenes leaves the audio selection in place. Stop capture to edit apps, devices or tracks.
+Windows app capture needs build 20348 or later. Each app includes its child processes, with up to four independent process trees per app. If a selected launcher contains another selected app, Capture Studio skips the overlapping launcher to avoid duplicating audio. Choose the game itself. Changing scenes leaves the audio selection in place. Use **Settings → Audio** to change apps, devices or tracks during capture.
 
 ### Mixer and device controls
 
@@ -186,7 +197,7 @@ Before capture, the studio opens only enabled inputs for metering. Windows may s
 1. Open a device list to refresh it. Choose **Windows default** to follow the default at input start, or choose a named device to keep that selection. Active virtual devices such as Elgato Wave Link appear in their Windows input or playback list. Use Next for additional devices. A missing pinned device needs reconnecting or replacing. These choices leave Windows defaults alone.
 2. Under **Sound**, **Selected app** follows the first visible window or browser at capture start. It checks Horizontal first, then Vertical if enabled. **Desktop** includes every program and notification on the chosen playback device. **Apps** replaces desktop capture to keep sources separate. Leave **Device audio noise suppression** off for music or game audio.
 3. Enable **Capture microphone** and choose an input. Suppression can be Off or Standard (built in). Strong requires Normal or Strong PC mode and downloads a 30 MB model once. Standard runs while it downloads. **Listen through** sends the processed mic to headphones during capture. It starts off. Keep the volume low and use a separate output from desktop capture. Monitoring is blocked if the two resolve to the same output.
-4. In Audio settings, choose **Test levels** to check the enabled sound inputs or microphone for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
+4. In Audio settings, choose **Test levels** to check the enabled sound inputs or microphone for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. To switch devices, open **Settings → Audio**, pick a device and choose **Save settings**.
 
 ## Preview performance
 
@@ -376,7 +387,7 @@ While streaming, click **Chat** in the top bar to open the private chat panel. Y
 
 Chat shows names and messages together in a continuous feed, newest at the bottom. Names and messages use your Chat designer colours. The dock shows a still version of animated name effects. Initials stand in for profile pictures. In **All**, purple dots mark Twitch and red dots mark YouTube. When both YouTube feeds are present, numbers identify the broadcasts.
 
-While idle, click the gear in Chat to open **Appearance**. Raise **Transparency** to see through the feed. Turn **Frosted** on for blur or leave it off for a clear view. The message field stays solid.
+Click the gear in Chat to open **Appearance**, including during a stream. Raise **Transparency** to see through the feed. Turn **Frosted** on for blur or leave it off for a clear view. The message field stays solid.
 
 Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
 

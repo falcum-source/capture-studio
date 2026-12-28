@@ -6,6 +6,8 @@ const LIMIT: usize = 64;
 
 pub struct Snapshot {
     scene: usize,
+    scene_count: usize,
+    name: String,
     layers: Vec<Layer>,
     selected: Option<SourceId>,
     others: u16,
@@ -36,7 +38,9 @@ impl History {
 
 impl Snapshot {
     pub fn matches(&self, ui: &Editor) -> bool {
-        self.scene == ui.doc.active && self.layers == ui.doc.scene().layers
+        self.scene == ui.doc.active
+            && self.scene_count == ui.doc.scenes.len()
+            && self.layers == ui.doc.scene().layers
     }
 
     /// A failed live edit must not leave the editor showing a different
@@ -56,8 +60,22 @@ impl Snapshot {
         {
             ui.history.undo.pop_back();
         }
-        ui.doc.scenes[self.scene].layers.clone_from(&self.layers);
-        ui.select_scene(self.scene);
+        // Removing the on-air scene can move an unrelated scene into its
+        // old slot. Recover the accepted layout without overwriting that row.
+        let index = if ui.doc.scenes.len() < self.scene_count {
+            ui.doc
+                .scenes
+                .iter()
+                .position(|s| s.name == self.name)
+                .unwrap_or_else(|| {
+                    ui.doc.scenes.push(super::Scene::new(self.name.clone()));
+                    ui.doc.scenes.len() - 1
+                })
+        } else {
+            self.scene
+        };
+        ui.doc.scenes[index].layers.clone_from(&self.layers);
+        ui.select_scene(index);
         ui.layer_frames.iter_mut().for_each(Vec::clear);
         ui.video_status.fill(Default::default());
     }
@@ -67,6 +85,8 @@ impl Editor {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             scene: self.doc.active,
+            scene_count: self.doc.scenes.len(),
+            name: self.doc.scene().name.clone(),
             layers: self.doc.scene().layers.clone(),
             selected: self.selected,
             others: self.others,
