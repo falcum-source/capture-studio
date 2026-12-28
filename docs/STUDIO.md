@@ -150,11 +150,15 @@ CPU shows Capture Studio’s share of the whole PC. Memory is its working set. T
 
 ## Update the Windows app
 
+The editor and **Add source** show the version you opened. If **Add source** shows only four choices, check your shortcut. The current build has nine choices, including Device capture, Webcam, Browser, Chat overlay and Alert overlay. **Backup copy** in the menu bar means automatic updates are paused for that copy.
+
 Extract this ZIP once into a folder you can write to and open `capture-studio.exe`. **Automatic updates are on.** Windows checks for a newer stable GitHub release at launch and every 30 minutes while idle. The app downloads and verifies the new EXE in the background. Recording, streaming, replay buffering and MP4 repair take priority. Interrupted downloads retry when that work finishes.
 
 **Update ready** means the next normal close installs the new EXE after recording finishes. Open Capture Studio as usual next time. You can also use **Settings → Updates → Install and restart** while idle, or **Get latest update** to retry (**Check for updates** in older versions). Local builds, workflow artifacts, drafts and prereleases are ignored. If no stable release has been published, there is nothing to install.
 
-Only the official GitHub repository's stable Windows x64 release is accepted. The app checks the exact file size and SHA-256 supplied by GitHub over HTTPS, the Windows program format and the on-disk file during installation. This trusts the project's release account. There is no independent publisher signature. For rollback, open the `Capture-Studio-previous-…exe` copy beside the app. Automatic updates pause in that copy. Settings, stream keys, clips and full recordings stay in their usual locations.
+Checks use the official [latest stable release](https://github.com/falcum-source/capture-studio/releases/latest) download link. The app can read the version, exact file size and SHA-256 from the release even when GitHub limits API requests. It verifies the executable, Windows program format and on-disk file before installing. This trusts the project's release account. There is no independent publisher signature.
+
+If an older copy cannot check for updates, finish recording and close all copies. Download the [Windows ZIP](https://github.com/falcum-source/capture-studio/releases/latest/download/Capture-Studio-Windows-x64.zip), extract it to a new folder, open `capture-studio.exe` there and update your shortcut. For rollback, open the `Capture-Studio-previous-…exe` copy beside the app. Settings, stream keys, clips and full recordings stay in their usual locations.
 
 ## Audience, chat and alerts
 

@@ -5,11 +5,16 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub const LATEST: &str =
     "https://api.github.com/repos/falcum-source/capture-studio/releases/latest";
 pub const MAX_JSON: usize = 512 * 1024;
 const REPOSITORY: &str = "https://github.com/falcum-source/capture-studio/releases/download";
 const FILE: &str = "Capture-Studio-Windows-x64.exe";
+const MANIFEST: &str = "Capture-Studio-Windows-x64.json";
+const STABLE: &str = "https://github.com/falcum-source/capture-studio/releases/latest/download/Capture-Studio-Windows-x64.json";
+const INVALID: &str = "The release information could not be verified.";
+const NETWORK: &str = "Couldn’t reach GitHub. Check your connection and try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -88,8 +93,62 @@ fn version(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(out)
 }
 
+/// The caller disables automatic redirects. GitHub's stable download link
+/// identifies the latest tag without consuming the shared REST API quota.
+pub fn check(mut get: impl FnMut(&str) -> Option<ureq::Response>) -> Result<State, &'static str> {
+    if let Some(response) = get(STABLE) {
+        if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            let location = response.header("Location").ok_or(INVALID)?;
+            let tag = location
+                .strip_prefix(&format!("{REPOSITORY}/v"))
+                .and_then(|s| s.strip_suffix(&format!("/{MANIFEST}")))
+                .ok_or(INVALID)?;
+            if version(tag).ok_or(INVALID)? <= version(VERSION).ok_or(INVALID)? {
+                return Ok(State::Current);
+            }
+            let mut url = location.to_owned();
+            for _ in 0..4 {
+                let Some(asset) = get(&url) else { break };
+                match asset.status() {
+                    200 => return inspect_tag(&body(asset)?, Some(tag)),
+                    301 | 302 | 303 | 307 | 308 => {
+                        url = asset
+                            .header("Location")
+                            .filter(|s| redirected(s))
+                            .ok_or(INVALID)?
+                            .to_owned();
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    // Older releases may have no manifest. Never fall back on invalid metadata.
+    let response = get(LATEST).ok_or(NETWORK)?;
+    match response.status() {
+        200 => inspect(&body(response)?),
+        404 => Ok(State::Unpublished),
+        403 | 429 => Err("GitHub blocked both checks. Try later or use GitHub Releases."),
+        _ => Err(NETWORK),
+    }
+}
+
+fn body(response: ureq::Response) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_JSON as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| NETWORK)?;
+    Ok(bytes)
+}
+
 pub fn inspect(body: &[u8]) -> Result<State, &'static str> {
-    const INVALID: &str = "The release information could not be verified.";
+    inspect_tag(body, None)
+}
+
+fn inspect_tag(body: &[u8], expected_tag: Option<&str>) -> Result<State, &'static str> {
     if body.len() > MAX_JSON {
         return Err(INVALID);
     }
@@ -98,6 +157,9 @@ pub fn inspect(body: &[u8]) -> Result<State, &'static str> {
         return Err(INVALID);
     }
     let tag = meta.tag_name.strip_prefix('v').ok_or(INVALID)?;
+    if expected_tag.is_some_and(|expected| expected != tag) {
+        return Err(INVALID);
+    }
     if version(tag).ok_or(INVALID)? <= version(VERSION).ok_or(INVALID)? {
         return Ok(State::Current);
     }
@@ -177,6 +239,76 @@ pub fn verify(
 mod tests {
     use super::*;
     use serde_json::json;
+    fn redirect(location: &str) -> ureq::Response {
+        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\n")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn stable_download_needs_no_api_quota_and_checks_the_tag() {
+        let address = format!("{REPOSITORY}/v9.1.0/{MANIFEST}");
+        let cdn = "https://release-assets.githubusercontent.com/metadata";
+        let info = json!({"tag_name":"v9.1.0","draft":false,"prerelease":false,
+            "assets":[{"name":FILE,"state":"uploaded","size":100_000,
+                "browser_download_url":format!("{REPOSITORY}/v9.1.0/{FILE}"),
+                "digest":format!("sha256:{}", "a".repeat(64))}]})
+        .to_string();
+        let run = |body: &str| {
+            check(|url| {
+                Some(match url {
+                    STABLE => redirect(&address),
+                    s if s == address => redirect(cdn),
+                    s if s == cdn => ureq::Response::new(200, "OK", body).unwrap(),
+                    _ => panic!("unexpected request"),
+                })
+            })
+        };
+        assert!(matches!(run(&info), Ok(State::Available(r)) if r.version == "9.1.0"));
+        assert_eq!(run(&info.replace("9.1.0", "9.1.1")), Err(INVALID));
+        assert_eq!(run(&"x".repeat(MAX_JSON + 1)), Err(INVALID));
+        assert_eq!(
+            check(|url| {
+                assert_eq!(url, STABLE);
+                Some(redirect(&format!("{REPOSITORY}/v{VERSION}/{MANIFEST}")))
+            }),
+            Ok(State::Current)
+        );
+    }
+
+    #[test]
+    fn release_redirects_are_pinned_and_missing_manifest_falls_back_once() {
+        for unsafe_url in [
+            format!("https://example.com/v9.1.0/{MANIFEST}"),
+            format!("{REPOSITORY}/v9.1.0-beta/{MANIFEST}"),
+            format!("{REPOSITORY}/v9.1.0/{FILE}"),
+        ] {
+            assert_eq!(
+                check(|url| {
+                    assert_eq!(url, STABLE);
+                    Some(redirect(&unsafe_url))
+                }),
+                Err(INVALID)
+            );
+        }
+        let mut calls = vec![];
+        let result = check(|url| {
+            calls.push(url.to_owned());
+            Some(match url {
+                STABLE => ureq::Response::new(404, "Missing", "").unwrap(),
+                LATEST => ureq::Response::new(
+                    200,
+                    "OK",
+                    r#"{"tag_name":"v0.0.1","draft":false,"prerelease":false,"assets":[]}"#,
+                )
+                .unwrap(),
+                _ => panic!("unexpected request"),
+            })
+        });
+        assert_eq!(result, Ok(State::Current));
+        assert_eq!(calls, [STABLE, LATEST]);
+    }
+
     #[test]
     fn background_updates_defer_during_capture_and_never_request_restart() {
         use State::*;

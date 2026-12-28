@@ -1133,6 +1133,16 @@ impl View<'_> {
             Action::Close,
             MUTED,
         );
+        if ui.page == AddSource {
+            self.c.right(
+                right - 40.,
+                dialog.y + 35.,
+                crate::updates::BUILD_LABEL,
+                13.,
+                false,
+                MUTED,
+            );
+        }
         self.c
             .fill(rect(dialog.x + 1., y - 10., w - 2., 1.), BORDER);
         if let Some(doc) = &ui.draft {

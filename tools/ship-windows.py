@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = "falcum-source/capture-studio"
 BRANCH = "windows-stable"
 EXE = "Capture-Studio-Windows-x64.exe"
+MANIFEST = "Capture-Studio-Windows-x64.json"
+STABLE = f"https://github.com/{REPO}/releases/latest/download/{MANIFEST}"
 CHANNEL = f"repos/{REPO}/releases"
 PUBLIC = ["AGENTS.md", "windows", "native", "fixtures", "reference", "docs/STUDIO.md",
           "docs/POTATO_MODE.md", ".gitignore", ".github/workflows/windows-stable.yml",
@@ -68,13 +70,21 @@ def push_merge(head, number):
             *(f"{head}:refs/heads/{b}" for b in branches)], check=True)
 
 
-def package(binary, work):
+def package(binary, work, tag):
     data = binary.read_bytes()
     pe = int.from_bytes(data[60:64], "little")
     check(65536 <= len(data) <= 67108864 and data[:2] == b"MZ"
           and data[pe:pe+6] == b"PE\0\0\x64\x86", "Invalid Windows x64 binary")
     exe = work / EXE
     exe.write_bytes(data)
+    # Keep the same schema and validation as the release API. The client can
+    # fetch this tiny file through the stable download link without API quota.
+    manifest = work / MANIFEST
+    asset = dict(name=EXE, state="uploaded", size=len(data),
+                 digest="sha256:" + hashlib.sha256(data).hexdigest(),
+                 browser_download_url=f"https://github.com/{REPO}/releases/download/{tag}/{EXE}")
+    manifest.write_bytes(json.dumps(dict(tag_name=tag, draft=False, prerelease=False,
+                                        assets=[asset]), sort_keys=True).encode())
     archive = work / "Capture-Studio-Windows-x64.zip"
     with zipfile.ZipFile(archive, "w") as z:
         # Fixed metadata keeps a retried upload of the same artifact identical.
@@ -85,7 +95,7 @@ def package(binary, work):
                            (Path("docs/STUDIO.md"), "STUDIO.md")]:
             z.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     return {p.name: (p.stat().st_size, "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in (exe, archive)}
+            for p in (exe, archive, manifest)}
 
 
 def missing_assets(release, tag, assets):
@@ -119,7 +129,15 @@ class UpdaterRedirects(HTTPRedirectHandler):
     # Same limits as the Windows client. Never log signed redirect URLs.
     max_redirections = 3
 
+    def __init__(self, tag):
+        super().__init__()
+        self.tag = tag
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.full_url == STABLE:
+            check(newurl == f"https://github.com/{REPO}/releases/download/{self.tag}/{MANIFEST}",
+                  "Stable download points to a different release")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
         dest = urlsplit(newurl)
         check(req.full_url != LATEST and dest.scheme == "https" and not dest.fragment
               and dest.netloc in ("release-assets.githubusercontent.com", "objects.githubusercontent.com"),
@@ -151,7 +169,7 @@ def public_get(stage, url, tag, limit):
     headers = {"User-Agent": f"CaptureStudio/{tag[1:]}", "Cache-Control": "no-cache"}
     if metadata:
         headers["Accept"] = "application/vnd.github+json"
-    opener = build_opener(UpdaterRedirects())
+    opener = build_opener(UpdaterRedirects(tag))
     deadline = time.monotonic() + 210
     delay = 0
     for attempt, backoff in enumerate((0, 3, 8, 15, 30, 45), 1):
@@ -194,7 +212,9 @@ def verify_public(tag, assets, work):
     url = next(a["browser_download_url"] for a in latest["assets"] if a["name"] == EXE)
     downloaded = public_get("EXE download", url, tag, assets[EXE][0])
     check(downloaded == (work / EXE).read_bytes(), "Public EXE does not match")
-    print("Public latest endpoint and standalone updater download verified", tag, assets[EXE])
+    manifest = public_get("stable manifest", STABLE, tag, assets[MANIFEST][0])
+    check(manifest == (work / MANIFEST).read_bytes(), "Public update manifest does not match")
+    print("Public latest endpoint, manifest and standalone updater download verified", tag, assets[EXE])
 
 
 def verify_runner(tag):
@@ -208,7 +228,7 @@ def verify_runner(tag):
           "Release tag does not match the tested commit")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        assets = package(Path("artifact/capture-studio.exe"), work)
+        assets = package(Path("artifact/capture-studio.exe"), work, tag)
         verify_public(tag, assets, work)
 
 
@@ -230,7 +250,7 @@ def publish(tag, number):
     check(not output("git", "ls-remote", "origin", "refs/tags/" + tag), "Tag already exists")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        assets = package(Path("artifact/capture-studio.exe"), work)
+        assets = package(Path("artifact/capture-studio.exe"), work, tag)
         if not draft:
             sp.run(["gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", commit,
                     "--title", f"Capture Studio Windows {tag}", "--notes-file", "docs/WINDOWS_RELEASE.md"],
@@ -245,7 +265,7 @@ def publish(tag, number):
         published = json.loads(output("gh", "api", "-X", "PATCH", f"{CHANNEL}/{draft['id']}",
                                       "-F", "draft=false", "-f", "make_latest=true"))
         verify(published, tag, assets, False)
-        print(f"Published {tag} and verified both asset digests. Public checks run separately.")
+        print(f"Published {tag} and verified all asset digests. Public checks run separately.")
 
 
 def main():

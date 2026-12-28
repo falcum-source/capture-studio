@@ -1,11 +1,9 @@
-# Capture Studio 0.1.15 for Windows
+# Capture Studio 0.1.16 for Windows
 
-Select any source in **Sources** or on the canvas. Drag it to move it, or drag an edge or corner handle to resize it. Hold **Alt** while dragging a handle to crop that side. Alt-drag outward to restore the hidden area.
+Update checks now use the stable release download link so they can work even when GitHub limits API requests. The editor and **Add source** show the running version. The menu bar identifies backup copies.
 
-- Edit displays, windows, capture devices, webcams, browser pages, pictures, text, chat and alerts.
-- Drag the selected outline to move a source covered by another layer. Each scene saves separate wide and vertical layouts.
-- Use **Fit to canvas** to restore the full main picture. The three dots beside it let you change inputs.
+**Add source** includes Display capture, Window capture, Device capture, Webcam, Browser, Picture, Text, Chat overlay and Alert overlay. You can move and resize sources or hold **Alt** while dragging a handle to crop them. This build also includes the recent mixer, preview, recording, transparency and Settings fixes.
 
-Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle.
+Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
 Windows x64, unsigned.

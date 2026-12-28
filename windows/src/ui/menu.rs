@@ -14,6 +14,20 @@ impl View<'_> {
             true,
         );
         self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
+        self.c.right(
+            b.r() - 12.,
+            13.,
+            if !ui.auto_updates {
+                concat!("Backup copy  ·  v", env!("CARGO_PKG_VERSION"))
+            } else if matches!(ui.updates, crate::updates::State::Ready(_)) {
+                concat!("Update ready  ·  v", env!("CARGO_PKG_VERSION"))
+            } else {
+                crate::updates::BUILD_LABEL
+            },
+            12.,
+            false,
+            MUTED,
+        );
         for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
             .iter()
             .enumerate()

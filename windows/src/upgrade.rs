@@ -18,26 +18,16 @@ const FILE: &str = "Couldn’t find the app. Restart Capture Studio and try agai
 
 pub fn check() -> Result<State> {
     let agent = crate::download::https().map_err(|_| NETWORK)?;
-    let response = match agent
-        .get(updates::LATEST)
-        .set("Cache-Control", "no-cache")
-        .set("Accept", "application/vnd.github+json")
-        .call()
-    {
-        Ok(r) if r.status() == 200 => r,
-        Err(ureq::Error::Status(404, _)) => return Ok(State::Unpublished),
-        Err(ureq::Error::Status(403 | 429, _)) => {
-            return Err("GitHub is limiting update checks. Please try again later.")
+    updates::check(|url| {
+        let mut request = agent.get(url).set("Cache-Control", "no-cache");
+        if url == updates::LATEST {
+            request = request.set("Accept", "application/vnd.github+json");
         }
-        _ => return Err(NETWORK),
-    };
-    let mut body = Vec::new();
-    response
-        .into_reader()
-        .take(updates::MAX_JSON as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| NETWORK)?;
-    updates::inspect(&body)
+        match request.call() {
+            Ok(response) => Some(response),
+            Err(error) => error.into_response(),
+        }
+    })
 }
 
 fn executable() -> Result<PathBuf> {

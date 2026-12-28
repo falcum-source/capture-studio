@@ -13,11 +13,15 @@ from unittest.mock import Mock, patch
 
 ship = runpy.run_path(str(Path(__file__).with_name("ship-windows.py")))
 exe = ship["EXE"]
+manifest = ship["MANIFEST"]
 tag = "v1.2.3"
 assets = {exe: (123456, "sha256:" + "a" * 64)}
 item = dict(name=exe, state="uploaded", size=assets[exe][0], digest=assets[exe][1],
             browser_download_url=f"https://github.com/{ship['REPO']}/releases/download/{tag}/{exe}")
 release = dict(tag_name=tag, draft=False, prerelease=False, assets=[item])
+meta_asset = dict(item, name=manifest, size=8,
+                  browser_download_url=item["browser_download_url"].replace(exe, manifest))
+published = dict(release, assets=[item, meta_asset])
 
 
 def response(body):
@@ -102,15 +106,16 @@ class WindowsRelease(unittest.TestCase):
             binary = directory / "test.exe"
             binary.write_bytes(bytes(65536))
             with self.assertRaises(SystemExit):
-                ship["package"](binary, directory)
+                ship["package"](binary, directory, tag)
             data = bytearray(binary.read_bytes())
             data[:2] = b"MZ"
             data[60] = 128
             data[128:134] = b"PE\0\0\x64\x86"
             binary.write_bytes(data)
-            first = ship["package"](binary, directory)
-            self.assertEqual(first, ship["package"](binary, directory))
-            self.assertEqual(set(first), {exe, "Capture-Studio-Windows-x64.zip"})
+            first = ship["package"](binary, directory, tag)
+            self.assertEqual(first, ship["package"](binary, directory, tag))
+            self.assertEqual(set(first), {exe, "Capture-Studio-Windows-x64.zip", manifest})
+            ship["verify"](json.loads((directory / manifest).read_bytes()), tag, {exe: first[exe]}, False)
 
     def run_public(self, *answers):
         opener = Mock()
@@ -119,15 +124,18 @@ class WindowsRelease(unittest.TestCase):
                 ship["verify_public"].__globals__, build_opener=lambda policy: opener):
             work = Path(tmp)
             (work / exe).write_bytes(b"expected")
-            ship["verify_public"](tag, assets, work)
+            (work / manifest).write_bytes(b"manifest")
+            ship["verify_public"](tag, {**assets, manifest: (8, meta_asset["digest"])}, work)
         return [call.args[0] for call in opener.open.call_args_list]
 
     @patch("time.sleep")
     def test_stale_latest_and_rate_limited_download(self, sleep):
         with patch("builtins.print") as log:
-            requests = self.run_public(response(dict(release, tag_name="v1.2.2")), response(release),
-                                       blocked(429, **{"Retry-After": "22"}), response(b"expected"))
-        self.assertEqual([r.full_url for r in requests], [ship["LATEST"]] * 2 + [item["browser_download_url"]] * 2)
+            requests = self.run_public(response(dict(published, tag_name="v1.2.2")), response(published),
+                                       blocked(429, **{"Retry-After": "22"}), response(b"expected"),
+                                       response(b"manifest"))
+        self.assertEqual([r.full_url for r in requests], [ship["LATEST"]] * 2 +
+                         [item["browser_download_url"]] * 2 + [ship["STABLE"]])
         for request in requests:
             self.assertFalse(request.has_header("Authorization"))
             self.assertEqual(request.get_header("Cache-control"), "no-cache")
@@ -141,7 +149,7 @@ class WindowsRelease(unittest.TestCase):
     def test_metadata_403_honors_quota_reset_and_secondary_limits(self, sleep, now):
         with patch("builtins.print") as log:
             self.run_public(blocked(403, **{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1090"}),
-                            blocked(403), response(release), response(b"expected"))
+                            blocked(403), response(published), response(b"expected"), response(b"manifest"))
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [91, 60])
         self.assertIn("latest metadata, attempt 1: HTTP 403", str(log.call_args_list))
         self.assertIn("remaining=0", str(log.call_args_list))
@@ -152,17 +160,24 @@ class WindowsRelease(unittest.TestCase):
             self.run_public(blocked(403, **{"Retry-After": "3600"}))
         sleep.assert_not_called()
         with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "EXE download unavailable"):
-            self.run_public(response(release), *[blocked(403) for _ in range(6)])
+            self.run_public(response(published), *[blocked(403) for _ in range(6)])
 
     def test_rejects_bad_bytes_and_metadata_without_retries(self):
         for body in [b"different", b"expecteD", b"", bytes(123457)]:
             with self.assertRaises(SystemExit):
-                self.run_public(response(release), response(body))
+                self.run_public(response(published), response(body))
         with self.assertRaisesRegex(SystemExit, "mismatched asset"):
-            self.run_public(response(dict(release, assets=[dict(item, digest="bad")])))
+            self.run_public(response(dict(published, assets=[dict(item, digest="bad"), meta_asset])))
+        with self.assertRaisesRegex(SystemExit, "manifest does not match"):
+            self.run_public(response(published), response(b"expected"), response(b"changed"))
 
     def test_only_installed_client_redirect_hosts(self):
-        policy = ship["UpdaterRedirects"]()
+        policy = ship["UpdaterRedirects"](tag)
+        stable = Request(ship["STABLE"])
+        expected = item["browser_download_url"].replace(exe, manifest)
+        self.assertEqual(policy.redirect_request(stable, None, 302, "", {}, expected).full_url, expected)
+        with self.assertRaises(SystemExit):
+            policy.redirect_request(stable, None, 302, "", {}, expected.replace(tag, "v1.2.2"))
         request = Request(item["browser_download_url"])
         safe = "https://release-assets.githubusercontent.com/file"
         self.assertEqual(policy.redirect_request(request, None, 302, "", {}, safe).full_url, safe)
