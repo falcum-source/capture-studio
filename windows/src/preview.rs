@@ -9,6 +9,7 @@ use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
     studio::Layer,
+    transform::Orientation,
     ui::PreviewOverlay,
 };
 pub use feed::Feed;
@@ -44,6 +45,19 @@ struct Layout {
 struct PointerVisual {
     visual: IDCompositionVisual,
     dest: Rect,
+    orientation: Orientation,
+}
+
+fn image_matrix(orientation: Orientation, width: f32, height: f32, dest: Rect) -> Matrix3x2 {
+    let [a, b, c, d, x, y] = orientation.matrix(width, height, dest);
+    Matrix3x2 {
+        M11: a,
+        M12: b,
+        M21: c,
+        M22: d,
+        M31: x,
+        M32: y,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -561,19 +575,18 @@ impl Picture {
             return Ok(());
         };
         for cursor in &self.cursors {
-            let sx = cursor.dest.w / size.Width as f32;
-            let sy = cursor.dest.h / size.Height as f32;
             if upload {
                 cursor.visual.SetContent(image)?;
             }
-            cursor.visual.SetTransform2(&Matrix3x2 {
-                M11: sx,
-                M22: sy,
-                M12: 0.,
-                M21: 0.,
-                M31: cursor.dest.x + next.x as f32 * sx,
-                M32: cursor.dest.y + next.y as f32 * sy,
-            })?;
+            let mut transform = image_matrix(
+                cursor.orientation,
+                size.Width as f32,
+                size.Height as f32,
+                cursor.dest,
+            );
+            transform.M31 += next.x as f32 * transform.M11 + next.y as f32 * transform.M21;
+            transform.M32 += next.x as f32 * transform.M12 + next.y as f32 * transform.M22;
+            cursor.visual.SetTransform2(&transform)?;
         }
         Ok(())
     }
@@ -747,14 +760,13 @@ impl Preview {
                     let dest = px(frame.full);
                     let visible = px(frame.clip(ui.stages[i]));
                     let output = picture.scaler.as_ref().map_or(*size, |s| s.size);
-                    image.SetTransform2(&Matrix3x2 {
-                        M11: dest.w / output.Width as f32,
-                        M22: dest.h / output.Height as f32,
-                        M31: dest.x,
-                        M32: dest.y,
-                        M12: 0.,
-                        M21: 0.,
-                    })?;
+                    let orientation = layers[index].positions[i].orientation;
+                    image.SetTransform2(&image_matrix(
+                        orientation,
+                        output.Width as f32,
+                        output.Height as f32,
+                        dest,
+                    ))?;
                     let clipped = self.device.CreateVisual()?;
                     let clip = self.device.CreateRectangleClip()?;
                     clip.SetLeft2(visible.x)?;
@@ -773,7 +785,11 @@ impl Preview {
                         |child, above, reference| clipped.AddVisual(child, above, reference),
                     )?;
                     if let Some(visual) = cursor {
-                        picture.cursors.push(PointerVisual { visual, dest });
+                        picture.cursors.push(PointerVisual {
+                            visual,
+                            dest,
+                            orientation,
+                        });
                     }
                     stack.AddVisual(&clipped, false, None)?;
                 }

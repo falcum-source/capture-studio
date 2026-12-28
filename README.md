@@ -52,6 +52,17 @@ During recording, streaming or replay buffering, the top bar keeps showing elaps
 
 Right-click anywhere in the preview and choose **Disable Preview**. The picture stops updating and the controls stay in place. Click the centered **Enable Preview** button or right-click the same area and choose **Enable Preview**. The choice applies to both canvases and is saved across restarts. Recording, streaming and replay continue either way.
 
+## Transform a source
+
+Before capture, right-click a source in the preview or in **Sources**, then click **Transform**. The menu applies to the canvas you clicked. From the list, it uses the active canvas. Right-clicking a member of the current selection keeps the other sources selected. Hidden and locked members stay in place.
+
+- **Fit to screen** (**Ctrl+F**) centres a source at its natural proportions. **Stretch to screen** (**Ctrl+S**) fills the entire canvas. Both keep your crop.
+- **Centre to screen** (**Ctrl+D**) moves the selection without resizing it. Choose **Centre Vertically** or **Centre Horizontally** to move on just one axis.
+- Rotate by 90 degrees in either direction or by 180 degrees. Flip horizontally or vertically. Video and live overlays need GPU support for rotation and mirroring during capture.
+- **Reset Transform** (**Ctrl+R**) clears cropping, rotation, flipping and stretching and restores the default layout for that source.
+- Select one source for **Edit Transform** (**Ctrl+E**). Enter the visible top-left position and full size in output pixels, and the crop on each edge as a percentage. Choose **Apply**.
+- To reuse a placement, select one source and choose **Copy Transform** (**Ctrl+Shift+C**), then select another and choose **Paste Transform** (**Ctrl+Shift+V**). The copied transform stays available until you close the app.
+
 ## Move, resize and crop a source
 
 With the preview on, click a layer in **Sources** or on the canvas. The three dots beside a video layer open **Change source**, which changes only that input and keeps its position and crop.

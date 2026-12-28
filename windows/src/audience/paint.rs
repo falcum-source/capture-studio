@@ -137,13 +137,21 @@ pub fn to_bgra(bitmap: &mut Pixmap) {
 }
 
 impl Tile {
-    pub fn content_frame(&self, mut frame: crate::transform::Frame) -> crate::transform::Frame {
+    pub fn content_frame(
+        &self,
+        mut frame: crate::transform::Frame,
+        feed: crate::studio::Feed,
+        orientation: crate::transform::Orientation,
+    ) -> crate::transform::Frame {
         // Short conversations occupy only the bottom of the reserved
         // area. Intersect the actual tile with the crop before mapping pixels.
         let (w, h) = (self.bitmap.width(), self.bitmap.height());
-        let tile_height = frame.full.w * h as f32 / w as f32;
-        frame.full.y = frame.full.b() - tile_height;
-        frame.full.h = tile_height;
+        let fraction = feed.aspect() * h as f32 / w as f32;
+        frame.full = orientation.region(
+            rect(0., 0., 1., 1.),
+            frame.full,
+            rect(0., 1. - fraction, 1., fraction),
+        );
         frame.visible = frame.clip(frame.full);
         frame
     }
@@ -156,10 +164,14 @@ impl Tile {
         height: u32,
     ) -> Option<([i32; 4], [i32; 4])> {
         let stage = rect(0., 0., width as f32, height as f32);
-        let frame = self.content_frame(position.frame(stage, feed.aspect(), false));
+        let frame = self.content_frame(
+            position.frame(stage, feed.aspect(), false),
+            feed,
+            position.orientation,
+        );
         let (w, h) = (self.bitmap.width(), self.bitmap.height());
         (frame.visible.h > 0. && frame.visible.w > 0.)
-            .then(|| frame.video_rects(stage, w as i32, h as i32))
+            .then(|| frame.oriented_rects(stage, w as i32, h as i32, position.orientation))
     }
     pub fn rect(&self, width: u32, height: u32) -> [i32; 4] {
         let w = if width > height {

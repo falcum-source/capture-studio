@@ -3,7 +3,7 @@ use capture_studio::{
     editor::{Action, Editor, Effect, SourceList},
     keys::{NEXT, PREVIOUS},
     live::{Live, Mode},
-    studio::{Crop, Placement, Scene, Source, Studio, Transition, VideoSource},
+    studio::{Placement, Scene, Source, Studio, Transition, VideoSource},
     transition::{Snapshot, Switch, Timeline},
 };
 use std::time::{Duration, Instant};
@@ -154,7 +154,7 @@ fn move_matches_text_and_each_duplicate_once_and_never_uses_row_numbers_as_ident
         x: 0.1,
         y: 0.3,
         width: 0.5,
-        crop: Crop::default(),
+        ..Placement::FIT
     };
     ui.doc.scenes[0].layers.insert(0, camera().layer(2));
     let before = Snapshot::new(&ui);
@@ -244,4 +244,33 @@ fn live_overlay_placeholders_never_become_recorded_art() {
         assert!(scene.planes[0].art.is_none());
     }
     assert!(effect.scenes[1].planes[1].art.is_some());
+}
+
+#[test]
+fn different_orientations_fade_without_swapping_crops_while_other_canvas_moves() {
+    use capture_studio::transform::Orientation;
+    let mut ui = studio();
+    ui.doc.scene_mut().layers[0].positions[0] = Placement {
+        orientation: Orientation::CLOCKWISE,
+        width: 0.3,
+        height: 0.8,
+        ..Placement::FIT
+    };
+    let mixed = switch(&mut ui, Transition::Move);
+    let from = &mixed.scenes[0].planes[0];
+    let to = &mixed.scenes[1].planes[1];
+    let canvas = rect(0., 0., 1280., 720.);
+    assert_eq!(from.orientation(0), Orientation::CLOCKWISE);
+    assert_eq!(to.orientation(0), Orientation::IDENTITY);
+    assert_eq!(from.frame(0, canvas, 1., 0.), from.frame(0, canvas, 1., 1.));
+    assert_eq!(to.frame(0, canvas, 1., 0.), to.frame(0, canvas, 1., 1.));
+    let portrait = rect(0., 0., 720., 1280.);
+    assert_ne!(
+        from.frame(1, portrait, 1., 0.),
+        from.frame(1, portrait, 1., 1.)
+    );
+    assert_eq!(
+        from.frame(1, portrait, 1., 0.5),
+        to.frame(1, portrait, 1., 0.5)
+    );
 }

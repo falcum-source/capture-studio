@@ -9,7 +9,7 @@ use capture_studio::{
     audience::Tiles,
     editor::Artwork,
     studio::{Feed, Quality, Source, MAX_LAYERS, MAX_VIDEOS},
-    transform::Frame,
+    transform::{Frame, Orientation},
     transition::{Snapshot, Switch},
 };
 const MAX_INPUTS: usize = 1 + MAX_LAYERS + MAX_VIDEOS; // background, layers, cursors
@@ -63,6 +63,7 @@ struct LayerView {
     view: ID3D11VideoProcessorInputView,
     source: RECT,
     dest: RECT,
+    orientation: Orientation,
 }
 
 // Two transient, opaque NV12 surfaces. Blending completed pictures gives the
@@ -123,6 +124,9 @@ pub struct Processor {
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
+    mirror: Option<ID3D11VideoContext1>,
+    rotation: bool,
+    orientations: [Orientation; MAX_INPUTS],
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     cache: Vec<CachedView>,
@@ -230,6 +234,16 @@ impl Processor {
                 live: [None, None],
                 device: device.clone(),
                 vd,
+                rotation: caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32
+                    != 0,
+                mirror: if caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_MIRROR.0 as u32
+                    != 0
+                {
+                    vc.cast().ok()
+                } else {
+                    None
+                },
+                orientations: [Orientation::IDENTITY; MAX_INPUTS],
                 vc,
                 enumerator,
                 processor,
@@ -268,7 +282,20 @@ impl Processor {
         Ok(view.ok_or(E_FAIL)?)
     }
 
+    fn supports(&self, orientation: Orientation) -> bool {
+        let (turns, horizontal, vertical) = orientation.video_operations();
+        (turns == 0 || self.rotation) && (!(horizontal || vertical) || self.mirror.is_some())
+    }
+
     pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
+        // Reject unsupported transforms before replacing a running scene.
+        for layer in scene {
+            if let Artwork::Video(_, pos) | Artwork::Live(_, pos) = layer {
+                if !self.supports(pos.orientation) {
+                    return Err(windows::core::Error::new(E_NOTIMPL, "This GPU cannot rotate or flip this source. Reset its transform before capture."));
+                }
+            }
+        }
         self.layers.clear();
         self.live = [None, None];
         self.cache.clear();
@@ -339,6 +366,7 @@ impl Processor {
                     view,
                     source: rect(source),
                     dest: rect(dest),
+                    orientation: position.orientation,
                 });
                 used += 1;
             }
@@ -402,12 +430,37 @@ impl Processor {
                 view: overlay,
                 source: src,
                 dest,
+                orientation: Orientation::IDENTITY,
             })
         }
     }
 
-    fn set_rect(&self, slot: u32, src: &RECT, dest: &RECT) {
+    fn set_stream(&mut self, slot: u32, layer: &LayerView) {
+        let (src, dest) = (&layer.source, &layer.dest);
         unsafe {
+            // Slots can change when an input disconnects or a pointer vanishes.
+            let previous = &mut self.orientations[slot as usize];
+            if *previous != layer.orientation {
+                let (turns, horizontal, vertical) = layer.orientation.video_operations();
+                if self.rotation {
+                    self.vc.VideoProcessorSetStreamRotation(
+                        &self.processor,
+                        slot,
+                        turns != 0,
+                        D3D11_VIDEO_PROCESSOR_ROTATION(turns as i32),
+                    );
+                }
+                if let Some(vc) = &self.mirror {
+                    vc.VideoProcessorSetStreamMirror(
+                        &self.processor,
+                        slot,
+                        horizontal || vertical,
+                        horizontal,
+                        vertical,
+                    );
+                }
+                *previous = layer.orientation;
+            }
             self.vc
                 .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
             self.vc
@@ -466,9 +519,13 @@ impl Processor {
                 view: self.view(&tex.ok_or(E_FAIL)?)?,
                 source: full,
                 dest: full,
+                orientation: Orientation::IDENTITY,
             };
             let mut artwork = Vec::with_capacity(snapshot.planes.len());
             for plane in &snapshot.planes {
+                if !self.supports(plane.orientation(usize::from(self.q.width < self.q.height))) {
+                    return Err(E_NOTIMPL.into());
+                }
                 let bitmap = plane.art.as_ref().map(|(p, _)| p);
                 artwork.push(bitmap.map(|p| self.upload(p, full)).transpose()?);
             }
@@ -514,6 +571,7 @@ impl Processor {
         &mut self,
         batch: &mut Batch,
         screen: &Screen,
+        orientation: Orientation,
         resolve: impl FnOnce(f32) -> Frame,
     ) -> Result<()> {
         let Some(texture) = &screen.texture else {
@@ -523,7 +581,7 @@ impl Processor {
         let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
         let size = screen.size;
         let frame = resolve(size.Width as f32 / size.Height as f32);
-        let (mut src, dst) = frame.video_rects(canvas, size.Width, size.Height);
+        let (mut src, dst) = frame.oriented_rects(canvas, size.Width, size.Height, orientation);
         if screen.video_device() {
             for axis in 0..2 {
                 src[axis] &= !1;
@@ -535,6 +593,7 @@ impl Processor {
             view: self.cached(texture)?,
             source,
             dest,
+            orientation,
         };
         if screen.browser() {
             // Stream zero is the opaque base. Use the same alpha-capable
@@ -547,7 +606,8 @@ impl Processor {
             if let Some(p) = screen.pointer() {
                 if let (Some(tex), Some((crop, to))) = (
                     &p.texture,
-                    p.sprite.map(p.x, p.y, bounds(source), bounds(dest)),
+                    p.sprite
+                        .map_oriented(p.x, p.y, bounds(source), bounds(dest), orientation),
                 ) {
                     if let Ok(view) = self.cached(tex) {
                         batch.push(
@@ -555,6 +615,7 @@ impl Processor {
                                 view,
                                 source: rect(crop),
                                 dest: rect(to),
+                                orientation,
                             },
                             true,
                         );
@@ -588,13 +649,14 @@ impl Processor {
             let mut batch = Batch::new();
             for (plane, view) in switch.scenes[i].planes.iter().zip(&surface.artwork).rev() {
                 let frame = |aspect| plane.frame(side, canvas, aspect, t);
+                let orientation = plane.orientation(side);
                 if matches!(plane.source, Source::Video(_)) {
                     if let Some(screen) = tracks
                         .iter()
                         .find(|track| track.contains(i, plane.index))
                         .and_then(|track| track.value.as_ref())
                     {
-                        self.video(&mut batch, screen, frame)?;
+                        self.video(&mut batch, screen, orientation, frame)?;
                     }
                 } else if let Some(view) = view {
                     let frame = match plane.source {
@@ -603,21 +665,26 @@ impl Processor {
                             else {
                                 continue;
                             };
-                            tile.content_frame(frame(feed.aspect()))
+                            tile.content_frame(frame(feed.aspect()), feed, orientation)
                         }
                         _ => frame(plane.art.as_ref().unwrap().1),
                     };
                     if frame.visible.w <= 0. || frame.visible.h <= 0. {
                         continue;
                     }
-                    let (src, dst) =
-                        frame.video_rects(canvas, view.source.right, view.source.bottom);
+                    let (src, dst) = frame.oriented_rects(
+                        canvas,
+                        view.source.right,
+                        view.source.bottom,
+                        orientation,
+                    );
                     self.overlay(
                         &mut batch,
                         LayerView {
                             view: view.view.clone(),
                             source: rect(src),
                             dest: rect(dst),
+                            orientation,
                         },
                     );
                 }
@@ -673,7 +740,7 @@ impl Processor {
                     .find(|track| track.layers.contains(id))
                     .and_then(|track| track.value.as_ref())
                 {
-                    self.video(&mut batch, screen, |aspect| {
+                    self.video(&mut batch, screen, position.orientation, |aspect| {
                         position.video_frame(canvas, aspect)
                     })?;
                 }
@@ -709,7 +776,7 @@ impl Processor {
                     continue;
                 }
                 if slots < self.max_inputs as usize {
-                    self.set_rect(slots as u32, &image.source, &image.dest);
+                    self.set_stream(slots as u32, image);
                     streams[slots] = stream(Some(image.view.clone()));
                 }
                 slots += 1;

@@ -86,10 +86,13 @@ impl Editor {
     pub fn action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
         let edit = match action {
-            Apply => matches!(self.page, Page::AddText | Page::EditText(_)),
+            Apply => matches!(
+                self.page,
+                Page::AddText | Page::EditText(_) | Page::EditTransform
+            ),
             Delete => matches!(self.page, Page::RemoveLayer(_)),
-            Group | Ungroup | ResetCapture | Visible(_) | Lock(_) | Move(..) | Reorder(..)
-            | AddFeed(_) => true,
+            Group | Ungroup | Transform(_) | ResetCapture | Visible(_) | Lock(_) | Move(..)
+            | Reorder(..) | AddFeed(_) => true,
             _ => false,
         };
         let before = (edit && self.draft.is_none()).then(|| self.snapshot());

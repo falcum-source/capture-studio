@@ -194,7 +194,7 @@ const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
 const RESTORE_BROWSER_TIMER: usize = 33;
 const PICK: u32 = WM_APP + 1;
-const FIELDS: [Field; 7] = [
+const FIELDS: [Field; 15] = [
     Field::Name,
     Field::Server,
     Field::Key,
@@ -202,6 +202,14 @@ const FIELDS: [Field; 7] = [
     Field::BrowserHeight,
     Field::BrowserFps,
     Field::BrowserCss,
+    Field::X,
+    Field::Y,
+    Field::Width,
+    Field::Height,
+    Field::CropLeft,
+    Field::CropTop,
+    Field::CropRight,
+    Field::CropBottom,
 ];
 
 struct RepairJob {
@@ -287,6 +295,7 @@ impl Window {
                     Field::BrowserWidth | Field::BrowserHeight => 5,
                     Field::BrowserFps => 3,
                     Field::BrowserCss => capture_studio::editor::CSS_LIMIT + 1,
+                    _ => 24,
                 }),
                 LPARAM(0),
             );
@@ -992,7 +1001,7 @@ impl Window {
                         b.bottom - b.top,
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
-                    if *field == Field::Name && self.field_bounds[i].is_none() {
+                    if matches!(field, Field::Name | Field::X) && self.field_bounds[i].is_none() {
                         let _ = SetFocus(control);
                         SendMessageW(control, EM_SETSEL, WPARAM(0), LPARAM(-1));
                     }
@@ -1579,7 +1588,9 @@ impl Window {
             self.redraw();
             return;
         }
-        let input = if a == Action::Apply {
+        let input = if a == Action::Apply && self.ui.page == Page::EditTransform {
+            Field::TRANSFORM.map(|field| self.read(field)).join("\n")
+        } else if a == Action::Apply {
             if old_page == Page::Browser {
                 self.ui.browser.width = self.read(Field::BrowserWidth);
                 self.ui.browser.height = self.read(Field::BrowserHeight);
@@ -1813,7 +1824,15 @@ impl Window {
             self.ui.audience.chat_preview.take();
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
         }
-        if old_page != self.ui.page && !matches!(old_page, Page::PreviewMenu(..)) {
+        if old_page != self.ui.page && self.ui.page == Page::EditTransform {
+            for (field, value) in Field::TRANSFORM.into_iter().zip(self.ui.transform_values()) {
+                self.set(field, &value);
+            }
+        }
+        if old_page != self.ui.page
+            && !(matches!(old_page, Page::PreviewMenu(..))
+                && matches!(self.ui.page, Page::PreviewMenu(..) | Page::Studio))
+        {
             if self.meter.is_some() {
                 self.stop_meter();
             }
@@ -1993,6 +2012,12 @@ impl Window {
                 if GetCapture() == self.h || self.panel_for(GetCapture()).is_some() {
                     let _ = ReleaseCapture();
                 }
+            }
+            VK_LEFT | VK_ESCAPE if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.expanded) => {
+                self.act(Action::TransformMenu)
+            }
+            VK_RIGHT if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.source.is_some() && !menu.expanded) => {
+                self.act(Action::TransformMenu)
             }
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),

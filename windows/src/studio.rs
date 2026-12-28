@@ -53,7 +53,7 @@ impl VideoSource {
                 },
                 y: if slot < 2 { 0.66 } else { 0.03 },
                 width,
-                crop: Crop::default(),
+                ..Placement::FIT
             })
         };
         Layer {
@@ -122,7 +122,7 @@ impl Feed {
                 x,
                 y,
                 width,
-                crop: Crop::default(),
+                ..Placement::FIT
             }
         });
         Layer {
@@ -151,6 +151,11 @@ pub struct Placement {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    /// Zero follows the natural aspect ratio. A stretch sets both dimensions.
+    #[serde(default)]
+    pub height: f32,
+    #[serde(default)]
+    pub orientation: crate::transform::Orientation,
     #[serde(default)]
     pub crop: Crop,
 }
@@ -586,7 +591,7 @@ impl Studio {
         if !scene.overlay_room() {
             return;
         }
-        let y = 0.07 + (scene.layers.len() - scene.videos().count()) as f32 * 0.06;
+        let overlay = scene.layers.len() - scene.videos().count();
         scene.layers.insert(
             0,
             Layer {
@@ -594,22 +599,28 @@ impl Studio {
                 source,
                 visible: true,
                 locked: false,
-                positions: [
-                    Placement {
-                        x: 0.05,
-                        y,
-                        width: 0.32,
-                        crop: Crop::default(),
-                    },
-                    Placement {
-                        x: 0.1,
-                        y,
-                        width: 0.80,
-                        crop: Crop::default(),
-                    },
-                ],
+                positions: Placement::overlay(overlay),
             },
         );
+    }
+}
+impl Placement {
+    pub(crate) fn overlay(index: usize) -> [Placement; 2] {
+        let y = 0.07 + index as f32 * 0.06;
+        [
+            Placement {
+                x: 0.05,
+                y,
+                width: 0.32,
+                ..Placement::FIT
+            },
+            Placement {
+                x: 0.1,
+                y,
+                width: 0.80,
+                ..Placement::FIT
+            },
+        ]
     }
 }
 pub fn valid_server(url: &str) -> bool {
