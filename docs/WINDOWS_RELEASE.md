@@ -1,4 +1,4 @@
-# Capture Studio 0.1.33 for Windows
+# Capture Studio 0.1.34 for Windows
 
 - Select a source in **Sources** or on the preview before capture. Press an **arrow key** to move it one output pixel, or **Shift+Arrow** to move it ten.
 - Hold an arrow to keep moving. Press **Ctrl+Z** to undo that movement in one step.

@@ -1,15 +1,13 @@
+use super::read_socket as read;
 use super::{json, value, Api, Cancel, Failure, Result, SecretUpdate, Worker};
 use crate::audience::{plain, subscriptions, twitch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    io::ErrorKind,
     net::{TcpStream, ToSocketAddrs},
     time::{Duration, Instant},
 };
-use tungstenite::{
-    client::client_with_config, protocol::WebSocketConfig, Error as WsError, Message, WebSocket,
-};
+use tungstenite::{client::client_with_config, WebSocket};
 
 const DEVICE: &str = "https://id.twitch.tv/oauth2/device";
 const TOKEN: &str = "https://id.twitch.tv/oauth2/token";
@@ -252,32 +250,13 @@ fn connect(api: &Api, url: &str) -> Result<Socket> {
     tcp.set_write_timeout(timeout)
         .map_err(|_| Failure::Network)?;
     let tls = api.tls.connect(&host, tcp).map_err(|_| Failure::Network)?;
-    let config = WebSocketConfig::default()
-        .read_buffer_size(16_384)
-        .write_buffer_size(4096)
-        .max_write_buffer_size(65536)
-        .max_message_size(Some(256 * 1024))
-        .max_frame_size(Some(256 * 1024));
+    let config = super::socket_config();
     let (ws, _) = client_with_config(url, tls, Some(config)).map_err(|_| Failure::Network)?;
     ws.get_ref()
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| Failure::Network)?;
     Ok(ws)
-}
-
-fn read<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>) -> Result<Option<Value>> {
-    match ws.read() {
-        Ok(Message::Text(text)) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|_| Failure::Invalid),
-        Ok(Message::Close(_)) => Err(Failure::Network),
-        Ok(_) => Ok(None),
-        Err(WsError::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Ok(None)
-        }
-        Err(_) => Err(Failure::Network),
-    }
 }
 
 fn stream(worker: &Worker, api: &Api, login: &Login, mut account: Account) -> Result<()> {
@@ -422,6 +401,7 @@ pub(super) fn run(worker: Worker, api: Api, mut login: Login, save: SecretUpdate
 mod tests {
     use super::*;
     use serde_json::json;
+    use tungstenite::Message;
     #[test]
     fn device_login_and_helix_use_the_right_credential() {
         let client = "studio1234";

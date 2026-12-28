@@ -49,19 +49,36 @@ impl View<'_> {
             "Alert designer",
             "Chat designer",
             "Accounts",
-            "YouTube subs",
+            "Direct setup",
         ];
-        let n = if ui.live.is_some() { 4 } else { 6 };
-        self.segments(rect(x, y + 59., w, 38.), &tabs[..n], t as usize, |i| {
-            tab([
-                Tab::Chat,
-                Tab::Alerts,
-                Tab::Overlay,
-                Tab::ChatDesign,
-                Tab::Accounts,
-                Tab::Subscribers,
-            ][i])
-        });
+        let bot = ui.doc.audience.streamerbot.is_some();
+        let n = if ui.live.is_some() {
+            4
+        } else if bot {
+            5
+        } else {
+            6
+        };
+        let selected = if t == Tab::Subscribers {
+            Tab::Direct
+        } else {
+            t
+        };
+        self.segments(
+            rect(x, y + 59., w, 38.),
+            &tabs[..n],
+            selected as usize,
+            |i| {
+                tab([
+                    Tab::Chat,
+                    Tab::Alerts,
+                    Tab::Overlay,
+                    Tab::ChatDesign,
+                    Tab::Accounts,
+                    Tab::Direct,
+                ][i])
+            },
+        );
         let row = |dy: f32, h: f32| rect(x, y + dy, w, h);
         let info =
             |view: &mut Self, dy: f32, s: &str| view.c.fit_text(row(dy, 21.), s, 13., false, MUTED);
@@ -71,7 +88,9 @@ impl View<'_> {
                 let cell = (w - 14.) / 3.;
                 for (i, c) in stats.channels.iter().enumerate() {
                     let left = x + (cell + 7.) * i as f32;
-                    let active = if i == 0 {
+                    let active = if bot {
+                        i < 2
+                    } else if i == 0 {
                         ui.doc.audience.twitch
                     } else {
                         ui.doc.audience.videos.len() >= i || ui.doc.audience.subscribers[i - 1]
@@ -94,6 +113,8 @@ impl View<'_> {
                             c.status
                         } else if i > 0 && !stats.subscriber_status[i - 1].is_empty() {
                             stats.subscriber_status[i - 1]
+                        } else if bot && i == 2 {
+                            "Waiting for a second feed"
                         } else if active {
                             "Ready"
                         } else {
@@ -128,7 +149,7 @@ impl View<'_> {
                         if ui.live.is_some() {
                             "Set up Accounts after capture stops."
                         } else {
-                            "Open Accounts to connect Twitch and up to two YouTube broadcasts."
+                            "Open Accounts to connect Twitch and YouTube through Streamer.bot."
                         }
                     } else if ui.live.is_none() && !desk.testing {
                         "Test your accounts here or start a stream to connect."
@@ -180,6 +201,8 @@ impl View<'_> {
                     && (if alerts { opts.alerts } else { opts.chat });
                 let hint = if ui.live.is_some() && !desk.protected {
                     "Screen capture may include this window. Keep it off the captured display."
+                } else if bot && !visible {
+                    "Private feed  ·  Streamer.bot  ·  Counts appear when the channels report them."
                 } else if visible {
                     "On-screen display enabled. Viewer counts can include the same person twice."
                 } else {
@@ -552,6 +575,70 @@ impl View<'_> {
                 }
             }
             Tab::Accounts => {
+                self.c.text(x, y + 132., "Streamer.bot", 18., true, WHITE);
+                self.c
+                    .right(right, y + 132., "This PC  ·  127.0.0.1", 13., true, MINT);
+                info(self, 153., "Sign in to Twitch or YouTube in Streamer.bot. No developer keys are needed here.");
+                info(self, 178., "In Streamer.bot, open Servers/Clients → WebSocket Server and click Start Server.");
+                self.c.fill(row(218., 1.), BORDER);
+                self.c.text(x, y + 260., "Port", 14., false, WHITE);
+                self.field(rect(x + 154., y + 241., 127., 38.), Field::Name);
+                self.c
+                    .text(x + 320., y + 260., "Endpoint", 14., false, WHITE);
+                self.field(rect(x + 409., y + 241., w - 409., 38.), Field::Server);
+                self.c.text(x, y + 312., "Password", 14., false, WHITE);
+                self.field(rect(x + 154., y + 293., w - 154., 38.), Field::Key);
+                info(
+                    self,
+                    344.,
+                    if desk.bot_password {
+                        "Leave blank to keep your saved WebSocket password. Disconnect to remove it."
+                    } else {
+                        "Only enter a password if WebSocket authentication is enabled in Streamer.bot."
+                    },
+                );
+                info(
+                    self,
+                    376.,
+                    match (bot, ui.doc.audience.direct_accounts()) {
+                        (true, true) => {
+                            "Direct accounts are paused. Disconnect Streamer.bot to use them again."
+                        }
+                        (false, true) => {
+                            "Your direct accounts are active. Saving Streamer.bot will pause them."
+                        }
+                        _ => "Keep Streamer.bot running for live chat, viewer counts and alerts.",
+                    },
+                );
+                if bot {
+                    self.button(
+                        rect(x, y + 423., 148., 39.),
+                        None,
+                        "Disconnect",
+                        cmd(Cmd::ForgetStreamerBot),
+                        false,
+                    );
+                }
+                self.button(
+                    rect(right - 184., y + 423., 184., 39.),
+                    None,
+                    "Save and test",
+                    cmd(Cmd::SaveStreamerBot),
+                    true,
+                );
+                if ui.message.is_empty() {
+                    info(self, 487., "Testing opens Chat without starting a stream. Passwords stay in Windows Credential Manager.");
+                } else {
+                    self.c.fit_text(
+                        row(487., 24.),
+                        &ui.message,
+                        13.,
+                        true,
+                        if ui.error { RED } else { MINT },
+                    );
+                }
+            }
+            Tab::Direct => {
                 self.c.text(x, y + 127., "Twitch", 16., true, TWITCH);
                 self.c.right(
                     right,
@@ -658,6 +745,13 @@ impl View<'_> {
                         false,
                     );
                 }
+                self.button(
+                    rect(right - 354., y + 438., 166., 39.),
+                    None,
+                    "YouTube subs",
+                    tab(Tab::Subscribers),
+                    false,
+                );
                 self.button(
                     rect(right - 176., y + 438., 176., 39.),
                     None,
