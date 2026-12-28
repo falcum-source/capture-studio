@@ -18,7 +18,7 @@ impl View<'_> {
         } else if p.encoder.is_empty() {
             "Capture Studio"
         } else {
-            "Last capture"
+            "Capture off · Last capture below"
         };
         self.c.text(x, y + 33., "Performance", 19., true, WHITE);
         self.c.right(right - 42., y + 33., title, 13., false, MUTED);
@@ -158,8 +158,15 @@ impl View<'_> {
                 x,
                 y + 280.,
                 &format!(
-                    "Last preview · {} · {}p · {} fps target",
-                    stats.source, stats.lines, stats.target
+                    "{} preview · {} · {}p · {} fps target",
+                    if ui.preview == Preview::Visible && !stats.shared {
+                        "Current"
+                    } else {
+                        "Last"
+                    },
+                    stats.source,
+                    stats.lines,
+                    stats.target
                 ),
                 14.,
                 true,

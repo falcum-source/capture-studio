@@ -1,8 +1,14 @@
-# Capture Studio 0.1.55 for Windows
+# Capture Studio 0.1.56 for Windows
 
 - Choose **Windows → Stream stats** for a compact viewer graph. Drag its title to either side, stack it with Chat, or float and resize it on another monitor. Your layout is saved.
 - Pick **All**, **YouTube** or **Twitch**. Hover over the graph for the exact count and local time. See current, average and peak viewers plus estimated revenue from reported paid activity.
 - Stats use your existing audience connection. Chat and Stream events can stay closed.
+
+### Also included from 0.1.55
+
+- At source resolution, display preview on supported GPUs skips an extra full-frame copy and updates smaller areas when possible. The preview still targets 60 fps. Stream and recording quality settings stay the same.
+- The studio does less work when switching apps, updating multiple audio meters or showing a scene with only static artwork.
+- **Performance → Save text report** now separates current activity from past captures. It counts pauses of at least 50 ms and shows how long preview polling and window painting took.
 
 ### Also included from 0.1.54
 
