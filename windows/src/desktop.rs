@@ -1156,7 +1156,6 @@ impl Window {
         let changed = !self
             .ui
             .doc
-            .scene()
             .visible_videos()
             .eq(self.preview_sources.iter().map(|(i, v)| (*i, v)));
         let feed = self.capture.as_ref().map(|c| &c.state.preview);
@@ -1179,7 +1178,6 @@ impl Window {
             self.preview_sources = self
                 .ui
                 .doc
-                .scene()
                 .visible_videos()
                 .map(|(i, v)| (i, v.clone()))
                 .collect();
@@ -1339,7 +1337,6 @@ impl Window {
                 let visible = self
                     .ui
                     .doc
-                    .scene()
                     .visible_videos()
                     .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key));
                 view.sync(active, visible);
@@ -1427,7 +1424,7 @@ impl Window {
 
     fn plan(&self) -> Plan {
         let mut plan = Plan::default();
-        for (index, input) in self.ui.doc.scene().visible_videos() {
+        for (index, input) in self.ui.doc.visible_videos() {
             if let Some(target) = self.resolve(input) {
                 plan.targets.push((index, target));
             } else {

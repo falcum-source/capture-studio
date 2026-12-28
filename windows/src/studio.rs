@@ -1,4 +1,6 @@
+mod layout;
 use crate::{editor::SourceList, outputs::Outputs};
+pub use layout::{Effects, Layout, Row, Scope};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -57,6 +59,8 @@ impl VideoSource {
             })
         };
         Layer {
+            layout: Layout::default(),
+            effects: Effects::default(),
             group: None,
             source: Source::Video(self),
             visible: true,
@@ -126,6 +130,8 @@ impl Feed {
             }
         });
         Layer {
+            layout: Layout::default(),
+            effects: Effects::default(),
             group: None,
             source: Source::Audience(self),
             visible: true,
@@ -137,6 +143,10 @@ impl Feed {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Layer {
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub effects: Effects,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u8>,
     pub source: Source,
@@ -214,35 +224,19 @@ pub struct Scene {
     pub layers: Vec<Layer>,
 }
 impl Scene {
-    pub(crate) fn prune_groups(&mut self) {
-        let mut counts = [0u8; MAX_LAYERS + 1];
-        for id in self.layers.iter().filter_map(|l| l.group) {
-            if let Some(n) = counts.get_mut(id as usize) {
-                *n += 1;
-            }
-        }
-        for layer in &mut self.layers {
-            layer.group = layer
-                .group
-                .filter(|&id| id != 0 && counts.get(id as usize).is_some_and(|&n| n > 1));
-        }
-    }
     pub fn videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
         self.layers
             .iter()
             .enumerate()
             .filter_map(|(i, l)| l.video().map(|v| (i, v)))
     }
-    pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
-        self.videos().filter(|(i, _)| self.layers[*i].visible)
-    }
-    pub fn app_audio(&self) -> Option<&VideoSource> {
-        self.visible_videos()
-            .map(|(_, v)| v)
-            .find(|v| v.kind.app_audio())
-    }
     pub fn overlay_room(&self) -> bool {
         self.layers.len() - self.videos().count() < MAX_OVERLAYS
+    }
+    pub fn has_feed_on(&self, feed: Feed, side: usize) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.on(side) && layer.source == Source::Audience(feed))
     }
     pub fn has_feed(&self, feed: Feed) -> bool {
         self.layers
@@ -492,13 +486,26 @@ impl Studio {
         }
         s
     }
+    pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
+        self.scene().videos().filter(|(i, _)| {
+            let layer = &self.scene().layers[*i];
+            layer.shown(0) || (self.vertical && layer.shown(1))
+        })
+    }
+
+    pub fn app_audio(&self) -> Option<&VideoSource> {
+        self.visible_videos()
+            .map(|(_, v)| v)
+            .find(|v| v.kind.app_audio())
+    }
+
     pub fn audience_options(&self) -> crate::audience::Options {
         let mut options = self.audience.overlay;
         let visible = |feed| {
-            self.scene()
-                .layers
-                .iter()
-                .any(|layer| layer.visible && layer.source == Source::Audience(feed))
+            self.scene().layers.iter().any(|layer| {
+                (layer.shown(0) || (self.vertical && layer.shown(1)))
+                    && layer.source == Source::Audience(feed)
+            })
         };
         options.chat = visible(Feed::Chat);
         options.alerts = visible(Feed::Alerts);
@@ -564,6 +571,7 @@ impl Studio {
             });
             scene.prune_groups();
             for layer in &mut scene.layers {
+                layer.effects = layer.effects.bounded();
                 let video = layer.video().is_some();
                 for item in &mut layer.positions {
                     if !video || *item != Placement::FIT {
@@ -580,21 +588,42 @@ impl Studio {
         &mut self.scenes[self.active]
     }
     pub fn add_layer(&mut self, source: Source) {
+        self.insert_layer(source, Scope::Linked);
+    }
+
+    pub fn insert_layer(&mut self, source: Source, scope: Scope) {
         let scene = self.scene_mut();
         if let Source::Video(v) = source {
-            let count = scene.videos().count();
-            if count < MAX_VIDEOS {
-                scene.layers.insert(0, v.layer(count));
+            if scene.videos().count() < MAX_VIDEOS {
+                let count = scene
+                    .videos()
+                    .filter(|(i, _)| {
+                        scope == Scope::Linked
+                            || scene.layers[*i].on(usize::from(scope == Scope::Vertical))
+                    })
+                    .count();
+                let mut layer = v.layer(count);
+                layer.layout.scope = scope;
+                scene.layers.insert(0, layer);
             }
             return;
         }
         if !scene.overlay_room() {
             return;
         }
-        let overlay = scene.layers.len() - scene.videos().count();
+        let overlay = scene
+            .layers
+            .iter()
+            .filter(|l| {
+                l.video().is_none()
+                    && (scope == Scope::Linked || l.on(usize::from(scope == Scope::Vertical)))
+            })
+            .count();
         scene.layers.insert(
             0,
             Layer {
+                layout: Layout::default(),
+                effects: Effects::default(),
                 group: None,
                 source,
                 visible: true,
@@ -602,6 +631,7 @@ impl Studio {
                 positions: Placement::overlay(overlay),
             },
         );
+        scene.layers[0].layout.scope = scope;
     }
 }
 impl Placement {

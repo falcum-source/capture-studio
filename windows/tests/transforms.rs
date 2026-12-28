@@ -56,6 +56,9 @@ fn every_video_layer_can_be_selected_from_the_list_and_moved_on_either_canvas() 
             name: kind.label().into(),
             session: None,
         });
+        ui.action(Action::CanvasSide(1), "");
+        ui.action(Action::LinkHorizontal(0), "");
+        ui.action(Action::CanvasSide(0), "");
         ui.video_status[0] = capture_studio::editor::VideoStatus::Ready(4. / 3.);
         ui.preview = Preview::Visible;
         let mut c = Canvas::new(1380, 900, 1.5);
@@ -406,7 +409,7 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         assert_eq!(alpha(after.visible.r() + 2., after.visible.cy()), 0);
         assert_eq!(alpha(after.visible.cx(), after.visible.b() + 2.), 0);
         let layers = ui.artwork(1280, 720, true).unwrap();
-        let [Artwork::Video(1, _), Artwork::Live(_, pos)] = layers.as_slice() else {
+        let [Artwork::Video(1, _, _), Artwork::Live(_, pos, _)] = layers.as_slice() else {
             panic!("missing feed")
         };
         let tile = Tile {

@@ -46,7 +46,7 @@ impl View<'_> {
         self.hit(r, action);
     }
 
-    fn scene_summary(&mut self, scene: &Scene, r: Rect) {
+    fn scene_summary(&mut self, scene: &Scene, side: usize, r: Rect) {
         self.c.icon(Icon::Layers, r.x + 10., r.y + 13., 19., ACCENT);
         self.c.fit_text(
             rect(r.x + 28., r.y, r.w - 28., 26.),
@@ -55,14 +55,16 @@ impl View<'_> {
             true,
             WHITE,
         );
-        let (hint, ink) = if scene.visible_videos().any(|(_, v)| {
-            matches!(v.kind, SourceList::Windows | SourceList::Browser) && v.session.is_none()
+        let (hint, ink) = if scene.videos().any(|(i, v)| {
+            scene.layers[i].shown(side)
+                && matches!(v.kind, SourceList::Windows | SourceList::Browser)
+                && v.session.is_none()
         }) {
             (
                 "Reconnect or hide missing layers in Sources before streaming.",
                 RED,
             )
-        } else if !scene.layers.iter().any(|layer| layer.visible) {
+        } else if !scene.layers.iter().any(|layer| layer.shown(side)) {
             (
                 "This canvas is empty. Add or show a layer in Sources.",
                 MUTED,
@@ -276,7 +278,7 @@ impl View<'_> {
             );
             self.canvas_tab(tab, side, side == vertical, out.on_canvas(side).count());
         }
-        self.scene_summary(doc.scene(), rect(x, r.y + 48., w, 48.));
+        self.scene_summary(doc.scene(), vertical as usize, rect(x, r.y + 48., w, 48.));
         let head = r.y + 126.;
         self.c.text(x, head, "Outputs", 16., true, WHITE);
         let used = out.on_canvas(false).count() + out.on_canvas(true).count();

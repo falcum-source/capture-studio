@@ -184,44 +184,45 @@ impl Preview {
                     base.SetTransform2(&image_matrix(Orientation::IDENTITY, 1., 1., *stage))?;
                     group.AddVisual(&base, false, None)?;
                 }
-                for (plane, layer) in snapshot.planes.iter().enumerate().rev() {
-                    let mut pointer = None;
-                    let (surface, width, height, aspect) = if let Some((image, aspect)) = &layer.art
-                    {
-                        let (w, h) = (image.width(), image.height());
-                        (
-                            self.sprite(w, h, image.data())?,
-                            w as f32,
-                            h as f32,
-                            *aspect,
-                        )
-                    } else {
-                        let Some(track) = self
-                            .tracks
-                            .iter_mut()
-                            .find(|t| t.contains(scene, layer.index))
-                        else {
-                            continue;
-                        };
-                        let picture = &mut track.value;
-                        let Some((surface, size)) = &picture.frame else {
-                            continue;
-                        };
-                        let output = picture.scaler.as_ref().map_or(*size, |s| s.size);
-                        if ui.doc.cursor {
-                            pointer = Some(&mut picture.cursors);
-                        }
-                        (
-                            surface.clone(),
-                            output.Width as f32,
-                            output.Height as f32,
-                            size.Width as f32 / size.Height as f32,
-                        )
-                    };
-                    for (side, stage) in stages.iter().enumerate() {
-                        if stage.w <= 0. || stage.h <= 0. {
-                            continue;
-                        }
+                for (side, stage) in stages.iter().enumerate() {
+                    if stage.w <= 0. || stage.h <= 0. {
+                        continue;
+                    }
+                    for &plane in snapshot.order[side].iter().rev() {
+                        let layer = &snapshot.planes[plane];
+                        let mut pointer = None;
+                        let (surface, width, height, aspect) =
+                            if let Some((image, aspect)) = &layer.art {
+                                let (w, h) = (image.width(), image.height());
+                                (
+                                    self.sprite(w, h, image.data())?,
+                                    w as f32,
+                                    h as f32,
+                                    *aspect,
+                                )
+                            } else {
+                                let Some(track) = self
+                                    .tracks
+                                    .iter_mut()
+                                    .find(|t| t.contains(scene, layer.index))
+                                else {
+                                    continue;
+                                };
+                                let picture = &mut track.value;
+                                let Some((surface, size)) = &picture.frame else {
+                                    continue;
+                                };
+                                let output = picture.scaler.as_ref().map_or(*size, |s| s.size);
+                                if ui.doc.cursor {
+                                    pointer = Some(&mut picture.cursors);
+                                }
+                                (
+                                    surface.clone(),
+                                    output.Width as f32,
+                                    output.Height as f32,
+                                    size.Width as f32 / size.Height as f32,
+                                )
+                            };
                         let clipped = self.device.CreateVisual()?;
                         let clip = self.device.CreateRectangleClip()?;
                         clipped.SetClip(&clip)?;
@@ -235,6 +236,9 @@ impl Preview {
                                 dest: rect(0., 0., width, height),
                                 orientation: Orientation::IDENTITY,
                             });
+                        }
+                        if layer.art.is_none() {
+                            apply_effects(&self.device, &image, &clipped, layer.effects)?;
                         }
                         clipped.AddVisual(&image, false, None)?;
                         group.AddVisual(&clipped, false, None)?;

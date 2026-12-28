@@ -8,7 +8,7 @@ use capture_studio::transition::Switch;
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
-    studio::Layer,
+    studio::{Effects, Layer},
     transform::Orientation,
     ui::PreviewOverlay,
 };
@@ -40,6 +40,29 @@ struct Layout {
     overlay_frame: (u64, u64, Option<u64>),
     side: usize,
     scale: f32,
+}
+
+// Opacity is applied to the clipped group so it includes the cursor. Colour
+// processing stays on the GPU and never mutates the shared reader surface.
+unsafe fn apply_effects(
+    device: &IDCompositionDevice,
+    image: &IDCompositionVisual,
+    clipped: &IDCompositionVisual,
+    fx: Effects,
+) -> Result<()> {
+    if fx.saturation != 100 {
+        let filter = device
+            .cast::<IDCompositionDevice3>()?
+            .CreateSaturationEffect()?;
+        filter.SetSaturation2(f32::from(fx.saturation) / 100.)?;
+        image.SetEffect(&filter)?;
+    }
+    if fx.opacity != 100 {
+        let group = device.CreateEffectGroup()?;
+        group.SetOpacity2(f32::from(fx.opacity) / 100.)?;
+        clipped.SetEffect(&group)?;
+    }
+    Ok(())
 }
 
 struct PointerVisual {
@@ -165,8 +188,9 @@ impl Preview {
                 Some(feed) => feed.device.get().ok_or(E_FAIL)?.clone(),
                 None => Screen::preview_device(monitor.map_or(&Target::default(), |(_, t)| t))?,
             };
+            let dxgi = dev.cast::<IDXGIDevice>()?;
             let device: IDCompositionDevice =
-                DCompositionCreateDevice(&dev.cast::<IDXGIDevice>()?)?;
+                DCompositionCreateDevice3(&dxgi).or_else(|_| DCompositionCreateDevice(&dxgi))?;
             let context = dev.GetImmediateContext()?;
             let root = device.CreateVisual()?;
             let visual = device.CreateTargetForHwnd(h, false)?;
@@ -739,7 +763,11 @@ impl Preview {
                     continue;
                 }
                 let stack = self.device.CreateVisual()?;
-                for (index, _) in ui.doc.scene().visible_videos().rev() {
+                for index in ui.doc.scene().order(i).rev() {
+                    let layer = &layers[index];
+                    if !layer.shown(i) || layer.effects.opacity == 0 {
+                        continue;
+                    }
                     let Some(track) = self.tracks.iter_mut().find(|t| t.layers.contains(&index))
                     else {
                         continue;
@@ -791,6 +819,7 @@ impl Preview {
                             orientation,
                         });
                     }
+                    apply_effects(&self.device, &image, &clipped, layer.effects)?;
                     stack.AddVisual(&clipped, false, None)?;
                 }
                 let foreground = if let Some(area) = overlays[i] {

@@ -101,12 +101,17 @@ impl Capture {
         model: PathBuf,
     ) -> Result<(Self, Live), String> {
         let doc = mode.plan(&editor.doc)?;
-        if !plan.missing.is_empty() {
+        let live = Live::new(mode, &doc);
+        if plan.missing.iter().any(|&i| {
+            live.groups.iter().any(|group| {
+                let q = group.quality;
+                doc.scene().layers[i].shown(usize::from(q.width < q.height))
+            })
+        }) {
             return Err(
                 "Reconnect or hide the unavailable sources before starting capture.".into(),
             );
         }
-        let live = Live::new(mode, &doc);
         let initial = overlays(editor, &live.groups)?;
         let (notes, rx) = bounded(16);
         let (layers, commands) = bounded(1);

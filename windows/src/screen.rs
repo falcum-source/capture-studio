@@ -861,6 +861,7 @@ mod tests {
             scenes: [0, 1].map(|scene| Snapshot {
                 scene,
                 planes: vec![],
+                order: Default::default(),
             }),
         };
         Plan {
