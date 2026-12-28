@@ -4,29 +4,32 @@ The main canvas is always horizontal (16:9). Open **Controls → Settings → Pr
 
 ## Move, resize and crop a source
 
-With the preview on, click any source in **Sources** or on the canvas. This works for the main video, text, pictures, chat and alerts. Use the three dots beside the main video to change the input.
+With the preview on, click a layer in **Sources** or on the canvas. The three dots beside a video layer open **Change source**, which changes only that input and keeps its position and crop.
 
 - Drag the source to move it. If another layer covers it, select it in **Sources** and drag the outline between handles.
 - Drag an edge or corner handle to resize the source proportionally.
 - Hold **Alt** and drag a handle inward to crop that edge. A corner trims both edges. Cropped edges turn orange. Alt-drag outward to restore the hidden area.
-- For the main video, **Fit to canvas** restores the full picture and centres it on the active canvas.
+- For any video layer, **Fit to canvas** restores the full picture and centres it on the active canvas.
 
 Each scene saves separate wide and vertical layouts. Recordings, replays and streams use the layout for their output. Make edits before starting capture.
 
 ## Windows layout check
 
 1. Under Scenes, choose New scene and enter a name. The three dots offer Rename, Duplicate and Delete.
-2. Under **Add source**, choose **Display capture**, **Window capture**, **Device capture**, **Webcam** or **Browser** for the main picture. Choose **Text**, **Picture**, **Chat overlay** or **Alert overlay** to add a layer to this scene. Try moving, resizing and cropping each source. An overlay’s eye hides that layer from the video. The lock prevents movement, and the menu changes the stacking order.
+2. Use **Add source → Display capture**, then add **Webcam → Cam Link 4K** or another camera. Check that the display stays visible and both rows appear. Add a window, browser, picture or text. The top row draws in front. Use the three dots to change the stacking order. The lock prevents movement. The eye hides that layer in the preview, recording, replay and stream, including during capture.
 3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
 4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
-5. The editor displays the same main source on both canvases. Turning off **Show editor preview** or using the eye beside the main source under **Sources** reclaims the canvas area. Recording and streaming still use the selected source. **Show editor preview** brings the canvas back. You can also change this under **Settings → Preview**. It starts on and remembers your choice. The display picker lists monitors. The window picker lists windows. To change the kind of source use **Add source**. Restore minimized windows and choose **Refresh** to rescan. Browse up to six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can still appear black. Drag a text or PNG overlay across the live picture to check placement.
-6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes and 8 overlay layers per scene. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
+5. Both canvases use the same source list. Turning off **Settings → Preview → Show editor preview** reclaims the canvas area. Recording and streaming still use the visible layers. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
+6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes with up to 8 video layers and 8 overlays per scene. The number of simultaneous inputs your GPU can blend may be lower. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
 
 ## Video sources
 
-Use **Sources → Add source** to choose one main picture for the session. Switching inputs keeps each scene’s overlays. Click the three dots beside the main video to change its device or web address. Capture Studio starts on the primary display each time you open it.
+**Sources → Add source** adds an independent layer to the current scene. The first video fits the canvas. Additional videos start smaller so you can see both inputs. Move, resize, crop, reorder, hide or remove any layer. You can remove the display, use only a webcam, or leave the scene empty.
 
-- **Device capture** selects a connected capture card or other Windows video input. **Webcam** selects a built-in, USB or virtual camera. Windows can list the same device in both pickers. Use **Refresh** after connecting a device. If preview fails, close other camera apps and check Windows camera access for desktop apps. Choose audio separately in the mixer.
+On first launch and when upgrading an older scene, the primary display appears as an ordinary layer. New scenes start empty. Duplicate a scene to keep its inputs and change its arrangement independently. The app remembers display and camera choices. After restarting, use **⋯ → Change source** to reconnect a window or re-enter a browser address. Hide or reconnect any missing inputs before starting capture.
+
+- **Device capture** and **Webcam** can both list the same camera or capture card. Choosing the same device twice shares one reader. A visible camera can turn on when you open its scene. Hide it or turn off preview to release it while idle. Choose audio separately in the mixer.
+- If a camera fails, the other layers keep running. Check **Windows Settings → Privacy & security → Camera → Let desktop apps access your camera**, close other apps using it and choose **⋯ → Retry preview** on the red row. If it still fails, report the error code shown there. After reconnecting a device, choose **Change source → Refresh**.
 - **Browser** loads an HTTP or HTTPS address at 1280 × 720 using Microsoft Edge WebView2 Runtime. It shows the page alone. Use **Window capture** to show an existing tab with its browser controls. The browser source blocks camera and microphone requests, downloads and pop-ups. The app keeps the URL out of the studio settings. WebView2 has its own local browsing data.
 - Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Stop recording before changing input types.
 
@@ -48,7 +51,7 @@ Play audio or speak into an enabled microphone to see the bars and dB readings a
 Before capture, the studio opens only enabled inputs for metering. Windows may show its microphone indicator. Muting the mic, leaving the studio page or minimizing the window releases the idle mic. Metering alone never saves audio, plays it back or starts a broadcast.
 
 1. Open a device list to refresh it. Choose **Windows default** to follow the default at input start, or choose a named device to keep that selection. Active virtual devices such as Elgato Wave Link appear in their Windows input or playback list. Use Next for additional devices. A missing pinned device needs reconnecting or replacing. These choices leave Windows defaults alone.
-2. **Desktop / app** captures a display’s selected playback device. With a window or browser source, **Selected app** captures that process and its children. **Desktop** includes other programs and notifications on the chosen playback device. This preference persists for future windows. Leave **Device audio noise suppression** off for music or game audio. It filters non-voice sounds.
+2. **Desktop / app** captures a display’s selected playback device. With windows or browsers, **Selected app** uses the first visible window or browser in the list and its child processes. Check the name in Audio settings. The audio route stays fixed during capture, even when changing scenes or hiding video layers. **Desktop** includes other programs and notifications on the chosen playback device. This preference persists for future windows. Leave **Device audio noise suppression** off for music or game audio. It filters non-voice sounds.
 3. Enable **Capture microphone** and choose an input. Suppression can be Off or Standard (built in). Strong requires Normal or Strong PC mode and downloads a 30 MB model once. Standard runs while it downloads. **Listen through** sends the processed mic to headphones during capture. It starts off. Keep the volume low and use a separate output from desktop capture. Monitoring is blocked if the two resolve to the same output.
 4. In Audio settings, choose **Test levels** to check one enabled track for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
 
@@ -89,7 +92,7 @@ In **Settings → Recording**, choose a stream profile for the main file or use 
 | Wide + vertical | One 16:9 and one 9:16 file. The second uses the first configured stream on the other canvas if available. Otherwise it uses the main quality with the dimensions swapped. |
 | Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. |
 
-**Start recording** uses those formats locally without connecting to any service. **Record while streaming** controls whether **Start streaming** also saves those files. Each file uses the same audio mix and selected source. Replay always uses the main profile. **Start replay** only runs the main buffer. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
+**Start recording** uses those formats locally without connecting to any service. **Record while streaming** controls whether **Start streaming** also saves those files. Each file uses the same audio mix and scene. Replay always uses the main profile. **Start replay** only runs the main buffer. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
 
 To reduce GPU work, open **Settings → Streaming**. If streams or recordings on the same canvas use different quality settings, **Share encoders · match lowest quality** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count, upload estimate and number of files before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Check my PC** before a live session. Potato mode allows one format.
 
@@ -110,7 +113,7 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 
 ## Record and save replays on Windows
 
-1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you. The source resets to the primary display when you restart.
+1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
 2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
 4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
@@ -140,7 +143,7 @@ The local streaming test uses two FFmpeg listeners on loopback. Run `cargo test 
 ## Bring scenes and video settings over from OBS
 
 - In OBS choose **Scene Collection → Export**. In Capture Studio open **Settings → OBS import → Scene collection** and choose the JSON file. Review the scene names and skipped items. Close the preview to cancel or choose **Import editable copy**. Existing scenes stay in place. The studio fits 48 scenes with eight overlays each.
-- Check the imported text and local PNG layers. Keep the original PNGs in place. Complex transforms, fonts and effects can look different. Choose the main source again before you go live. The OBS importer skips browser sources, cameras, audio routing, filters and plugin code. This build never runs OBS plugins.
+- Check the imported text and local PNG layers. Keep the original PNGs in place. Complex transforms, fonts and effects can look different. Add the video inputs you want before you go live. The OBS importer skips browser sources, cameras, audio routing, filters and plugin code. This build never runs OBS plugins.
 - Open **Settings → OBS import → Video profile** and select the profile’s `basic.ini` (usually under `%APPDATA%\obs-studio\basic\profiles`). Leave `streamEncoder.json` beside it for Advanced mode. Select an output or Recording, check the suggested size, frame rate and bitrate, then choose **Apply quality**. The app fits these to the nearest supported settings. A portrait profile adds the vertical canvas. Your service and keys stay unchanged.
 - As a quick check, cancel once and reopen the same collection. After importing, edit the new title and restart. You should see your edit in Capture Studio and the original in OBS.
 

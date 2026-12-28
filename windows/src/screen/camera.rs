@@ -89,7 +89,7 @@ pub(super) fn available(id: &str) -> bool {
 
 // One outstanding read. MF invokes the callback on its own MTA work queue.
 // Transfer exclusive ownership of the sample reference to our MTA worker.
-struct Sample(Option<IMFSample>);
+struct Sample(Option<IMFSample>, bool);
 unsafe impl Send for Sample {}
 
 #[implement(IMFSourceReaderCallback)]
@@ -103,14 +103,16 @@ impl IMFSourceReaderCallback_Impl for Callback_Impl {
         _: i64,
         sample: Option<&IMFSample>,
     ) -> Result<()> {
-        let fatal = MF_SOURCE_READERF_ERROR.0
-            | MF_SOURCE_READERF_ENDOFSTREAM.0
-            | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0;
-        let result = if flags & fatal as u32 != 0 {
-            Err(E_FAIL.into())
-        } else {
-            status.ok().map(|_| Sample(sample.cloned()))
-        };
+        let fatal = MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0;
+        // A reader may announce the negotiated type with the very first frame.
+        let changed = flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0;
+        let result = status.ok().and_then(|_| {
+            if flags & fatal as u32 != 0 {
+                Err(E_FAIL.into())
+            } else {
+                Ok(Sample(sample.cloned(), changed))
+            }
+        });
         let _ = self.0.try_send(result);
         Ok(())
     }
@@ -142,7 +144,11 @@ unsafe fn dimensions(ty: &IMFMediaType) -> Result<(u32, u32)> {
 
 // Use the closest native mode, letting Media Foundation decode MJPEG or convert
 // YUY2 to NV12. Retry other modes when a device advertises an unusable one.
-unsafe fn configure(reader: &IMFSourceReader, fps: u32) -> Result<IMFMediaType> {
+unsafe fn configure(
+    reader: &IMFSourceReader,
+    fps: u32,
+    compatibility: bool,
+) -> Result<IMFMediaType> {
     let mut modes = Vec::new();
     for index in 0..512 {
         let Ok(ty) = reader.GetNativeMediaType(VIDEO, index) else {
@@ -155,13 +161,17 @@ unsafe fn configure(reader: &IMFSourceReader, fps: u32) -> Result<IMFMediaType> 
         let hz = ((rate >> 32) as u32)
             .checked_div(rate as u32)
             .unwrap_or_default();
-        let native = ty.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_NV12);
+        let subtype = ty.GetGUID(&MF_MT_SUBTYPE).ok();
+        let native = subtype == Some(MFVideoFormat_NV12);
+        let packed = subtype == Some(MFVideoFormat_YUY2);
         modes.push((
             (
                 hz < fps.min(30).saturating_sub(1),
-                h.abs_diff(1080),
+                compatibility && !(native || packed),
+                h.abs_diff(if compatibility { 720 } else { 1080 }),
                 hz.abs_diff(fps),
                 !native,
+                !packed,
                 w.abs_diff(1920),
             ),
             ty,
@@ -172,8 +182,16 @@ unsafe fn configure(reader: &IMFSourceReader, fps: u32) -> Result<IMFMediaType> 
     output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
     output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
     for (_, ty) in modes {
-        if reader.SetCurrentMediaType(VIDEO, None, &ty).is_ok()
-            && reader.SetCurrentMediaType(VIDEO, None, &output).is_ok()
+        if reader.SetCurrentMediaType(VIDEO, None, &ty).is_err() {
+            continue;
+        }
+        let subtype = ty.GetGUID(&MF_MT_SUBTYPE)?;
+        // Native NV12 needs no transform. Some USB cameras and capture cards
+        // offer YUY2 but reject the reader's colour converter.
+        if subtype == MFVideoFormat_NV12
+            || (compatibility && subtype == MFVideoFormat_YUY2)
+            || reader.SetCurrentMediaType(VIDEO, None, &output).is_ok()
+            || subtype == MFVideoFormat_YUY2
         {
             return reader.GetCurrentMediaType(VIDEO);
         }
@@ -181,7 +199,12 @@ unsafe fn configure(reader: &IMFSourceReader, fps: u32) -> Result<IMFMediaType> 
     Err(MF_E_INVALIDMEDIATYPE.into())
 }
 
-unsafe fn texture(dev: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+unsafe fn texture(
+    dev: &ID3D11Device,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> Result<ID3D11Texture2D> {
     let mut texture = None;
     dev.CreateTexture2D(
         &D3D11_TEXTURE2D_DESC {
@@ -189,13 +212,14 @@ unsafe fn texture(dev: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11T
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            // Video processor inputs need no shader views. Some YUY2 drivers reject them.
+            BindFlags: 0,
             ..Default::default()
         },
         None,
@@ -211,12 +235,18 @@ unsafe fn copy_frame(
     width: u32,
     height: u32,
     stride: u32,
+    format: DXGI_FORMAT,
 ) -> Result<()> {
     let buffer = sample.GetBufferByIndex(0)?;
     if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
         let mut raw = std::ptr::null_mut();
         dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
         let src = ID3D11Texture2D::from_raw(raw);
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        src.GetDesc(&mut desc);
+        if desc.Format != format || desc.Width < width || desc.Height < height {
+            return Err(MF_E_INVALIDMEDIATYPE.into());
+        }
         let area = D3D11_BOX {
             right: width,
             bottom: height,
@@ -240,10 +270,18 @@ unsafe fn copy_frame(
     let mut data = std::ptr::null_mut();
     let mut len = 0;
     buffer.Lock(&mut data, None, Some(&mut len))?;
-    let rows = height + height / 2;
-    let pitch = if len == width * rows { width } else { stride };
+    let (row_bytes, rows) = if format == DXGI_FORMAT_YUY2 {
+        (width * 2, height)
+    } else {
+        (width, height + height / 2)
+    };
+    let pitch = if len == row_bytes * rows {
+        row_bytes
+    } else {
+        stride
+    };
     let valid =
-        !data.is_null() && pitch >= width && pitch.checked_mul(rows).is_some_and(|n| n <= len);
+        !data.is_null() && pitch >= row_bytes && pitch.checked_mul(rows).is_some_and(|n| n <= len);
     if valid {
         context.UpdateSubresource(dst, 0, None, data.cast(), pitch, 0);
     }
@@ -254,67 +292,108 @@ unsafe fn copy_frame(
     Ok(())
 }
 
-unsafe fn run(
-    dev: ID3D11Device,
-    id: String,
+struct Reader<'a> {
+    dev: &'a ID3D11Device,
+    id: &'a str,
     fps: u32,
-    frames: Sender<ID3D11Texture2D>,
-    stop: Receiver<()>,
-) -> Result<()> {
-    let _media = Media::start()?;
-    let context = dev.GetImmediateContext()?;
-    let _ = context
-        .cast::<ID3D11Multithread>()?
-        .SetMultithreadProtected(true);
-    let attrs = device_attributes()?;
-    attrs.SetString(
-        &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
-        &HSTRING::from(id),
-    )?;
-    let device = Device(MFCreateDeviceSource(&attrs)?);
-    let (tx, samples) = bounded(1);
-    let callback: IMFSourceReaderCallback = Callback(tx).into();
-    let mut options = None;
-    MFCreateAttributes(&mut options, 5)?;
-    let options = options.ok_or(E_FAIL)?;
-    options.SetUnknown(&MF_SOURCE_READER_ASYNC_CALLBACK, &callback)?;
-    options.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-    options.SetUINT32(&MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, 1)?;
-    options.SetUINT32(&MF_LOW_LATENCY, 1)?;
-    let mut token = 0;
-    let mut manager = None;
-    MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-    let manager = manager.ok_or(E_FAIL)?;
-    manager.ResetDevice(&dev, token)?;
-    options.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
-    let reader = MFCreateSourceReaderFromMediaSource(&device.0, &options)?;
-    let ty = configure(&reader, fps)?;
-    let (w, h) = dimensions(&ty)?;
-    let stride = ty.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(w);
-    let pool = [texture(&dev, w, h)?, texture(&dev, w, h)?];
-    let mut next = 0;
-    loop {
-        reader.ReadSample(VIDEO, 0, None, None, None, None)?;
-        let sample = select! {
-            recv(stop) -> _ => break,
-            recv(samples) -> item => item.map_err(|_| E_FAIL)??,
+    frames: &'a Sender<Result<ID3D11Texture2D>>,
+    stop: &'a Receiver<()>,
+    delivered: bool,
+}
+
+impl Reader<'_> {
+    unsafe fn run(&mut self, compatibility: bool) -> Result<()> {
+        let dev = self.dev;
+        let context = dev.GetImmediateContext()?;
+        let _ = context
+            .cast::<ID3D11Multithread>()
+            .or_else(|_| dev.cast::<ID3D11Multithread>())?
+            .SetMultithreadProtected(true);
+        let attrs = device_attributes()?;
+        attrs.SetString(
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+            &HSTRING::from(self.id),
+        )?;
+        let device = Device(MFCreateDeviceSource(&attrs)?);
+        let (tx, samples) = bounded(1);
+        let callback: IMFSourceReaderCallback = Callback(tx).into();
+        let mut options = None;
+        MFCreateAttributes(&mut options, 5)?;
+        let options = options.ok_or(E_FAIL)?;
+        options.SetUnknown(&MF_SOURCE_READER_ASYNC_CALLBACK, &callback)?;
+        options.SetUINT32(&MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, 1)?;
+        if !compatibility {
+            options.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            options.SetUINT32(&MF_LOW_LATENCY, 1)?;
+            let mut token = 0;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager = manager.ok_or(E_FAIL)?;
+            manager.ResetDevice(dev, token)?;
+            options.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+        }
+        let reader = MFCreateSourceReaderFromMediaSource(&device.0, &options)?;
+        let ty = configure(&reader, self.fps, compatibility)?;
+        let (w, h) = dimensions(&ty)?;
+        let subtype = ty.GetGUID(&MF_MT_SUBTYPE)?;
+        let (format, pitch) = if subtype == MFVideoFormat_NV12 {
+            (DXGI_FORMAT_NV12, w)
+        } else if subtype == MFVideoFormat_YUY2 {
+            (DXGI_FORMAT_YUY2, w * 2)
+        } else {
+            return Err(MF_E_INVALIDMEDIATYPE.into());
         };
-        // At most one frame waiting and one held by the consumer. Only reuse
-        // the old texture after the consumer has taken its replacement.
-        if let Some(sample) = sample.0.filter(|_| frames.is_empty()) {
-            copy_frame(&context, &sample, &pool[next], w, h, stride)?;
-            if frames.try_send(pool[next].clone()).is_err() {
-                break;
+        let mut stride = ty.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(pitch);
+        let pool = [texture(dev, w, h, format)?, texture(dev, w, h, format)?];
+        let mut next = 0;
+        let mut last = Instant::now();
+        loop {
+            reader.ReadSample(VIDEO, 0, None, None, None, None)?;
+            let limit = Duration::from_secs(if self.delivered { 5 } else { 3 });
+            let sample = select! {
+                recv(self.stop) -> _ => break,
+                recv(samples) -> item => item.map_err(|_| E_FAIL)??,
+                default(limit.saturating_sub(last.elapsed())) => return Err(HRESULT::from_win32(ERROR_TIMEOUT.0).into()),
+            };
+            if sample.1 {
+                let current = reader.GetCurrentMediaType(VIDEO)?;
+                if dimensions(&current)? != (w, h) || current.GetGUID(&MF_MT_SUBTYPE)? != subtype {
+                    return Err(MF_E_INVALIDMEDIATYPE.into());
+                }
+                stride = current.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(pitch);
             }
-            next ^= 1;
+            if sample.0.is_none() && last.elapsed() >= limit {
+                return Err(HRESULT::from_win32(ERROR_TIMEOUT.0).into());
+            }
+            // At most one frame waiting and one held by the consumer. Only reuse
+            // the old texture after the consumer has taken its replacement.
+            if let Some(sample) = sample.0.filter(|_| self.frames.is_empty()) {
+                copy_frame(&context, &sample, &pool[next], w, h, stride, format)?;
+                last = Instant::now();
+                self.delivered = true;
+                if self.frames.try_send(Ok(pool[next].clone())).is_err() {
+                    break;
+                }
+                next ^= 1;
+            }
+        }
+        let _ = reader.Flush(VIDEO);
+        Ok(())
+    }
+
+    unsafe fn start(&mut self) -> Result<()> {
+        let _media = Media::start()?;
+        match self.run(false) {
+            Err(e) if !self.delivered && e.code() != E_ACCESSDENIED && self.stop.is_empty() => {
+                self.run(true)
+            }
+            result => result,
         }
     }
-    let _ = reader.Flush(VIDEO);
-    Ok(())
 }
 
 pub(super) struct Camera {
-    frames: Receiver<ID3D11Texture2D>,
+    frames: Receiver<Result<ID3D11Texture2D>>,
     stop: Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
     last: Instant,
@@ -330,7 +409,17 @@ impl Camera {
         let worker = thread::Builder::new()
             .name("video-device".into())
             .spawn(move || unsafe {
-                let _ = run(dev, id, fps, tx, rx);
+                let mut reader = Reader {
+                    dev: &dev,
+                    id: &id,
+                    fps,
+                    frames: &tx,
+                    stop: &rx,
+                    delivered: false,
+                };
+                if let Err(e) = reader.start() {
+                    let _ = tx.try_send(Err(e));
+                }
             })
             .map_err(|_| E_FAIL)?;
         Ok(Self {
@@ -347,7 +436,8 @@ impl Camera {
     pub fn acquire(&mut self) -> Result<bool> {
         self.presented = false;
         match self.frames.try_recv() {
-            Ok(texture) => {
+            Ok(result) => {
+                let texture = result?;
                 if self.texture.is_none() {
                     let mut desc = D3D11_TEXTURE2D_DESC::default();
                     unsafe { texture.GetDesc(&mut desc) };
@@ -361,7 +451,8 @@ impl Camera {
                 self.presented = true;
                 Ok(true)
             }
-            Err(TryRecvError::Empty) if self.last.elapsed() < Duration::from_secs(5) => Ok(false),
+            Err(TryRecvError::Empty) if self.last.elapsed() < Duration::from_secs(9) => Ok(false),
+            Err(TryRecvError::Empty) => Err(HRESULT::from_win32(ERROR_TIMEOUT.0).into()),
             _ => Err(E_FAIL.into()),
         }
     }
@@ -371,7 +462,43 @@ impl Drop for Camera {
         let _ = self.stop.try_send(());
         // Release exclusive devices before handing preview over to recording.
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            // Some drivers hang inside activation or shutdown. Do not hang
+            // the editor behind them. The worker owns all its COM references.
+            let start = Instant::now();
+            while !worker.is_finished() && start.elapsed() < Duration::from_millis(250) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_type_notification_is_not_a_device_failure() {
+        let (sender, samples) = bounded(1);
+        let cb: IMFSourceReaderCallback = Callback(sender).into();
+        unsafe {
+            cb.OnReadSample(
+                S_OK,
+                0,
+                MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32,
+                0,
+                None,
+            )
+            .unwrap();
+            assert!(samples.recv().unwrap().unwrap().1);
+            cb.OnReadSample(E_ACCESSDENIED, 0, MF_SOURCE_READERF_ERROR.0 as u32, 0, None)
+                .unwrap();
+            assert_eq!(
+                samples.recv().unwrap().err().unwrap().code(),
+                E_ACCESSDENIED
+            );
         }
     }
 }

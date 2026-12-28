@@ -64,10 +64,8 @@ pub(super) fn preview_device(target: &Target) -> Result<ID3D11Device> {
         let factory = CreateDXGIFactory1::<IDXGIFactory1>()?;
         let mut fallback = None;
         let display = target.display();
-        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        if target.kind().video_device() {
-            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-        }
+        // A camera may be added later to a running display preview.
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         for index in 0..32 {
             let Ok(adapter) = factory.EnumAdapters1(index) else {
                 break;
@@ -82,7 +80,9 @@ pub(super) fn preview_device(target: &Target) -> Result<ID3D11Device> {
                 fallback.get_or_insert(adapter);
                 continue;
             }
-            if let Ok(device) = device(&adapter, flags) {
+            if let Ok(device) = device(&adapter, flags)
+                .or_else(|_| device(&adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+            {
                 return Ok(device);
             }
         }

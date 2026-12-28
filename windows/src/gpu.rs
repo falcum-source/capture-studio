@@ -1,20 +1,20 @@
 //! One D3D11 video processor per distinct output. The only CPU upload here
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
-use crate::{samples::Inputs, screen::Pointer, video::Composition};
+use crate::{
+    samples::Inputs,
+    screen::{Screen, Track},
+};
 use capture_studio::{
     audience::Tiles,
-    draw::rect,
     editor::Artwork,
-    studio::{Quality, MAX_OVERLAYS},
-    transform::Frame,
+    studio::{Quality, MAX_LAYERS, MAX_VIDEOS},
 };
-const MAX_INPUTS: usize = 2 + MAX_OVERLAYS; // screen, cursor, scene
+const MAX_INPUTS: usize = 1 + MAX_LAYERS + MAX_VIDEOS; // background, layers, cursors
 use std::mem::ManuallyDrop;
 use tiny_skia::Pixmap;
 use windows::{
     core::{Interface, Result},
-    Graphics::SizeInt32,
     Win32::{
         Foundation::*,
         Graphics::{Direct3D11::*, Dxgi::Common::*},
@@ -23,16 +23,6 @@ use windows::{
 };
 
 const POOL: usize = 4;
-
-fn bounds([left, top, right, bottom]: [i32; 4]) -> RECT {
-    RECT {
-        left,
-        top,
-        right,
-        bottom,
-    }
-}
-
 fn texture_desc(
     w: u32,
     h: u32,
@@ -55,6 +45,7 @@ fn texture_desc(
     }
 }
 
+#[derive(Clone)]
 struct LayerView {
     view: ID3D11VideoProcessorInputView,
     source: RECT,
@@ -69,28 +60,19 @@ pub struct Processor {
     vc: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    screen: [Option<CachedView>; 2],
+    cache: Vec<CachedView>,
     layers: Vec<Option<LayerView>>,
-    source: RECT,
-    dest: RECT,
+    black: Option<LayerView>,
     max_inputs: u32,
-    next_layer: Option<u32>,
-    cursor: Option<CachedView>,
     cursor_disabled: bool,
     output: Vec<ID3D11VideoProcessorOutputView>,
     inputs: Inputs,
     frame: u32,
     q: Quality,
-    pub size: SizeInt32,
 }
 
 impl Processor {
-    pub fn new(
-        device: &ID3D11Device,
-        size: SizeInt32,
-        q: Quality,
-        layer: &Composition,
-    ) -> Result<Self> {
+    pub fn new(device: &ID3D11Device, q: Quality) -> Result<Self> {
         unsafe {
             let vd: ID3D11VideoDevice = device.cast()?;
             let vc: ID3D11VideoContext = device.GetImmediateContext()?.cast()?;
@@ -102,8 +84,8 @@ impl Processor {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
                 OutputFrameRate: rate,
-                InputWidth: size.Width as u32,
-                InputHeight: size.Height as u32,
+                InputWidth: q.width,
+                InputHeight: q.height,
                 OutputWidth: q.width,
                 OutputHeight: q.height,
                 Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
@@ -122,31 +104,27 @@ impl Processor {
                     _bitfield: (1 << 2) | (1 << 4),
                 },
             );
-            vc.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            vc.VideoProcessorSetStreamFrameFormat(
-                &processor,
-                0,
-                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-            );
-            vc.VideoProcessorSetStreamColorSpace(
-                &processor,
-                0,
-                &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 },
-            );
             let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
             enumerator.GetVideoProcessorCaps(&mut caps)?;
             let max_inputs = caps
                 .MaxInputStreams
                 .min(caps.MaxStreamStates)
                 .min(MAX_INPUTS as u32);
-            for slot in 1..max_inputs {
+            for slot in 0..max_inputs {
                 vc.VideoProcessorSetStreamAutoProcessingMode(&processor, slot, false);
                 vc.VideoProcessorSetStreamFrameFormat(
                     &processor,
                     slot,
                     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 );
-                vc.VideoProcessorSetStreamAlpha(&processor, slot, true, 1.);
+                vc.VideoProcessorSetStreamColorSpace(
+                    &processor,
+                    slot,
+                    &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 },
+                );
+                if slot != 0 {
+                    vc.VideoProcessorSetStreamAlpha(&processor, slot, true, 1.);
+                }
             }
             let mut output = Vec::with_capacity(POOL);
             let mut buffers = Vec::with_capacity(POOL);
@@ -174,28 +152,22 @@ impl Processor {
                 buf.SetCurrentLength(q.width * q.height * 3 / 2)?;
                 buffers.push(buf);
             }
-            let mut gpu = Self {
+            Ok(Self {
                 device: device.clone(),
                 vd,
                 vc,
                 enumerator,
                 processor,
-                screen: [None, None],
-                layers: Vec::with_capacity(MAX_OVERLAYS),
-                source: RECT::default(),
-                dest: RECT::default(),
+                cache: Vec::with_capacity(MAX_VIDEOS * 3),
+                layers: Vec::with_capacity(MAX_LAYERS),
+                black: None,
                 max_inputs,
-                next_layer: None,
-                cursor: None,
                 cursor_disabled: false,
                 output,
                 inputs: Inputs::new(buffers)?,
                 frame: 0,
                 q,
-                size,
-            };
-            gpu.layer(layer)?;
-            Ok(gpu)
+            })
         }
     }
 
@@ -217,26 +189,22 @@ impl Processor {
         Ok(view.ok_or(E_FAIL)?)
     }
 
-    pub fn layer(&mut self, layer: &Composition) -> Result<()> {
-        let stage = rect(0., 0., self.q.width as f32, self.q.height as f32);
-        let (width, height) = (self.size.Width, self.size.Height);
-        let frame = Frame::capture(stage, width as f32 / height as f32, layer.capture);
-        let (mut source, dest) = frame.video_rects(stage, width, height);
-        if layer.nv12 {
-            // Device textures share chroma across 2x2 blocks.
-            for axis in 0..2 {
-                source[axis] &= !1;
-                source[axis + 2] = (source[axis + 2] & !1).max(source[axis] + 2);
-            }
-        }
-        // Pointer mapping uses the same clipped rectangles as the screen.
-        self.source = bounds(source);
-        self.dest = bounds(dest);
-        self.set_rect(0, &self.source, &self.dest);
-        self.next_layer = None;
+    pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
         self.layers.clear();
-        let mut slot = 1;
-        for layer in layer.artwork.iter() {
+        self.cache.clear();
+        if self.black.is_none() {
+            let mut black = Pixmap::new(16, 16).ok_or(E_FAIL)?;
+            black.fill(tiny_skia::Color::BLACK);
+            self.black = Some(self.upload(
+                &black,
+                RECT {
+                    right: self.q.width as i32,
+                    bottom: self.q.height as i32,
+                    ..Default::default()
+                },
+            )?);
+        }
+        for layer in scene {
             let view = match layer {
                 Artwork::Static(image) => {
                     let dest = RECT {
@@ -245,18 +213,15 @@ impl Processor {
                         right: self.q.width as i32,
                         bottom: self.q.height as i32,
                     };
-                    let view = self.upload(slot, image, dest)?;
-                    slot += 1;
-                    Some(view)
+                    Some(self.upload(image, dest)?)
                 }
-                Artwork::Live(..) => None,
+                Artwork::Live(..) | Artwork::Video(..) => None,
             };
             self.layers.push(view);
         }
         Ok(())
     }
     pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
-        self.next_layer = None;
         // Clear all previous live pixels even if an upload subsequently fails.
         for (view, layer) in self.layers.iter_mut().zip(scene) {
             if matches!(layer, Artwork::Live(..)) {
@@ -264,7 +229,14 @@ impl Processor {
             }
         }
         let Some(tiles) = tiles else { return Ok(()) };
-        let mut slot = 1 + self.layers.iter().flatten().count() as u32;
+        let mut used = self.layers.iter().flatten().count()
+            + scene
+                .iter()
+                .filter(|l| matches!(l, Artwork::Video(..)))
+                .count();
+        if !matches!(scene.first(), Some(Artwork::Video(..))) {
+            used += 1;
+        }
         for (i, layer) in scene.iter().enumerate() {
             let Artwork::Live(feed, position) = layer else {
                 continue;
@@ -275,19 +247,25 @@ impl Processor {
                 else {
                     continue;
                 };
-                let mut view = self.upload(slot, &tile.bitmap, bounds(dest))?;
-                view.source = bounds(source);
+                if used >= self.max_inputs as usize {
+                    return Err(E_NOTIMPL.into());
+                }
+                let rect = |[left, top, right, bottom]: [i32; 4]| RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                };
+                let mut view = self.upload(&tile.bitmap, rect(dest))?;
+                view.source = rect(source);
                 self.layers[i] = Some(view);
-                slot += 1;
+                used += 1;
             }
         }
         Ok(())
     }
-    fn upload(&self, slot: u32, layer: &Pixmap, dest: RECT) -> Result<LayerView> {
+    fn upload(&self, layer: &Pixmap, dest: RECT) -> Result<LayerView> {
         unsafe {
-            if self.max_inputs <= slot {
-                return Err(E_NOTIMPL.into());
-            }
             let td = texture_desc(
                 layer.width(),
                 layer.height(),
@@ -327,11 +305,30 @@ impl Processor {
         }
     }
 
-    fn pointer_view(&mut self, p: &Pointer) -> Option<ID3D11VideoProcessorInputView> {
-        let needed = 2 + self.layers.iter().flatten().count() as u32;
-        if self.cursor_disabled || self.max_inputs < needed {
-            return None;
+    fn cached(&mut self, texture: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
+        let address = texture.as_raw() as usize;
+        if let Some((_, view)) = self.cache.iter().find(|(ptr, _)| *ptr == address) {
+            return Ok(view.clone());
         }
+        let view = self.view(texture)?;
+        if self.cache.len() == self.cache.capacity() {
+            self.cache.remove(0);
+        }
+        self.cache.push((address, view.clone()));
+        Ok(view)
+    }
+
+    pub fn convert(
+        &mut self,
+        scene: &[Artwork],
+        tracks: &[Track<Option<Screen>>],
+    ) -> Result<Option<IMFSample>> {
+        let Some((index, sample)) = self.inputs.take()? else {
+            return Ok(None);
+        };
+        let mut images: [Option<LayerView>; MAX_INPUTS] = std::array::from_fn(|_| None);
+        let mut count = 0;
+        let mut cursors = [false; MAX_INPUTS];
         let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
         let rect = |[left, top, right, bottom]: [i32; 4]| RECT {
             left,
@@ -339,97 +336,113 @@ impl Processor {
             right,
             bottom,
         };
-        let (crop, dest) = p
-            .sprite
-            .map(p.x, p.y, bounds(self.source), bounds(self.dest))?;
-        let tex = p.texture.as_ref()?;
-        let address = tex.as_raw() as usize;
-        if self.cursor.as_ref().is_none_or(|(ptr, _)| *ptr != address) {
-            let Ok(view) = self.view(tex) else {
-                self.cursor_disabled = true;
-                return None;
+        let canvas = capture_studio::draw::rect(0., 0., self.q.width as f32, self.q.height as f32);
+        for (i, layer) in scene.iter().enumerate() {
+            let Artwork::Video(id, position) = layer else {
+                if let Some(view) = &self.layers[i] {
+                    if count == 0 {
+                        images[count] = self.black.clone();
+                        count += 1;
+                    }
+                    images[count] = Some(view.clone());
+                    count += 1;
+                }
+                continue;
             };
-            self.cursor = Some((address, view));
-        }
-        self.set_rect(1, &rect(crop), &rect(dest));
-        Some(self.cursor.as_ref()?.1.clone())
-    }
-
-    pub fn convert(
-        &mut self,
-        texture: &ID3D11Texture2D,
-        pointer: Option<&Pointer>,
-    ) -> Result<Option<IMFSample>> {
-        let Some((index, sample)) = self.inputs.take()? else {
-            return Ok(None);
-        };
-        let address = texture.as_raw() as usize;
-        let view = if let Some((_, view)) = self
-            .screen
-            .iter()
-            .flatten()
-            .find(|(ptr, _)| *ptr == address)
-        {
-            view.clone()
-        } else {
-            let view = self.view(texture)?;
-            self.screen.rotate_right(1);
-            self.screen[0] = Some((address, view.clone()));
-            view
-        };
-        let cursor = pointer.and_then(|p| self.pointer_view(p));
-        if let Some(cursor) = cursor {
-            if self.blit(index, &view, Some(cursor)).is_err() {
-                // Some drivers advertise more simultaneous input planes than
-                // they can blend at this resolution. Keep video and artwork.
-                self.cursor_disabled = true;
-                self.blit(index, &view, None)?;
+            let Some(screen) = tracks
+                .iter()
+                .find(|t| t.layers.contains(id))
+                .and_then(|t| t.value.as_ref())
+            else {
+                continue;
+            };
+            let Some(texture) = &screen.texture else {
+                continue;
+            };
+            let size = screen.size;
+            let frame = position.video_frame(canvas, size.Width as f32 / size.Height as f32);
+            let (mut src, dst) = frame.video_rects(canvas, size.Width, size.Height);
+            if screen.video_device() {
+                for axis in 0..2 {
+                    src[axis] &= !1;
+                    src[axis + 2] = (src[axis + 2] & !1).max(src[axis] + 2);
+                }
             }
-        } else {
-            self.blit(index, &view, None)?;
+            let (source, dest) = (rect(src), rect(dst));
+            images[count] = Some(LayerView {
+                view: self.cached(texture)?,
+                source,
+                dest,
+            });
+            count += 1;
+            if !self.cursor_disabled {
+                if let Some(p) = screen.pointer() {
+                    if let (Some(tex), Some((crop, to))) = (
+                        &p.texture,
+                        p.sprite.map(p.x, p.y, bounds(source), bounds(dest)),
+                    ) {
+                        if let Ok(view) = self.cached(tex) {
+                            images[count] = Some(LayerView {
+                                view,
+                                source: rect(crop),
+                                dest: rect(to),
+                            });
+                            cursors[count] = true;
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // An empty scene or a disconnected input never exposes another display.
+        if count == 0 {
+            images[0] = self.black.clone();
+            count = 1;
+        }
+        let mut cursor = count <= self.max_inputs as usize;
+        loop {
+            let stream = |s| D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: TRUE,
+                pInputSurface: ManuallyDrop::new(s),
+                ..Default::default()
+            };
+            let mut streams: [_; MAX_INPUTS] = std::array::from_fn(|_| stream(None));
+            let mut slots = 0;
+            for (i, image) in images[..count].iter().flatten().enumerate() {
+                if !cursor && cursors[i] {
+                    continue;
+                }
+                if slots < self.max_inputs as usize {
+                    self.set_rect(slots as u32, &image.source, &image.dest);
+                    streams[slots] = stream(Some(image.view.clone()));
+                }
+                slots += 1;
+            }
+            let result = unsafe {
+                let result = if slots > self.max_inputs as usize {
+                    Err(E_NOTIMPL.into())
+                } else {
+                    self.vc.VideoProcessorBlt(
+                        &self.processor,
+                        &self.output[index],
+                        self.frame,
+                        &streams[..slots],
+                    )
+                };
+                for s in &mut streams {
+                    ManuallyDrop::drop(&mut s.pInputSurface);
+                }
+                result
+            };
+            if result.is_err() && cursor && cursors.contains(&true) {
+                self.cursor_disabled = true;
+                cursor = false;
+                continue;
+            }
+            result?;
+            break;
         }
         self.frame = self.frame.wrapping_add(1);
         Ok(Some(sample))
-    }
-
-    fn blit(
-        &mut self,
-        index: usize,
-        view: &ID3D11VideoProcessorInputView,
-        cursor: Option<ID3D11VideoProcessorInputView>,
-    ) -> Result<()> {
-        let stream = |s| D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: TRUE,
-            pInputSurface: ManuallyDrop::new(s),
-            ..Default::default()
-        };
-        let mut streams: [_; MAX_INPUTS] = std::array::from_fn(|_| stream(None));
-        streams[0] = stream(Some(view.clone()));
-        let mut count = 1;
-        if let Some(cursor) = cursor {
-            streams[1] = stream(Some(cursor));
-            count += 1;
-        }
-        let changed = self.next_layer != Some(count as u32);
-        self.next_layer = Some(count as u32);
-        for extra in self.layers.iter().flatten() {
-            if changed {
-                self.set_rect(count as u32, &extra.source, &extra.dest);
-            }
-            streams[count] = stream(Some(extra.view.clone()));
-            count += 1;
-        }
-        unsafe {
-            let result = self.vc.VideoProcessorBlt(
-                &self.processor,
-                &self.output[index],
-                self.frame,
-                &streams[..count],
-            );
-            for s in &mut streams {
-                ManuallyDrop::drop(&mut s.pInputSurface);
-            }
-            result
-        }
     }
 }

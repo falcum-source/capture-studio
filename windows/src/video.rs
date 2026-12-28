@@ -9,21 +9,13 @@ use capture_studio::editor::Artwork;
 use capture_studio::{
     media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
-    studio::{Placement, Quality},
+    studio::Quality,
 };
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use windows::{
     core::{Interface, Result},
-    Graphics::SizeInt32,
     Win32::{Foundation::*, Graphics::Direct3D11::*, Media::MediaFoundation::*},
 };
-
-#[derive(Clone)]
-pub struct Composition {
-    pub capture: Option<Placement>,
-    pub artwork: Arc<[Artwork]>,
-    pub nv12: bool,
-}
 
 pub struct Video {
     enc: Encoder,
@@ -31,9 +23,8 @@ pub struct Video {
     need: u32,
     out: Output,
     scratch: Option<IMFMediaBuffer>,
-    device: ID3D11Device,
     gpu: Processor,
-    layer: Composition,
+    layer: Arc<[Artwork]>,
     tile: crate::watch::Banner,
     q: Quality,
     interval: u64,
@@ -54,14 +45,14 @@ pub struct Video {
 impl Video {
     pub fn new(
         device: &ID3D11Device,
-        size: SizeInt32,
         enc: Encoder,
         group: &Group,
-        layer: Composition,
+        layer: Arc<[Artwork]>,
         stats: Arc<Counters>,
     ) -> Result<Self> {
         let q = group.quality;
-        let gpu = Processor::new(device, size, q, &layer)?;
+        let mut gpu = Processor::new(device, q)?;
+        gpu.scene(&layer)?;
         let events = unsafe {
             if enc
                 .mft
@@ -82,7 +73,6 @@ impl Video {
             need: 0,
             out,
             scratch: None,
-            device: device.clone(),
             gpu,
             layer,
             tile: None,
@@ -108,13 +98,13 @@ impl Video {
         })
     }
 
-    pub fn scene(&mut self, layer: Composition) -> Result<()> {
-        self.gpu.layer(&layer)?;
+    pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
+        self.gpu.scene(&layer)?;
         self.layer = layer;
         // A missing dynamic plane must not interrupt recording or streaming.
         if self
             .gpu
-            .audience(&self.layer.artwork, self.tile.as_deref())
+            .audience(&self.layer, self.tile.as_deref())
             .is_err()
         {
             self.tile = None;
@@ -126,13 +116,12 @@ impl Video {
     pub fn audience(&mut self, tile: crate::watch::Banner) -> Result<()> {
         if self
             .layer
-            .artwork
             .iter()
             .any(|layer| matches!(layer, Artwork::Live(..)))
         {
             self.tile = None;
             self.dirty = true;
-            self.gpu.audience(&self.layer.artwork, tile.as_deref())?;
+            self.gpu.audience(&self.layer, tile.as_deref())?;
         }
         // Keep the cache up to date even when the current scene has no feed.
         // In particular, never revive an expired alert on a later scene switch.
@@ -289,9 +278,7 @@ impl Video {
     pub fn frame(
         &mut self,
         now: u64,
-        image: &ID3D11Texture2D,
-        size: SizeInt32,
-        pointer: Option<&crate::screen::Pointer>,
+        tracks: &[crate::screen::Track<Option<crate::screen::Screen>>],
         changed: bool,
         hot: bool,
     ) -> Result<()> {
@@ -336,18 +323,7 @@ impl Video {
             self.skip();
             return Ok(());
         }
-        if self.gpu.size != size {
-            let mut gpu = Processor::new(&self.device, size, self.q, &self.layer)?;
-            if gpu
-                .audience(&self.layer.artwork, self.tile.as_deref())
-                .is_err()
-            {
-                self.tile = None;
-            }
-            self.gpu = gpu;
-            self.requested = true;
-        }
-        let Some(s) = self.gpu.convert(image, pointer)? else {
+        let Some(s) = self.gpu.convert(&self.layer, tracks)? else {
             self.skip();
             return Ok(());
         };

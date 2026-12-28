@@ -32,16 +32,19 @@ fn editor_resizes_clamps_and_exports_transparent_frames() {
     assert!(ui.overlay(false).unwrap().is_none());
 }
 #[test]
-fn main_source_shortcuts_keep_their_filter_and_overlay_limit() {
+fn video_pickers_keep_their_filter_and_separate_overlay_limit() {
     use capture_studio::{editor::SourceList, studio::MAX_OVERLAYS};
     for (width, height, scale) in [(920, 560, 1.), (1392, 840, 1.5)] {
         let mut ui = Editor::new(Studio::default());
         let mut canvas = Canvas::new(width, height, scale);
         assert_eq!(
-            ui.action(Action::Targets, ""),
+            ui.action(Action::ChangeSource(0), ""),
             Effect::Targets(SourceList::Displays)
         );
-        assert_eq!(ui.target_kind, SourceList::Displays);
+        assert_eq!(
+            ui.doc.scene().layers[0].video().unwrap().kind,
+            SourceList::Displays
+        );
         for i in 0..MAX_OVERLAYS {
             ui.open(Page::AddText);
             ui.action(Action::Apply, &format!("Caption {i}"));
@@ -72,7 +75,7 @@ fn main_source_shortcuts_keep_their_filter_and_overlay_limit() {
             assert!(ui.area(Action::Target(0)).is_some());
             assert_eq!(ui.area(Action::ToggleCursor).is_none(), list.video_device());
             ui.action(Action::Close, "");
-            assert_eq!(ui.doc.scene().layers.len(), MAX_OVERLAYS);
+            assert_eq!(ui.doc.scene().layers.len(), MAX_OVERLAYS + 1);
         }
         ui.open(Page::AddSource);
         ui.render(&mut canvas);
@@ -109,8 +112,17 @@ fn all_nine_source_rows_fit_and_are_clickable() {
     }
 }
 
+fn input(kind: capture_studio::editor::SourceList) -> capture_studio::studio::VideoSource {
+    capture_studio::studio::VideoSource {
+        kind,
+        device: "test".into(),
+        name: kind.label().into(),
+        session: None,
+    }
+}
+
 #[test]
-fn selected_video_source_stays_visible_below_a_full_overlay_stack() {
+fn adding_each_kind_keeps_all_existing_sources_and_edits_only_one_row() {
     use capture_studio::editor::SourceList::*;
     let mut ui = Editor::new(Studio::default());
     let mut c = Canvas::new(920, 560, 1.);
@@ -118,24 +130,33 @@ fn selected_video_source_stays_visible_below_a_full_overlay_stack() {
         ui.open(Page::AddText);
         ui.action(Action::Apply, &format!("Caption {i}"));
     }
-    ui.render(&mut c);
-    let layers = ui.doc.scene().layers.clone();
     for kind in [Devices, Webcams, Browser, Windows, Displays] {
-        ui.select_target(kind, "Test source");
+        let before = ui.doc.scene().layers.clone();
+        ui.open(Page::AddSource);
+        ui.action(Action::Browse(kind), "");
+        assert!(ui.select_target(input(kind)));
         ui.render(&mut c);
         assert_eq!(ui.page, Page::Studio);
-        assert_eq!(ui.target_kind, kind);
-        assert_eq!(ui.target, "Test source");
-        assert_eq!(ui.selected, Some(SourceId::Capture));
-        assert_eq!(ui.doc.scene().layers, layers);
-        let row = ui.area(Action::Targets).unwrap();
-        assert_eq!(ui.hit(row.cx(), row.cy()), Some(Action::Targets));
-        let result = ui.action(Action::Targets, "");
+        assert_eq!(ui.selected, Some(SourceId::Video(0)));
+        assert_eq!(ui.doc.scene().layers[1..], before);
+        assert_eq!(ui.doc.scene().layers[0].name(), kind.label());
+        ui.open(Page::LayerOptions(0));
+        ui.render(&mut c);
+        let row = ui.area(Action::ChangeSource(0)).unwrap();
+        assert_eq!(ui.hit(row.cx(), row.cy()), Some(Action::ChangeSource(0)));
+        let result = ui.action(Action::ChangeSource(0), "");
         if kind == Browser {
             assert_eq!(ui.page, Page::Browser);
         } else {
             assert_eq!(result, Effect::Targets(kind));
+            ui.open(Page::Targets);
+            assert_eq!(ui.action(Action::Browse(kind), ""), Effect::Targets(kind));
         }
+        let mut replacement = input(kind);
+        replacement.name = "Replacement".into();
+        assert!(ui.select_target(replacement));
+        assert_eq!(ui.doc.scene().layers[1..], before);
+        assert_eq!(ui.doc.scene().layers[0].name(), "Replacement");
     }
 }
 
@@ -162,17 +183,20 @@ fn browser_requires_a_web_address_and_cancel_keeps_the_current_source() {
     assert_eq!(ui.action(Action::Apply, url), Effect::OpenBrowser);
     assert_eq!(ui.action(Action::Apply, url), Effect::None);
     ui.action(Action::Close, "");
-    assert_eq!(ui.target_kind, SourceList::Displays);
+    assert_eq!(
+        ui.doc.scene().layers[0].video().unwrap().kind,
+        SourceList::Displays
+    );
     assert!(!ui.finding_sources);
     assert!(!serde_json::to_string(&ui.doc).unwrap().contains(url));
-    ui.target_kind = SourceList::Browser;
-    ui.action(Action::Targets, "");
+    ui.select_target(input(SourceList::Browser));
+    ui.action(Action::ChangeSource(0), "");
     assert_eq!(ui.page, Page::Browser);
     assert_eq!(
         ui.action(Action::Apply, " http://localhost:8000/ "),
         Effect::OpenBrowser
     );
-    assert!(ui.target_kind.app_audio());
+    assert!(ui.doc.scene().app_audio().is_some());
 }
 
 #[test]
@@ -354,7 +378,7 @@ fn capture_hides_preview_and_keeps_mute_and_replay_available() {
     ui.doc.replay = 1;
     let mut c = Canvas::new(850, 520, 1.);
     ui.render(&mut c);
-    assert!(ui.area(Action::Targets).is_some());
+    assert!(ui.area(Action::Open(Page::LayerOptions(0))).is_some());
     assert!(ui.area(Action::Start(Mode::Record)).is_some());
     ui.live = Some(Live::new(Mode::Record, &ui.doc));
     ui.live.as_mut().unwrap().buffered = 5;
@@ -432,9 +456,11 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
         ui.action(Action::Layout(true), "");
         let mut canvas = Canvas::new(w, h, scale);
         ui.preview = Preview::Visible;
+        ui.video_status
+            .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
         ui.render(&mut canvas);
         for stage in ui.stages {
-            let [x, y, right, bottom] = canvas.bounds_px(stage);
+            let [x, y, right, bottom] = canvas.bounds_px(stage.fit(16. / 9.));
             assert!(right > x && bottom > y);
             for row in y..bottom {
                 let start = (row * w + x) as usize;
@@ -448,8 +474,11 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
             ui.hit(settings.cx(), settings.cy()),
             Some(Action::Open(Page::View))
         );
-        let base = ui.area(Action::Targets).unwrap();
-        assert_eq!(ui.hit(base.cx(), base.cy()), Some(Action::Targets));
+        let base = ui.area(Action::Open(Page::LayerOptions(0))).unwrap();
+        assert_eq!(
+            ui.hit(base.cx(), base.cy()),
+            Some(Action::Open(Page::LayerOptions(0)))
+        );
         ui.open(Page::AddText);
         ui.action(Action::Apply, "Overlay");
         ui.render(&mut canvas);
@@ -471,7 +500,7 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
         assert_eq!(ui.action(Action::TogglePreview, ""), Effect::Persist);
         let doc = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || 0);
         assert!(!doc.preview);
-        assert_eq!(doc.scene().layers.len(), 1);
+        assert_eq!(doc.scene().layers.len(), 2);
     }
 }
 
@@ -482,6 +511,8 @@ fn live_preview_survives_menu_hover_settings_navigation_and_close() {
         let mut ui = Editor::new(Studio::default());
         let mut c = Canvas::new(w, h, scale);
         ui.preview = Preview::Visible;
+        ui.video_status
+            .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
         let config = ui.preview_config().unwrap();
         ui.render(&mut c);
         let stages = ui.stages;
@@ -547,7 +578,7 @@ fn live_preview_survives_menu_hover_settings_navigation_and_close() {
             assert_eq!(ui.stages, stages);
             assert_eq!(ui.preview_config(), Some(config));
             assert!(ui.preview == Preview::Visible);
-            assert!(ui.area(Action::Targets).is_none());
+            assert!(ui.area(Action::Open(Page::LayerOptions(0))).is_none());
             let close = ui.area(Action::Close).unwrap();
             assert_eq!(ui.hit(close.cx(), close.cy()), Some(Action::Close));
         }
@@ -568,6 +599,8 @@ fn preview_overlays_restore_both_canvases_after_popup_changes() {
     ui.open(Page::AddText);
     ui.action(Action::Apply, "Live layer");
     ui.preview = Preview::Visible;
+    ui.video_status
+        .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
     let mut c = Canvas::new(1520, 964, 1.25);
     ui.render(&mut c);
     let original = c.pixels.data().to_vec();
@@ -620,6 +653,8 @@ fn preview_uses_saved_options_and_yields_to_capture() {
     let mut ui = Editor::new(Studio::default());
     let initial = ui.preview_config().unwrap();
     ui.preview = Preview::Visible;
+    ui.video_status
+        .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
     ui.open(Page::View);
     for action in [
         Action::PreviewRate(60),
@@ -713,7 +748,7 @@ fn hiding_preview_reclaims_space_and_keeps_scene_contents_and_controls() {
             Action::Open(Page::AddSource),
             Action::Open(Page::LayerOptions(0)),
             Action::Gain(1),
-            Action::Targets,
+            Action::Open(Page::LayerOptions(1)),
             Action::Select(SourceId::Layer(0)),
         ] {
             let r = ui.area(a).unwrap();
@@ -836,8 +871,12 @@ fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
         (Devices, Webcams),
         (Webcams, Devices),
     ] {
-        ui.target_kind = active;
-        assert_eq!(ui.action(Action::Targets, ""), Effect::Targets(active));
+        ui.open(Page::AddSource);
+        ui.select_target(input(active));
+        assert_eq!(
+            ui.action(Action::ChangeSource(0), ""),
+            Effect::Targets(active)
+        );
         ui.source_list = list;
         ui.open(Page::Targets);
         ui.finding_sources = true;
@@ -885,7 +924,10 @@ fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
         }
         ui.action(Action::Close, "");
         assert_eq!(ui.action(Action::Target(0), ""), Effect::None);
-        assert_eq!(ui.action(Action::Targets, ""), Effect::Targets(active));
+        assert_eq!(
+            ui.action(Action::ChangeSource(0), ""),
+            Effect::Targets(active)
+        );
     }
 }
 
@@ -1020,7 +1062,7 @@ fn mixer_routes_page_by_flow_and_survive_restart() {
     use capture_studio::editor::{AudioEndpoint::*, SourceList};
     let mut ui = Editor::new(Studio::default());
     ui.doc.tier = 1;
-    ui.target_kind = SourceList::Windows;
+    ui.select_target(input(SourceList::Windows));
     ui.microphones = (0..8)
         .map(|i| (format!("in{i}"), format!("Wave Link input {i}")))
         .collect();
@@ -1293,7 +1335,7 @@ fn wave_link_routes_survive_reordering_missing_endpoints_and_default_changes() {
         sound::{Routes, Settings},
     };
     let mut ui = Editor::new(Studio::default());
-    ui.target_kind = SourceList::Windows;
+    ui.select_target(input(SourceList::Windows));
     ui.microphones = vec![
         ("stream-mix".into(), "Wave Link Stream".into()),
         ("mic-fx".into(), "Wave Link MicrophoneFX".into()),
@@ -1354,7 +1396,7 @@ fn wave_link_routes_survive_reordering_missing_endpoints_and_default_changes() {
     }
     assert_eq!(Routes::from_studio(&restored.doc, 4321), capture);
 
-    restored.target_kind = SourceList::Windows;
+    restored.select_target(input(SourceList::Windows));
     restored.action(Action::Mixer(0), "");
     for kind in [Desktop, Microphone, Listen] {
         restored.action(Action::AudioList(kind), "");
@@ -1573,6 +1615,8 @@ fn settings_and_editor_render_independently_and_cancel_restores_the_preview() {
     let mut ui = Editor::new(Studio::default());
     ui.doc.appearance.darkness = 100;
     ui.preview = Preview::Visible;
+    ui.video_status
+        .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
     let original = ui.preview_config();
     let mut main = Canvas::new(1200, 720, 1.);
     let mut settings = Canvas::new(756, 512, 1.);
@@ -1659,7 +1703,10 @@ fn audience_sources_are_independent_editable_scene_layers() {
         assert_eq!(ui.action(add, ""), Effect::None);
     }
     assert!(ui.overlay(false).unwrap().is_none());
-    assert!(ui.artwork(720, 1280, false).unwrap().is_empty());
+    assert!(matches!(
+        ui.artwork(720, 1280, false).unwrap().as_slice(),
+        [Artwork::Video(2, _)]
+    ));
     assert!(ui.doc.audience_options().chat && ui.doc.audience_options().alerts);
     ui.doc.add_layer(Source::Text("Logo".into()));
     ui.action(Action::Move(0, false), "");
@@ -1670,6 +1717,7 @@ fn audience_sources_are_independent_editable_scene_layers() {
         assert!(matches!(
             artwork.as_slice(),
             [
+                Artwork::Video(3, _),
                 Artwork::Live(Feed::Chat, _),
                 Artwork::Static(_),
                 Artwork::Live(Feed::Alerts, _)
