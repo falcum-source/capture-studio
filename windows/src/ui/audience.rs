@@ -620,8 +620,14 @@ impl View<'_> {
                     "Go to Platforms → Twitch or YouTube → Accounts. Sign in under Broadcaster Account.", w);
                 step(self, "2", 202., "Start the WebSocket server in Streamer.bot",
                     "Open Servers/Clients → WebSocket Server. Set the address to 127.0.0.1 and click Start Server.", w);
-                step(self, "3", 255., "Match the server settings here",
-                    "Keep port 8080 and endpoint “/” unless you changed them in Streamer.bot.", w);
+                step(
+                    self,
+                    "3",
+                    255.,
+                    "Match the server settings here",
+                    "Keep port 8080 and endpoint “/” unless you changed them in Streamer.bot.",
+                    w,
+                );
 
                 let left = x + 36.;
                 self.c.text(left, y + 325., "Port", 14., false, WHITE);

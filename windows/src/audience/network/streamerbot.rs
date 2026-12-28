@@ -65,7 +65,12 @@ fn send(socket: &mut Socket, packet: Value) -> Result<()> {
         .map_err(|_| Failure::Network)
 }
 
-fn response(socket: &mut Socket, worker: &Worker, id: &str) -> Result<Value> {
+fn response(
+    socket: &mut Socket,
+    worker: &Worker,
+    id: &str,
+    mut on_event: impl FnMut(&Value),
+) -> Result<Value> {
     let start = Instant::now();
     while !worker.cancel.stopped() && start.elapsed() < Duration::from_secs(5) {
         if let Some(reply) = read_socket(socket)? {
@@ -83,13 +88,16 @@ fn response(socket: &mut Socket, worker: &Worker, id: &str) -> Result<Value> {
                     Err(Failure::Denied)
                 };
             }
+            if reply["event"].is_object() {
+                on_event(&reply);
+            }
         }
     }
     Err(Failure::Network)
 }
 
-fn subscribe(socket: &mut Socket, worker: &Worker, password: Option<&str>) -> Result<()> {
-    let hello = response(socket, worker, "hello")?;
+fn subscribe(socket: &mut Socket, worker: &Worker, password: Option<&str>) -> Result<Feeds> {
+    let hello = response(socket, worker, "hello", |_| {})?;
     let auth = &hello["authentication"];
     // The server can advertise authentication but allow read-only requests
     // without it. Only authenticate when the user has supplied a password.
@@ -103,7 +111,7 @@ fn subscribe(socket: &mut Socket, worker: &Worker, password: Option<&str>) -> Re
             socket,
             json!({"request":"Authenticate","id":"auth","authentication":proof}),
         )?;
-        response(socket, worker, "auth")?;
+        response(socket, worker, "auth", |_| {})?;
     }
     send(
         socket,
@@ -119,14 +127,20 @@ fn subscribe(socket: &mut Socket, worker: &Worker, password: Option<&str>) -> Re
             }
         }),
     )?;
-    if let Err(e) = response(socket, worker, "audience") {
-        return Err(if e == Failure::Denied && auth.is_null() {
+    // The first chat event can arrive between Subscribe and its acknowledgement.
+    let mut feeds = Feeds::default();
+    let reply = response(socket, worker, "audience", |packet| {
+        worker.with(|b| feeds.apply(b, packet))
+    })
+    .map_err(|e| {
+        if e == Failure::Denied && auth.is_null() {
             Failure::Invalid
         } else {
             e
-        });
-    }
-    Ok(())
+        }
+    })?;
+    worker.with(|b| feeds.subscribed(b, &reply["events"]));
+    Ok(feeds)
 }
 
 fn session(worker: &Worker, bot: &StreamerBot, password: Option<&str>) -> Result<()> {
@@ -144,15 +158,11 @@ fn session(worker: &Worker, bot: &StreamerBot, password: Option<&str>) -> Result
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| Failure::Network)?;
-    subscribe(&mut socket, worker, password)?;
-    worker.status(0, "Streamer.bot connected");
-    worker.status(1, "Streamer.bot connected");
-    worker.status(2, "Waiting for a second feed");
+    let mut feeds = subscribe(&mut socket, worker, password)?;
     send(
         &mut socket,
         json!({"request":"GetBroadcaster","id":"accounts"}),
     )?;
-    let mut feeds = Feeds::default();
     while !worker.cancel.stopped() {
         match read_socket(&mut socket) {
             Ok(Some(packet)) => worker.with(|b| feeds.apply(b, &packet)),
