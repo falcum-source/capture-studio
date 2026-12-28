@@ -71,7 +71,7 @@ impl View<'_> {
             )
         } else {
             (
-                "Streams include all visible layers on this canvas and the studio audio mix.",
+                "All visible layers are included. Choose each mix in Audio → Outputs.",
                 MUTED,
             )
         };
@@ -196,7 +196,17 @@ impl View<'_> {
             return;
         }
         let p = d.profile;
-        let quality = format!("{}p{}  ·  {} Mbps", p.lines, p.fps, p.kbps as f32 / 1000.);
+        let audio = if let Some(vod) = d.vod_track() {
+            format!("Track {} / VOD {}", d.track + 1, vod + 1)
+        } else {
+            format!("Track {}", d.track + 1)
+        };
+        let quality = format!(
+            "{}p{}  ·  {} Mbps  ·  {audio}",
+            p.lines,
+            p.fps,
+            p.kbps as f32 / 1000.
+        );
         if stacked {
             let protocol = if d.site == 3 && !valid_server(d.address()) {
                 "Check server URL"

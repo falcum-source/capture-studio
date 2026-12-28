@@ -127,6 +127,7 @@ impl Settings {
             trailing: Vec::new(),
             chat_style: self.chat_style.clone(),
             motion: Default::default(),
+            alert_motion: Default::default(),
         }
     }
 }

@@ -299,9 +299,8 @@ impl View<'_> {
                 let row = |dy, h| rect(x, y + dy, w, h);
                 let example = config.preview(n);
                 let tile = audience::paint_with(&example, desk.artwork.as_ref());
-                self.c.fill(row(108., 86.), 0x20291f);
-                self.c
-                    .image(&tile.bitmap, rect(x + 23., y + 111., 600., 80.));
+                self.c.fill(row(108., 86.), 0x141721);
+                self.c.image(&tile.bitmap, row(108., 86.).fit(600. / 80.));
                 self.segments(
                     rect(x, y + 203., 304., 33.),
                     &["Design", "Text & media"],

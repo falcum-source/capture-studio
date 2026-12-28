@@ -142,7 +142,7 @@ unsafe extern "system" fn settings_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
             with_window(|window| window.sync_settings_visibility(msg != WM_MOVE));
         }
         WM_SIZE => { let _ = InvalidateRect(h, None, false); }
-        WM_ERASEBKGND | WM_PAINT | WM_DPICHANGED | WM_CTLCOLOREDIT | WM_SETCURSOR
+        WM_ERASEBKGND | WM_PAINT | WM_DPICHANGED | WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_SETCURSOR
         | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED
         | 0x02a3 /* WM_MOUSELEAVE */ | WM_ACTIVATE => return procedure(h, msg, w, l),
         _ => return default_proc(h, msg, w, l),

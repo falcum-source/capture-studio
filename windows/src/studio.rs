@@ -354,6 +354,7 @@ pub struct Studio {
     pub microphone: String,
     pub desktop_output: String,
     pub desktop_for_window: bool,
+    pub routing: crate::sound::routing::Routing,
     pub listen_output: Option<String>,
     pub hide_on_primary: bool,
     pub cursor: bool,
@@ -394,6 +395,7 @@ impl Default for Studio {
             microphone: String::new(),
             desktop_output: String::new(),
             desktop_for_window: false,
+            routing: Default::default(),
             listen_output: None,
             hide_on_primary: false,
             cursor: true,
@@ -542,6 +544,7 @@ impl Studio {
         if self.tier == 0 || !self.clean {
             self.strong = false;
         }
+        self.routing.normalise();
         self.outputs.normalise(self.tier);
         self.vertical |= self.outputs.has_vertical();
         // Pausing the last destination must preserve Record while streaming.

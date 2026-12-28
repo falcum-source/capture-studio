@@ -3,9 +3,101 @@
 use super::*;
 use capture_studio::studio::Backdrop;
 use windows::Win32::UI::Controls::{
-    BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint,
-    GetBufferedPaintBits, BPBF_TOPDOWNDIB,
+    BeginBufferedPaint, BufferedPaintInit, BufferedPaintSetAlpha, BufferedPaintUnInit,
+    EndBufferedPaint, GetBufferedPaintBits, BPBF_TOPDOWNDIB,
 };
+
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+
+pub(super) unsafe fn edit_brush(dc: HDC) -> HBRUSH {
+    let background = COLORREF(0x001b1614); // BGR for the field interior, #14161b
+    SetTextColor(dc, COLORREF(0x00f3eeee));
+    SetBkMode(dc, OPAQUE);
+    SetBkColor(dc, background);
+    SetDCBrushColor(dc, background);
+    HBRUSH(GetStockObject(DC_BRUSH).0)
+}
+
+pub(super) unsafe fn install_edit(edit: HWND) -> Result<()> {
+    SetWindowSubclass(edit, Some(edit_proc), 1, 0).ok()
+}
+
+// A native EDIT paints through GDI, which clears alpha even with an opaque
+// brush. Let Windows render the selection, password glyphs and scrolled text,
+// then restore alpha for just the control, leaving the editor backdrop alone.
+unsafe fn paint_edit(edit: HWND, dc: HDC, bounds: &RECT) {
+    let mut target = HDC::default();
+    let buffer = BeginBufferedPaint(dc, bounds, BPBF_TOPDOWNDIB, None, &mut target);
+    let draw = |dc: HDC| {
+        FillRect(dc, bounds, edit_brush(dc));
+        SendMessageW(
+            edit,
+            WM_PRINTCLIENT,
+            WPARAM(dc.0 as _),
+            LPARAM(PRF_CLIENT as _),
+        );
+    };
+    if buffer != 0 {
+        draw(target);
+        let opaque = BufferedPaintSetAlpha(buffer, None, 255).is_ok();
+        if EndBufferedPaint(buffer, opaque).is_ok() && opaque {
+            return;
+        }
+    }
+    draw(dc);
+}
+
+unsafe extern "system" fn edit_proc(
+    edit: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT if w.0 == 0 => {
+            let mut bounds = RECT::default();
+            if GetClientRect(edit, &mut bounds).is_ok() {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(edit, &mut paint);
+                paint_edit(edit, dc, &bounds);
+                let _ = EndPaint(edit, &paint);
+                return LRESULT(0);
+            }
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(edit, Some(edit_proc), id);
+        }
+        _ => {}
+    }
+    let result = DefSubclassProc(edit, msg, w, l);
+    // Native edits can also paint directly during input, outside WM_PAINT.
+    if matches!(
+        msg,
+        WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_CHAR
+            | WM_KEYDOWN
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | WM_SETTEXT
+            | EM_SETSEL
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_LBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_VSCROLL
+            | WM_HSCROLL
+    ) || (msg == WM_MOUSEMOVE && GetCapture() == edit)
+    {
+        let _ = InvalidateRect(edit, None, false);
+    }
+    result
+}
 
 pub(super) struct PaintSession;
 impl PaintSession {
@@ -274,5 +366,91 @@ fn buffered_paint_preserves_alpha_in_a_private_bitmap() {
         let _ = DeleteDC(dc);
         assert_eq!(&written[..16], &pixels[..16]);
         assert_eq!(&written[16..], &replacement);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
+    unsafe {
+        let _session = PaintSession::start().expect("UxTheme buffered paint");
+        let class = w!("CaptureStudioEditTest");
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        RegisterClassW(&WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: class,
+            lpfnWndProc: Some(procedure),
+            ..Default::default()
+        });
+        // A message-only window has no drawable children. Use the same
+        // visible EDIT style as Settings, off screen and without focus.
+        let owner = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class,
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            -32000,
+            -32000,
+            200,
+            32,
+            None,
+            None,
+            instance,
+            None,
+        )?;
+        let fields = Window::create_fields(owner)?;
+        let dc = CreateCompatibleDC(HDC::default());
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 200,
+                biHeight: -32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut dest = std::ptr::null_mut();
+        let image = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut dest, HANDLE::default(), 0)?;
+        let previous = SelectObject(dc, image);
+        let bounds = RECT {
+            right: 200,
+            bottom: 32,
+            ..Default::default()
+        };
+        for edit in fields {
+            let font = GetStockObject(DEFAULT_GUI_FONT);
+            SendMessageW(edit, WM_SETFONT, WPARAM(font.0 as _), LPARAM(0));
+            SetWindowPos(
+                edit,
+                None,
+                0,
+                0,
+                200,
+                32,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+            for text in [w!(""), w!("Test")] {
+                SetWindowTextW(edit, text)?;
+                paint_edit(edit, dc, &bounds);
+                assert!(GdiFlush().as_bool());
+                let pixels = std::slice::from_raw_parts(dest.cast::<u32>(), 200 * 32);
+                assert!(pixels.iter().all(|p| p >> 24 == 255));
+                assert_eq!(pixels.last(), Some(&0xff14161b));
+                assert_eq!(
+                    pixels.iter().any(|&p| p != 0xff14161b),
+                    !text.is_empty(),
+                    "field {}",
+                    GetDlgCtrlID(edit)
+                );
+            }
+            let _ = ShowWindow(edit, SW_HIDE);
+        }
+        SelectObject(dc, previous);
+        let _ = DeleteObject(image);
+        let _ = DeleteDC(dc);
+        DestroyWindow(owner)
     }
 }

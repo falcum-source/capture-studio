@@ -18,11 +18,19 @@ pub struct Plan {
     pub missing: Vec<usize>,
 }
 impl Plan {
-    pub fn pid(&self) -> u32 {
+    pub fn audio_pid(&self, doc: &capture_studio::studio::Studio) -> u32 {
+        // Match the exact layer shown in Sound. If it's gone, don't start
+        // capturing the next window in the scene in its place.
+        let Some((index, _)) = doc
+            .visible_videos()
+            .find(|(_, v)| v.kind.app_audio())
+        else {
+            return 0;
+        };
         self.targets
             .iter()
-            .find_map(|(_, t)| (t.pid != 0).then_some(t.pid))
-            .unwrap_or_default()
+            .find(|(i, _)| *i == index)
+            .map_or(0, |(_, t)| t.pid)
     }
 
     pub fn reconcile<T>(

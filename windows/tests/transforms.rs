@@ -386,6 +386,10 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         close(after.visible.w, full.w * 0.75);
         close(after.visible.h, full.h * 0.75);
         ui.action(Action::Simulate, "");
+        if feed == Feed::Alerts {
+            // The first frame is fully transparent. Check the crop once the card has settled.
+            ui.simulation_tick(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        }
         let mut sample = Canvas::new(1280, 800, 1.);
         let simulated = ui.draw_layer(&mut sample, ui.stages[0], 0, 0);
         same(simulated.full, after.full);
@@ -418,6 +422,12 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         };
         let (crop, _) = tile.regions(feed, *pos, 1280, 720).unwrap();
         assert_eq!(crop, [0, 0, 450, height as i32 * 3 / 4]);
+        if feed == Feed::Alerts {
+            let glass = capture_studio::audience::paint(&ui.doc.audience.preview(2));
+            let (crop, dst) = glass.regions(feed, *pos, 1280, 720).unwrap();
+            assert_eq!(crop, [0, 0, 900, 120]);
+            assert_eq!(dst, tile.regions(feed, *pos, 1280, 720).unwrap().1);
+        }
         if feed == Feed::Chat {
             let short = Tile {
                 bitmap: tiny_skia::Pixmap::new(600, 144).unwrap(),

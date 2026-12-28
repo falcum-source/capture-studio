@@ -1,4 +1,5 @@
 //! Settings are independent of credentials and the lifetime of an encoder.
+use crate::sound::routing::TRACKS;
 use crate::studio::{Quality, Studio, SITES};
 use serde::{Deserialize, Serialize};
 
@@ -105,8 +106,14 @@ pub struct Destination {
     pub key_id: Option<u64>,
     pub server: String,
     pub profile: Profile,
+    pub track: usize,
+    pub vod: Option<usize>,
 }
 impl Destination {
+    pub fn vod_track(&self) -> Option<usize> {
+        self.vod
+            .filter(|&t| self.site == 1 && t < TRACKS && t != self.track)
+    }
     pub fn enabled(&self) -> bool {
         self.site != 0 && !self.paused
     }
@@ -135,6 +142,7 @@ impl Destination {
 pub struct Outputs {
     pub streams: [Destination; SLOTS],
     pub record: Profile,
+    pub record_track: usize,
     pub files: RecordingSet,
     // Local capture resolves profiles before removing every network route.
     #[serde(skip)]
@@ -147,6 +155,7 @@ impl Default for Outputs {
         Self {
             streams: Default::default(),
             record: Profile::default(),
+            record_track: 0,
             files: RecordingSet::Single,
             local_profiles: Vec::new(),
             follow: Some(SLOTS),
@@ -251,10 +260,17 @@ impl Outputs {
             if d.site >= SITES.len() {
                 d.site = 0;
             }
+            if d.track >= TRACKS {
+                d.track = 0;
+            }
+            d.vod = d.vod_track();
             d.profile.normalise(d.site, tier);
             if d.site != 3 {
                 d.server.clear();
             }
+        }
+        if self.record_track >= TRACKS {
+            self.record_track = 0;
         }
         self.record.normalise(0, tier);
         if self
@@ -286,6 +302,8 @@ impl Outputs {
             self.streams[i] = Destination {
                 site,
                 paused: false,
+                track: 0,
+                vod: None,
                 key_id: None,
                 server: String::new(),
                 profile: Profile {
@@ -392,7 +410,10 @@ impl Studio {
     pub fn upload_kbps(&self) -> u32 {
         self.outputs
             .active()
-            .map(|(_, d)| d.profile.kbps + if self.tier == 0 { 96 } else { 160 })
+            .map(|(_, d)| {
+                let mixes = 1 + u32::from(d.vod_track().is_some());
+                d.profile.kbps + mixes * (d.profile.quality(self.tier).audio / 1000)
+            })
             .sum()
     }
     pub fn quality(&self) -> Quality {
