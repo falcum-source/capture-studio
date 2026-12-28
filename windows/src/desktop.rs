@@ -864,7 +864,7 @@ impl Window {
             self.meters_active = true;
         }
         let foreground_status = (self.repair_worker.is_some() && self.ui.page == Page::Replay)
-            || (self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty());
+            || self.ui.page == Page::Performance;
         // Elapsed time and bitrate belong to the visible preview even after Alt+Tab.
         // A recording shortcut must finish switching even while minimized,
         // so the next keypress operates on the confirmed outputs.
@@ -933,12 +933,12 @@ impl Window {
                 self.timer(self.focused());
             }
             self.redraw();
-        } else if self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty() {
-            let previous = self.ui.performance.clone();
+        } else if self.ui.page == Page::Performance {
+            let previous = (self.ui.performance.cpu, self.ui.performance.memory_mb);
             self.monitor.sample(&mut self.ui.performance);
-            if previous.cpu.map(|v| (v * 10.).round())
+            if previous.0.map(|v| (v * 10.).round())
                 != self.ui.performance.cpu.map(|v| (v * 10.).round())
-                || previous.memory_mb != self.ui.performance.memory_mb
+                || previous.1 != self.ui.performance.memory_mb
             {
                 self.redraw();
             }
@@ -963,8 +963,10 @@ impl Window {
         let result = c.join();
         if let Some(live) = &mut self.ui.live {
             c.update(live, &mut self.ui.performance);
-            self.monitor.sample(&mut self.ui.performance);
         }
+        // Keep the encoder snapshot, but start a clean idle CPU interval.
+        self.ui.performance.cpu = None;
+        self.monitor = Default::default();
         let live = self.ui.live.take();
         self.ui.open(Page::Studio);
         self.sync_audience();
@@ -1175,7 +1177,12 @@ impl Window {
             && self.ui.audience.chat_preview.borrow().animated();
         let simulation =
             self.ui.simulation.is_some() && self.capture.is_none() && !IsIconic(self.h).as_bool();
-        let preview = self.preview.is_some() || self.ui.preview == Preview::Starting;
+        // Static artwork is already composited. Wake for inputs, transitions,
+        // local chat and capture handoff, even when the editor lacks focus.
+        let preview = self.ui.preview == Preview::Starting
+            || self.preview.as_ref().is_some_and(|p| {
+                self.capture.is_some() || self.ui.audience.chat_frame().is_some() || p.needs_poll()
+            });
         let visual = preview || designer || simulation || chat.is_some();
         // Windows pumps messages inside moves, resizes, menus and common dialogs.
         // A window timer wakes that loop even when the pointer stops. Retire it
@@ -1228,7 +1235,10 @@ impl Window {
         let Some(preview) = &mut self.preview else {
             return;
         };
-        match preview.tick(&mut self.ui, focused, missed) {
+        let start = std::time::Instant::now();
+        let result = preview.tick(&mut self.ui, focused, missed);
+        self.ui.preview_stats.poll_time(start.elapsed());
+        match result {
             Ok(false) => return,
             Ok(true) => {
                 self.ui.preview = Preview::Visible;
@@ -1274,23 +1284,20 @@ impl Window {
                 .visible_videos()
                 .map(|(i, v)| (i, v.clone()))
                 .collect();
-            let plan = self.plan();
-            if let Some(preview) = &mut self.preview {
-                preview.sync(plan, &mut self.ui);
-                return;
-            }
-            self.ui.preview = Preview::Paused;
-        }
-        if self.preview.is_some() || self.ui.preview == Preview::Failed {
+        } else if self.preview.is_some() || self.ui.preview == Preview::Failed {
             return;
         }
         let plan = self.plan();
+        if let Some(preview) = &mut self.preview {
+            preview.sync(plan, &mut self.ui);
+            return;
+        }
         if let Ok(mut preview) =
             crate::preview::Preview::open(self.h, &plan, fps, cursor, lines, feed.cloned())
         {
             preview.sync(plan, &mut self.ui);
             self.ui.preview_stats = Default::default();
-            self.ui.preview_stats.target = fps;
+            self.ui.preview_stats.shared = feed.is_some();
             self.preview = Some(preview);
             self.ui.preview = Preview::Visible;
             return;
@@ -1742,10 +1749,8 @@ impl Window {
                         .as_millis()
                 );
                 let saved = recordings().and_then(|dest| {
-                    fs::write(
-                        dest.join(&name),
-                        self.ui.performance.report() + &self.ui.preview_stats.report(),
-                    )
+                    self.monitor.sample(&mut self.ui.performance);
+                    fs::write(dest.join(&name), self.ui.performance_report())
                 });
                 if saved.is_ok() {
                     self.ui
@@ -1963,7 +1968,7 @@ impl Window {
                 || self.ui.page == Page::Performance
             {
                 self.timer(self.focused());
-                if self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty() {
+                if self.ui.page == Page::Performance {
                     self.monitor.sample(&mut self.ui.performance);
                 }
             }
@@ -2419,7 +2424,13 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_PAINT=>{
             let mut paint=PAINTSTRUCT::default();
             let dc=BeginPaint(h,&mut paint);
-            with_window(|window|window.paint(h, dc));
+            with_window(|window| {
+                let start = std::time::Instant::now();
+                window.paint(h, dc);
+                if window.preview.is_some() {
+                    window.ui.preview_stats.paint_time(start.elapsed());
+                }
+            });
             let _=EndPaint(h,&paint);
         }
         WM_GETMINMAXINFO=>{
@@ -2525,10 +2536,22 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             });
             return DefWindowProcW(h,msg,w,l);
         }
-        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
+        0x02a3 /* WM_MOUSELEAVE */=>with_window(|window| {
+            if window.ui.hover.is_some() || window.ui.pressed.is_some() {
+                window.ui.hover = None;
+                window.ui.pressed = None;
+                window.redraw();
+            }
+        }),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
+            let mut repaint = true;
             with_window(|window| {
+                // Alt+Tab alone changes no pixels on a settled opaque studio.
+                // Menus, Acrylic, dialogs and reentrant calls still need paint.
+                repaint = h != window.h || window.canvas.is_none()
+                    || window.ui.page != Page::Studio || window.ui.dropdown.is_some()
+                    || window.backdrop != Backdrop::Opaque;
                 if !active {
                     window.ui.dismiss_dropdown();
                 }
@@ -2542,7 +2565,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             });
             // Opening another studio window can re-enter while WINDOW is
             // borrowed. Queue a paint on the HWND that changed activation.
-            if !IsIconic(h).as_bool() {
+            if repaint && !IsIconic(h).as_bool() {
                 let _ = InvalidateRect(h, None, false);
             }
         }

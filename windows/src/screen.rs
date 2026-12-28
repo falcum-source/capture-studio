@@ -540,10 +540,15 @@ impl CaptureItem {
                 self.pool.Recreate(&self.device, BGRA, 2, size)?;
                 return Ok(false);
             }
-            let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-            self.texture = Some(unsafe { surface.GetInterface()? });
             self.frame = Some(frame);
             update = true;
+        }
+        // After a late poll the two-slot pool can contain an obsolete frame.
+        // Resolve just the newest texture, returning the older slot above.
+        if update {
+            let frame = self.frame.as_ref().ok_or(E_FAIL)?;
+            let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            self.texture = Some(unsafe { surface.GetInterface()? });
         }
         Ok(update)
     }
@@ -608,13 +613,14 @@ impl Source {
         target: &Target,
         fps: u32,
         cursor: CursorMode,
+        preview_lines: Option<u32>,
     ) -> Result<(Self, SizeInt32)> {
         if let Input::Video { id, .. } = &target.input {
             let camera = camera::Camera::open(dev, id, fps)?;
             let size = camera.size;
             return Ok((Self::Camera(camera), size));
         }
-        match display::Desktop::new(dev, target, cursor) {
+        match display::Desktop::new(dev, target, cursor, preview_lines) {
             Ok(output) => {
                 let size = output.size;
                 Ok((Self::Display(output), size))
@@ -636,6 +642,7 @@ pub struct Screen {
     target: Target,
     fps: u32,
     cursor: CursorMode,
+    preview_lines: Option<u32>,
     pub size: SizeInt32,
     pub texture: Option<ID3D11Texture2D>,
 }
@@ -653,6 +660,7 @@ impl Screen {
             target: Target::default(),
             fps: 30,
             cursor: CursorMode::Hidden,
+            preview_lines: None,
             size: SizeInt32 {
                 Width: desc.Width as i32,
                 Height: desc.Height as i32,
@@ -674,24 +682,50 @@ impl Screen {
             Source::Waiting => "Waiting for desktop",
         }
     }
-    /// The compositor already owns a copy. Give both pool slots back to
-    /// Windows between polls. Recording retains its frame for repeat samples.
-    pub fn release_preview(&mut self) {
-        if let Source::Item(w) = &mut self.source {
-            self.texture = None;
-            w.release();
+    pub fn dirty_rect(&self) -> Option<RECT> {
+        match &self.source {
+            Source::Display(d) => d.dirty,
+            _ => None,
         }
+    }
+    /// Once the compositor has submitted its copy, return borrowed frames
+    /// to DXGI or the WGC pool. Capture keeps its own repeatable image.
+    pub fn release_preview(&mut self) -> Result<()> {
+        match &mut self.source {
+            Source::Item(w) => {
+                self.texture = None;
+                w.release();
+            }
+            Source::Display(d) => {
+                self.texture = None;
+                if let Err(e) = d.release_preview() {
+                    if !display::interrupted(&e) {
+                        return Err(e);
+                    }
+                    self.suspend();
+                    self.access.lost(Instant::now());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     pub fn preview_device(target: &Target) -> Result<ID3D11Device> {
         display::preview_device(target)
     }
-    pub fn open(dev: &ID3D11Device, target: &Target, fps: u32, cursor: CursorMode) -> Result<Self> {
+    pub fn open(
+        dev: &ID3D11Device,
+        target: &Target,
+        fps: u32,
+        cursor: CursorMode,
+        preview_lines: Option<u32>,
+    ) -> Result<Self> {
         let mut target = target.clone();
         if let Some(monitor) = target.display() {
             // Resolve "primary" once so recovery stays on this monitor.
             target.input = Input::Display(monitor.0 as isize);
         }
-        let (source, size) = Source::open(dev, &target, fps, cursor)?;
+        let (source, size) = Source::open(dev, &target, fps, cursor, preview_lines)?;
         Ok(Self {
             source,
             access: DisplayAccess::new(Instant::now()),
@@ -700,6 +734,7 @@ impl Screen {
             device: dev.clone(),
             target,
             cursor,
+            preview_lines,
             fps,
         })
     }
@@ -763,7 +798,13 @@ impl Screen {
             Action::Reopen => {
                 // Release duplication before requesting the same output again.
                 self.suspend();
-                match Source::open(&self.device, &self.target, self.fps, self.cursor) {
+                match Source::open(
+                    &self.device,
+                    &self.target,
+                    self.fps,
+                    self.cursor,
+                    self.preview_lines,
+                ) {
                     Ok((source, _)) => self.source = source,
                     Err(e) if display::interrupted(&e) => return Ok(false),
                     Err(e) => return Err(e),
@@ -816,9 +857,9 @@ impl Screen {
             }
             Source::Display(d) => {
                 let got = d.acquire()?;
-                if d.presented && self.texture.as_ref() != Some(&d.image) {
+                if d.presented && self.texture != d.image {
                     self.size = d.size;
-                    self.texture = Some(d.image.clone());
+                    self.texture.clone_from(&d.image);
                 }
                 Ok(got)
             }

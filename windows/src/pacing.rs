@@ -174,15 +174,52 @@ struct Sample {
     pointer: Duration,
     changes: u64,
     longest: Duration,
+    hitches: u64,
 }
+
+#[derive(Default, Clone, Copy)]
+struct Work {
+    count: u64,
+    over_budget: u64,
+    longest: Duration,
+}
+
+impl Work {
+    fn add(&mut self, elapsed: Duration) {
+        self.count += 1;
+        self.over_budget += u64::from(elapsed > Duration::from_secs(1) / EDITOR_FPS);
+        self.longest = self.longest.max(elapsed);
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} calls · {} over budget · {:.1} ms max",
+            self.count,
+            self.over_budget,
+            self.longest.as_secs_f64() * 1000.
+        )
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Stats {
     pub target: u32,
     pub source: &'static str,
     pub lines: i32,
+    pub shared: bool,
     samples: [Sample; 2],
+    polls: Work,
+    paints: Work,
 }
 impl Stats {
+    pub fn poll_time(&mut self, elapsed: Duration) {
+        self.polls.add(elapsed);
+    }
+
+    pub fn paint_time(&mut self, elapsed: Duration) {
+        self.paints.add(elapsed);
+    }
+
     pub fn add(
         &mut self,
         focused: bool,
@@ -194,6 +231,7 @@ impl Stats {
         let s = &mut self.samples[usize::from(!focused)];
         s.time += gap;
         s.longest = s.longest.max(gap);
+        s.hitches += u64::from(gap >= Duration::from_millis(50));
         s.ticks += 1;
         s.frames += u64::from(frame);
         s.skipped += skipped;
@@ -231,12 +269,47 @@ impl Stats {
             return String::new();
         }
         let [a, b] = self.rows();
-        format!("\nPreview only · {} · {} lines · {} fps target\nPolling rate, changed frames, missed deadlines, longest poll gap, mean pointer poll to commit\nFocused {a}\nBackground {b}\n",self.source,self.lines,self.target)
+        let input = if self.shared {
+            "shared capture"
+        } else {
+            "preview only"
+        };
+        let [fg, bg] = self.samples;
+        format!(
+            " · {input} · {} · {} lines · {} fps target\r\n\
+             Polling rate, changed frames, missed deadlines, longest poll gap, mean pointer poll to commit\r\n\
+             Focused {a}\r\nBackground {b}\r\n\
+             Gaps of 50 ms or more · {} in {:.1} s focused · {} in {:.1} s background\r\n\
+             Editor thread · {:.2} ms budget per frame\r\n\
+             Preview polls · {}\r\nWindow paints · {}\r\n",
+            self.source, self.lines, self.target,
+            fg.hitches, fg.time.as_secs_f64(), bg.hitches, bg.time.as_secs_f64(),
+            1000. / EDITOR_FPS as f64, self.polls.summary(), self.paints.summary()
+        )
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_report_separates_long_gaps_from_slow_draws() {
+        let mut stats = Stats {
+            target: EDITOR_FPS,
+            ..Default::default()
+        };
+        for ms in [49, 50, 91] {
+            stats.add(true, Duration::from_millis(ms), 0, true, None);
+            stats.poll_time(Duration::from_micros(300));
+        }
+        stats.add(false, Duration::from_millis(38), 1, false, None);
+        stats.paint_time(Duration::from_millis(17));
+        stats.paint_time(Duration::from_millis(16));
+        let report = stats.report();
+        assert!(report.contains("2 in 0.2 s focused · 0 in 0.0 s background"));
+        assert!(report.contains("Preview polls · 3 calls · 0 over budget · 0.3 ms max"));
+        assert!(report.contains("Window paints · 2 calls · 1 over budget · 17.0 ms max"));
+    }
+
     #[test]
     fn simultaneous_capture_rates_stay_on_time_over_a_long_session() {
         let mut fast = Cadence::default();
