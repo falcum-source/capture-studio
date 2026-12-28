@@ -616,7 +616,7 @@ fn loopback(
     let mut servers = vec![];
     doc.replay = 1;
     doc.normalise();
-    let plan = Mode::Stream.plan(&doc).unwrap();
+    let plan = Mode::outputs(&doc, true, true).unwrap();
     let mut groups = plan.groups();
     assert_eq!(groups.len(), sizes.len());
     for (slot, &group) in routes.iter().enumerate() {
@@ -977,5 +977,129 @@ fn recover_only_whole_samples_after_interrupted_writes() {
     );
     assert_eq!(fs::read(&source).unwrap(), original);
     assert_eq!(dir.read_dir().unwrap().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn two_recordings_inside_one_uninterrupted_sixty_fps_stream_and_replay() {
+    use capture_studio::media::Fanout;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let dir = scratch("toggle");
+    let (notes, _) = bounded(8);
+    let q = Quality {
+        fps: 60,
+        ..quality()
+    };
+    let mut output = Fanout::new(q.bitrate);
+    let stream = Arc::<Counters>::default();
+    stream.live.store(true, Relaxed);
+    let upload = output.add(stream.clone());
+    let replay = Arc::<Counters>::default();
+    replay.live.store(true, Relaxed);
+    let ring = Recorder::open(dir.clone(), false, 15, q, replay.clone(), notes.clone()).unwrap();
+    let packets = output.add(replay.clone());
+    let buffer = thread::spawn(move || ring.run(packets).unwrap());
+    let mut movie = None;
+    let mut finished = Vec::new();
+    let mut start = None;
+    let mut streamed = 0;
+    generate_at(10, 60, |frame, kind, us, duration, data| {
+        let clock = start.get_or_insert_with(Instant::now);
+        thread::sleep(Duration::from_secs_f64(frame as f64 / 60.).saturating_sub(clock.elapsed()));
+        // Join between keyframes. The MP4 must wait for decoder configuration
+        // and a clean keyframe. The other subscribers keep the entire timeline.
+        if kind == Kind::Video && (frame == 90 || frame == 330) {
+            let stats = Arc::<Counters>::default();
+            let writer =
+                Recorder::open(dir.clone(), true, 0, q, stats.clone(), notes.clone()).unwrap();
+            let mut queue = Fanout::new(q.bitrate);
+            stats.live.store(true, Relaxed);
+            let rx = queue.add(stats.clone());
+            output.attach(queue);
+            movie = Some((
+                stats,
+                thread::spawn(move || writer.run(rx).unwrap().unwrap()),
+            ));
+        }
+        if kind == Kind::Config && (frame == 240 || frame == 480) {
+            let (stats, thread) = movie.take().unwrap();
+            output.remove(&stats);
+            finished.push(thread);
+        }
+        output.send(kind, us, duration, data);
+        let sent = upload.try_recv().unwrap();
+        assert_eq!((sent.kind, sent.us), (kind, us));
+        streamed += usize::from(matches!(kind, Kind::Key | Kind::Video));
+    });
+    replay.save.store(true, Relaxed);
+    drop(output);
+    assert!(buffer.join().unwrap().is_none());
+    assert_eq!(streamed, 600);
+    assert_eq!(stream.dropped.load(Relaxed), 0);
+    assert_eq!(replay.dropped.load(Relaxed), 0);
+    assert_eq!(finished.len(), 2);
+    for handle in finished {
+        let file = dir.join(handle.join().unwrap());
+        timeline(&fs::read(&file).unwrap(), 2.);
+        check_sync_at(&file, 2, 60, 0.);
+    }
+    let files = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 3);
+    let clip = files
+        .iter()
+        .find(|f| {
+            f.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Replay")
+        })
+        .unwrap();
+    check_sync_at(clip, 10, 60, 0.);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn main_movie_preserves_1440p60_without_a_second_replay_ring() {
+    use capture_studio::{live::Mode, outputs::MAX_FILES, studio::Studio};
+    let mut doc = Studio::default();
+    doc.tier = 2;
+    doc.replay = 1;
+    doc.normalise();
+    let plan = Mode::Record.plan(&doc).unwrap();
+    let dir = scratch("1440p60");
+    let (notes, _) = bounded(1);
+    let counters: [Arc<Counters>; MAX_FILES] = Default::default();
+    let mut movies = Recorder::movies(&dir, &plan, &plan.groups(), &counters, &notes).unwrap();
+    let mut movie = movies[0].take().unwrap();
+    generate_size(2, 60, "2560x1440", |_, kind, pts, duration, data| {
+        movie.accept(kind, pts, duration, data).unwrap();
+    });
+    let path = dir.join(movie.finish().unwrap().unwrap());
+    assert_eq!(counters[0].buffered.load(Relaxed), 0);
+    probe_size(&path, 2., 2560, 1440);
+    let count = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(count.status.success());
+    assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "120");
     fs::remove_dir_all(dir).unwrap();
 }

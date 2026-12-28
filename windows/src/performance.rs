@@ -15,7 +15,52 @@ pub struct Destination {
 }
 
 #[derive(Default, Debug, Clone, PartialEq)]
+pub struct Encoder {
+    pub codec: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub target: u32,
+    pub fps: f64,
+    pub frames: u64,
+    pub repeated: u64,
+    pub late: u64,
+    pub limited: u64,
+    pub busy: u64,
+    pub invalid: u64,
+}
+impl Encoder {
+    pub fn measure(
+        group: &crate::outputs::Group,
+        stats: &crate::media::Counters,
+        elapsed: std::time::Duration,
+    ) -> Self {
+        use std::sync::atomic::Ordering::Relaxed;
+        let frames = stats.frames.load(Relaxed);
+        Self {
+            codec: group.codec.label(),
+            width: group.quality.width,
+            height: group.quality.height,
+            target: group.quality.fps,
+            fps: if elapsed.is_zero() {
+                0.
+            } else {
+                frames as f64 / elapsed.as_secs_f64()
+            },
+            frames,
+            repeated: stats.repeated.load(Relaxed),
+            late: stats.encoder_late.load(Relaxed),
+            limited: stats.encoder_limited.load(Relaxed),
+            busy: stats.encoder_busy.load(Relaxed),
+            invalid: stats.encoder_invalid.load(Relaxed),
+        }
+    }
+}
+
+#[derive(Default, Debug, Clone, PartialEq)]
 pub struct Performance {
+    pub codecs: String,
+    pub encoders: Vec<Encoder>,
+    pub recording: bool,
     pub cpu: Option<f64>,
     pub memory_mb: Option<u64>,
     pub encoder: String,
@@ -65,8 +110,9 @@ impl Performance {
             "No capture yet".to_owned()
         } else {
             format!(
-                "{} · hardware H.264 · {} format{}",
+                "{} · hardware {} · {} format{}",
                 self.encoder,
+                self.codecs,
                 self.formats,
                 if self.formats == 1 { "" } else { "s" }
             )
@@ -98,6 +144,20 @@ impl Performance {
             },
             self.buffered
         );
+        let _ = write!(
+            text,
+            "Full recording {}\r\n",
+            if self.recording { "on" } else { "off" }
+        );
+        for (i, e) in self.encoders.iter().enumerate() {
+            let _ = write!(
+                text,
+                "Encoder {} · {} {}×{} · {:.2} fps average / {} target · {} frames · {} repeated inputs\r\n\
+                Skipped frames · {} late · {} bitrate limit · {} hardware busy · {} invalid packets\r\n",
+                i + 1, e.codec, e.width, e.height, e.fps, e.target, e.frames, e.repeated,
+                e.late, e.limited, e.busy, e.invalid
+            );
+        }
         for (i, d) in self.targets.iter().enumerate().filter(|(_, t)| t.active) {
             let _ = write!(
                 text,
