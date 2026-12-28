@@ -140,6 +140,7 @@ pub enum StyleSlider {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    FeedControl(Panel, crate::audience::controls::Control),
     Undo,
     Redo,
     Group,
@@ -246,6 +247,7 @@ pub enum Action {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
+    FeedControl(Panel, crate::audience::controls::Control),
     PickObs(crate::obs::Pick),
     Start(Mode),
     StopOutput(Mode),
@@ -1058,6 +1060,7 @@ impl Editor {
                     | SelectScene(_)
                     | SetTransition(_)
                     | PanelCommand(_)
+                    | FeedControl(..)
                     | Open(Page::Menu(panels::WINDOWS_MENU))
                     | Open(
                         Page::LiveAudio
@@ -1172,6 +1175,10 @@ impl Editor {
             SaveReport => return Effect::SaveReport,
             Update(cmd) => return Effect::Update(cmd),
             Audience(cmd) => return self.audience_command(cmd),
+            FeedControl(panel, control) => {
+                self.feed_control(panel, control);
+                return Effect::FeedControl(panel, control);
+            }
             Chat => return Effect::Chat,
             Events => return Effect::Events,
             Accent(i) if draft && i < ACCENTS.len() => doc.appearance.accent = i,

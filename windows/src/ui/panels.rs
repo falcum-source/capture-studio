@@ -106,6 +106,21 @@ impl View<'_> {
             list.y += 32.;
             list.h -= 32.;
         }
+        if panel.feed().is_some() && !floating {
+            for (delta, label) in [(40, "+"), (-40, "−")] {
+                right -= 20.;
+                let slot = rect(right, r.y + 3., 20., 24.);
+                let action = PanelCommand(Command::Width(panel, delta));
+                self.c.centre(
+                    slot,
+                    label,
+                    16.,
+                    true,
+                    if self.over(action) { ACCENT } else { MUTED },
+                );
+                self.hit(slot, action);
+            }
+        }
         if matches!(panel, Scenes | Sources) {
             let scenes = panel == Scenes;
             let rows = (((list.h - LIST_TOP - 2.) / LIST_ROW).floor() as usize).max(1);
@@ -175,6 +190,7 @@ impl View<'_> {
             Mixer => self.mixer(ui, r),
             Controls => self.controls(ui, r),
             Transitions => self.transitions(ui, r),
+            _ => self.feed_window(ui, panel, r),
         }
     }
 
@@ -239,7 +255,7 @@ impl View<'_> {
 
     pub(super) fn windows_menu(&mut self, ui: &Editor, x: f32) {
         let width = 196.;
-        let height = (Panel::ALL.len() + 3) as f32 * 28. + 18.;
+        let height = (crate::panels::COUNT + 3) as f32 * 28. + 18.;
         self.popup(rect(x, MENU_HEIGHT, width, height));
         let mut y = MENU_HEIGHT + 3.;
         let mut item = |label: &str, action, icon: Option<Icon>, divider| {
@@ -263,7 +279,7 @@ impl View<'_> {
             self.hit(r, action);
             y += 28.;
         };
-        for panel in Panel::ALL {
+        for panel in crate::panels::windows() {
             let icon = match ui.doc.panels.position(panel) {
                 Position::Hidden => None,
                 Position::Docked => Some(Icon::Check),
@@ -271,13 +287,28 @@ impl View<'_> {
             };
             item(
                 panel.title(),
-                Action::PanelCommand(Command::Toggle(panel)),
+                match panel {
+                    Panel::Chat => Action::Chat,
+                    Panel::Events => Action::Events,
+                    _ => Action::PanelCommand(Command::Toggle(panel)),
+                },
                 icon,
-                false,
+                panel == Panel::Chat,
             );
         }
-        item("Chat", Action::Chat, Some(Icon::Chat), true);
-        item("Events", Action::Events, Some(Icon::Heart), false);
+        use crate::audience::controls::Control;
+        item(
+            "Styled chat popout",
+            Action::FeedControl(Panel::Chat, Control::Styled),
+            Some(Icon::Chat),
+            false,
+        );
+        item(
+            "Alert popout",
+            Action::FeedControl(Panel::Events, Control::Styled),
+            Some(Icon::Heart),
+            false,
+        );
         item(
             "Reset layout",
             Action::PanelCommand(Command::Reset),

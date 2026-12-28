@@ -50,6 +50,7 @@ impl Window {
         self.ui.audience.code.clear();
     }
     pub(super) unsafe fn audience_page(&mut self, old: Page) {
+        self.ui.audience.permissions = false;
         if old == Page::Audience(Tab::Subscribers) {
             self.cancel_link();
         }
@@ -195,7 +196,7 @@ impl Window {
                     if watch::set_owner(i, None) {
                         self.ui.audience.owners[i].clear();
                         self.ui.doc.audience.subscribers[i] = false;
-                        self.ui.audience.board = Default::default();
+                        self.ui.audience.reset_listener();
                         self.persist();
                     } else {
                         self.ui
@@ -284,6 +285,7 @@ impl Window {
                 }
                 self.ui.audience.google = true;
                 self.ui.doc.audience.videos = ids;
+                self.ui.audience.reset_listener();
                 self.set(Field::Key, "");
                 self.set(Field::Server, &self.ui.edit_value(Field::Server));
                 self.ui
@@ -307,7 +309,7 @@ impl Window {
                     self.ui.audience.account.clear();
                     self.ui.doc.audience.twitch = false;
                 }
-                self.ui.audience.board = Default::default();
+                self.ui.audience.reset_listener();
                 self.view_audience();
                 self.ui.notice("Disconnected from this PC.", false);
                 self.persist();
@@ -330,10 +332,11 @@ impl Window {
                 self.ui.audience.pairing = true;
                 let cancel = Cancel::default();
                 self.guests.pairing = Some((cancel.clone(), rx));
+                let manage = std::mem::take(&mut self.ui.audience.permissions);
                 if std::thread::Builder::new()
                     .name("Twitch sign-in".into())
                     .spawn(move || {
-                        pair(client, cancel, |result| {
+                        pair(client, cancel, manage, |result| {
                             if tx.try_send(result).is_ok() {
                                 let _ = PostMessageW(HWND(hwnd as _), PAIRED, WPARAM(0), LPARAM(0));
                             }
@@ -384,6 +387,7 @@ impl Window {
                 self.end_pair();
                 if watch::save(&login) {
                     self.ui.doc.audience.twitch = true;
+                    self.ui.audience.reset_listener();
                     self.ui.audience.account = login.name;
                     self.ui
                         .notice("Twitch connected. Open Chat to run a test.", false);
@@ -418,6 +422,7 @@ impl Window {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let cancel = Cancel::default();
         let task = cancel.clone();
+        let manage = std::mem::take(&mut self.ui.audience.permissions);
         let hwnd = self.h.0 as usize;
         let worker = std::thread::Builder::new()
             .name("YouTube consent".into())
@@ -431,7 +436,7 @@ impl Window {
                     if bytes.len() > 65536 {
                         return Err("Choose a Google desktop client JSON under 64 KB.");
                     }
-                    let result = link(&bytes, task, |url| {
+                    let result = link(&bytes, task, manage, |url| {
                         windows::Win32::UI::Shell::ShellExecuteW(
                             None,
                             w!("open"),
@@ -482,6 +487,7 @@ impl Window {
                     self.ui.notice("This channel is already connected.", true);
                 } else if watch::set_owner(slot, Some(&owner)) {
                     self.ui.doc.audience.subscribers[slot] = true;
+                    self.ui.audience.reset_listener();
                     self.ui.audience.owners[slot] = owner.name;
                     self.ui
                         .notice("Connected. Use Events to test the connection.", false);

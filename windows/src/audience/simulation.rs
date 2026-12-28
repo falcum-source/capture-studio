@@ -27,6 +27,7 @@ pub(super) fn sample_chat(i: usize, now: Instant) -> Line {
         alert: String::new(),
         kind: 0,
         id: format!("chat-{i}"),
+        user: format!("guest-{}", i % CHAT.len()),
         received: now,
         ..Line::example()
     };
@@ -53,6 +54,7 @@ pub struct Simulation {
     last: Option<super::Display>,
     revision: u64,
     message: usize,
+    blocked: std::collections::HashMap<String, Option<Instant>>,
     kind: Option<usize>,
     art_path: Option<std::path::PathBuf>,
     art: Option<tiny_skia::Pixmap>,
@@ -71,6 +73,7 @@ impl Simulation {
             last: None,
             revision: 0,
             message: 0,
+            blocked: Default::default(),
             kind: first,
             art_path: None,
             art: None,
@@ -94,8 +97,14 @@ impl Simulation {
     }
 
     fn add_message(&mut self, now: Instant) {
-        self.board
-            .apply(Event::Message(sample_chat(self.message, now)));
+        let line = sample_chat(self.message, now);
+        if !self
+            .blocked
+            .get(&line.user)
+            .is_some_and(|until| until.is_none_or(|t| t > now))
+        {
+            self.board.apply(Event::Message(line));
+        }
         self.message += 1;
         self.next_chat = now + Duration::from_secs(2);
     }
@@ -104,12 +113,18 @@ impl Simulation {
         let Some(n) = self.kind else { return };
         let mut line = Line::sample(n);
         line.name = CHAT[(n + self.revision as usize) % CHAT.len()].1.into();
-        let path = self.settings.design(n).image;
+        line.received = now;
+        let path = self
+            .settings
+            .overlay
+            .alerts
+            .then(|| self.settings.design(n).image)
+            .flatten();
         if path != self.art_path {
             self.art = path.as_deref().and_then(crate::editor::picture);
             self.art_path = path;
         }
-        line.id = format!("alert-{}", self.revision);
+        line.id = format!("alert-{}", self.board.revision);
         // A manual advance replaces the current event immediately.
         self.board.showing = None;
         self.board.apply(Event::Message(line));
@@ -151,7 +166,34 @@ impl Simulation {
         if alert {
             self.add_alert(now);
         }
-        self.render(now)
+        self.render(now) || chat || alert
+    }
+    pub(super) fn remove(&mut self, event: Event, seconds: Option<u32>) {
+        let now = Instant::now();
+        if let Event::Ban(_, user) = &event {
+            self.blocked.insert(
+                user.clone(),
+                seconds.map(|s| now + Duration::from_secs(s as u64)),
+            );
+        }
+        self.board.apply(event);
+        self.render(now);
+    }
+    pub(super) fn send(&mut self, source: usize, text: String) {
+        let now = Instant::now();
+        let mut line = sample_chat(self.message, now);
+        self.message += 1;
+        line.name = "You".into();
+        line.user = "local".into();
+        line.source = source;
+        line.text = text;
+        line.author = super::Author {
+            owner: true,
+            ..Default::default()
+        };
+        line.emotes.clear();
+        self.board.apply(Event::Message(line));
+        self.render(now);
     }
 }
 
@@ -177,11 +219,8 @@ impl Editor {
 
     pub(crate) fn simulate(&mut self, now: Instant) -> Effect {
         let settings = self.doc.audience_settings();
-        let kind = if settings.overlay.alerts {
-            settings.next_enabled(self.audience.kind)
-        } else {
-            None
-        };
+        // Events still reach private windows when only a chat source is on canvas.
+        let kind = settings.next_enabled(self.audience.kind);
         if self.draft.is_some() || self.simulation.is_some() {
             return Effect::None;
         }
@@ -258,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_refreshes_without_alerts_or_an_account() {
+    fn chat_only_still_drives_private_events_without_an_account() {
         let mut ui = Editor::new(Studio::default());
         ui.doc.scene_mut().add_feed(Feed::Chat, 6);
         let now = Instant::now();
@@ -273,7 +312,7 @@ mod tests {
             sim.tiles.chat.as_ref().unwrap().bitmap.data()
         );
         assert_eq!(sim.board.chat.len(), 4);
-        assert!(sim.board.alerts.is_empty());
+        assert_eq!(sim.board.alerts.len(), 1);
         assert!(sim.tiles.alerts.is_none());
     }
 }

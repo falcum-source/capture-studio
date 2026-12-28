@@ -337,6 +337,17 @@ fn main() {
         }
         ui.render(&mut c);
         if name == "simulation" {
+            use capture_studio::panels::{Command, Panel};
+            for p in [Panel::Chat, Panel::Events] {
+                ui.doc.panels.apply(Command::Dock(p));
+            }
+            let mut docks = Canvas::new(1760, 900, 1.);
+            ui.render(&mut docks);
+            docks
+                .pixels
+                .save_png(format!("{dir}/audience-docks.png"))
+                .unwrap();
+            ui.doc.panels.apply(Command::Reset);
             ui.preview = capture_studio::editor::Preview::Paused;
         }
         c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();

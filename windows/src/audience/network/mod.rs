@@ -1,5 +1,6 @@
-//! Small, read-only audience clients. No stream keys or chat posting endpoints.
+//! Audience clients. Interactive chat actions use direct broadcaster grants.
 //! Each provider runs on its own worker, independent of capture and controls.
+mod actions;
 mod emotes;
 pub use emotes::Emotes;
 mod streamerbot;

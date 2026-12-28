@@ -10,7 +10,7 @@ In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow 
 - To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100%.
 - To keep a linked layer in place and edit it separately, choose **⋯ → Make independent**. This keeps the current settings on each canvas and stops future changes from syncing.
 
-Each canvas saves its own position, crop, transform, stacking order, groups, locks and visibility. Hiding or removing a linked source affects only the selected canvas. Scenes saved before version 0.1.46 open with their existing sources linked, including the default display.
+Each canvas saves its own position, crop, transform, stacking order, groups, locks and visibility. Hiding or removing a linked source affects only the selected canvas. Scenes saved before version 0.1.47 open with their existing sources linked, including the default display.
 
 A link uses one source slot across both canvases. Duplicating or making a source independent needs a free slot of the same type. Video and live overlay effects during capture depend on GPU support. The audio mixer, chat design and alert design remain shared.
 
@@ -313,7 +313,13 @@ If an older copy cannot check for updates, finish recording and close all copies
 
 ## Audience, chat and alerts
 
-Open **Controls → Chat** for a separate chat window. Choose **Accounts** while idle to connect your channels. You can also use **Tools → Chat and events → Accounts**. These read connections work independently of the stream destinations and keys.
+Choose **Windows → Chat** and **Windows → Stream events** for two full-height columns on the right. You can also open them from **Controls**. Add **Twitch chat** and **YouTube chat** for separate feeds. Drag a title to either edge or between two columns, change its width with **−** and **+**, or drag away from the sides to float it on another monitor. Click the dock icon to return it to its side. Positions and widths are saved. **Windows → Reset layout** restores the bottom row and closes the side panels.
+
+Chat shows the newest message at the bottom. Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
+
+Opening a dock or detaching it starts your configured feeds, including before a stream. All docks share the connection. Direct YouTube polling uses API quota. Close the panels and end any connection test to stop idle polling. The Streamer.bot overlay can still listen while visible.
+
+Choose **Accounts** while idle to connect your channels. You can also use **Tools → Chat and events → Accounts**. Audience connections work independently of the stream destinations and keys.
 
 ### Streamer.bot on this PC
 
@@ -330,7 +336,7 @@ Keep Streamer.bot running. With the editor preview on and **Chat overlay** visib
 
 Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed so earlier test messages won’t go on air. **Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
 
-Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. Capture Studio only listens for audience activity and never sends chat messages or runs bot actions.
+Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. The Streamer.bot connection is read-only. For posting and moderation, disconnect it under **Accounts** and use **Direct setup**.
 
 This setup needs no Twitch client ID, watch links or YouTube API key in Capture Studio. It pauses any saved direct connections to avoid duplicates. Choose **Accounts → Disconnect** to remove the WebSocket password and resume those connections. Your streaming destinations and stream keys stay unchanged.
 
@@ -340,9 +346,18 @@ You can still use **Audience → Direct setup** without Streamer.bot. Existing c
 
 - **Twitch** needs a public client ID from the [Twitch developer console](https://dev.twitch.tv/console/apps). Use a Public application with the device code flow. The developer can set `CAPTURE_TWITCH_CLIENT_ID` at build time to prefill it. Choose **Connect Twitch**, open Twitch and enter the short code. Approve only the channels and scopes you expect. Capture Studio reads your channel’s count, chat, follow, subscription, bits and raid events. A missing permission can leave some events unavailable. Disconnect removes the local login. You can also revoke access in Twitch.
 - **YouTube** needs a [Google Cloud API key](https://console.cloud.google.com/apis/credentials) restricted to **YouTube Data API v3**. Enable that API for the project. Enter the key and one or two public watch links or video IDs, separated by a space. Save, and replace the links when your broadcasts change. Private or members-only chats need extra authorization and are outside this version. Chat is subject to Google’s quota and polling interval.
-- For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and authorize read-only access in the browser. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
+- For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and approve the requested access in the browser. The default is read-only. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
 - **Chat → Test connection** reads connected feeds without recording or broadcasting. It uses API quota. Close Audience or choose **End test** when finished. Saved feeds also connect while streaming. Subscriber checks run about once a minute per connected channel. The initial result is a baseline. Only newly reported public subscriptions can generate events. Google can delay updates, hide private subscribers or omit events after a long gap or more than 50 new subscribers between checks.
-- **Controls → Events** opens a separate window. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening these windows alone does not connect accounts or add layers to your scene. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
+- **Controls → Events** opens Stream events. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening a panel leaves the scene layers unchanged. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
+
+### Send and moderate chat
+
+Direct accounts let you act from Capture Studio without keeping Twitch or YouTube Studio open. The sign-in permission applies to the next connection only. Reconnect any existing read-only account to grant the additional permissions.
+
+- **Twitch** · In **Direct setup**, click the read-only button below the client ID to enable sending and moderation, then choose **Connect Twitch** and approve the request as the broadcaster.
+- **YouTube** · Save the API key and video links in **Direct setup**. In **YouTube subs**, enable sending and moderation before **Connect channel**. Connect the owner of the first video in slot 1 and the owner of the second video in slot 2. Capture Studio checks the broadcast owner before sending.
+- Choose the destination beside **Send a message**, type and press **Enter**. Press **Esc** to cancel. A message goes only to the displayed destination.
+- Click or right-click a viewer’s chat message. Choose **Delete**, **Mute 1m**, **Mute 10m** or **Ban**. Check the name and platform and confirm. A mute is a platform timeout. The app removes messages after the platform accepts the action. Private panel actions cannot change video already sent.
 
 ## Chat and alert sources
 
@@ -373,7 +388,7 @@ With the editor preview on, add and show a **Chat overlay**, an **Alert overlay*
 
 - **New message** adds a sample Twitch or YouTube message. Chat also updates every two seconds.
 - **Next alert** skips to the next enabled event. To try a particular event first, select it in **Alert designer** and choose **Simulate on canvas**. Each alert uses its configured style, image, title and duration. Simulation is silent. Use **Text & media → Test sound** separately.
-- Open **Chat** or **Events** to see the corresponding sample feed marked **Simulation**. No account is needed. The real chat history stays separate.
+- Open **Chat** and **Stream events** to see the same samples marked **Simulation**. A chat-only scene also generates private events. Show an **Alert overlay** to see their animation on the canvas. Try sending a message, deleting one or timing out a simulated viewer. These actions stay local, and your real chat history stays separate.
 - Click **Stop simulation** or press **Esc** in the editor. Changing scenes, hiding a feed or starting capture also ends the simulation. Samples never enter the recording, stream or replay overlays.
 
 ### Overlay behavior

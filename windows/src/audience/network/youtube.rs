@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 fn streams(api: &Api, ids: &[String], key: &str) -> Result<Vec<Video>> {
     let request = api
         .request("GET", "https://youtube.googleapis.com/youtube/v3/videos")
-        .query("part", "liveStreamingDetails")
+        .query("part", "liveStreamingDetails,snippet")
+        .query(
+            "fields",
+            "items(id,snippet(channelId),liveStreamingDetails)",
+        )
         .query("id", &ids.join(","))
         .set("X-Goog-Api-Key", key);
     let response = json(request.call())?;
@@ -65,6 +69,7 @@ impl Cursor {
                     b.channels[slot].status = self.problem.unwrap_or("Connected");
                     if self.ended {
                         b.channels[slot].count = None;
+                        b.destinations[slot].clear();
                     }
                     for msg in page.messages {
                         b.apply(msg);
@@ -101,6 +106,13 @@ pub(super) fn run(worker: Worker, api: Api, mut ids: Vec<String>, key: String) {
                             *cursor = Cursor::new(v.chat);
                         }
                         worker.with(|b| {
+                            b.owners[n] = v.owner;
+                            if b.destinations[n + 1] != cursor.id {
+                                if !b.destinations[n + 1].is_empty() {
+                                    b.apply(crate::audience::Event::Clear(n + 1));
+                                }
+                                b.destinations[n + 1].clone_from(&cursor.id);
+                            }
                             b.channels[n + 1] = v.channel;
                             if let Some(status) = cursor.problem {
                                 b.channels[n + 1].status = status;
