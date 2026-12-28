@@ -9,8 +9,8 @@ pub const EDITOR_FPS: u32 = 60;
 pub struct EditorClock(Option<Clock>);
 
 impl EditorClock {
-    pub fn take(&mut self, now: Instant, preview: bool, meters: bool) -> Option<u64> {
-        if !preview && !meters {
+    pub fn take(&mut self, now: Instant, visual: bool, meters: bool) -> Option<u64> {
+        if !visual && !meters {
             self.0 = None;
             return None;
         }

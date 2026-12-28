@@ -8,7 +8,7 @@ use crate::{
 use capture_studio::{
     audience::Tiles,
     editor::Artwork,
-    studio::{Quality, MAX_LAYERS, MAX_VIDEOS},
+    studio::{Feed, Quality, MAX_LAYERS, MAX_VIDEOS},
 };
 const MAX_INPUTS: usize = 1 + MAX_LAYERS + MAX_VIDEOS; // background, layers, cursors
 use std::mem::ManuallyDrop;
@@ -65,7 +65,15 @@ struct LayerView {
 
 type CachedView = (usize, ID3D11VideoProcessorInputView);
 
+struct LiveTexture {
+    size: (u32, u32),
+    texture: ID3D11Texture2D,
+    view: ID3D11VideoProcessorInputView,
+}
+
 pub struct Processor {
+    context: ID3D11DeviceContext,
+    live: [Option<LiveTexture>; 2],
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
@@ -86,7 +94,8 @@ impl Processor {
     pub fn new(device: &ID3D11Device, q: Quality) -> Result<Self> {
         unsafe {
             let vd: ID3D11VideoDevice = device.cast()?;
-            let vc: ID3D11VideoContext = device.GetImmediateContext()?.cast()?;
+            let context = device.GetImmediateContext()?;
+            let vc: ID3D11VideoContext = context.cast()?;
             let rate = DXGI_RATIONAL {
                 Numerator: q.fps,
                 Denominator: 1,
@@ -169,6 +178,8 @@ impl Processor {
                 buffers.push(buf);
             }
             Ok(Self {
+                context,
+                live: [None, None],
                 device: device.clone(),
                 vd,
                 vc,
@@ -207,6 +218,7 @@ impl Processor {
 
     pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
         self.layers.clear();
+        self.live = [None, None];
         self.cache.clear();
         if self.black.is_none() {
             let mut black = Pixmap::new(
@@ -276,14 +288,51 @@ impl Processor {
                     right,
                     bottom,
                 };
-                let mut view = self.upload(&tile.bitmap, rect(dest))?;
-                view.source = rect(source);
-                self.layers[i] = Some(view);
+                let view = self.live_view(*feed, &tile.bitmap)?;
+                self.layers[i] = Some(LayerView {
+                    view,
+                    source: rect(source),
+                    dest: rect(dest),
+                });
                 used += 1;
             }
         }
         Ok(())
     }
+    // A name animation only changes the pixels. Reuse the default-usage
+    // texture and video processor view until the tile changes dimensions.
+    fn live_view(&mut self, feed: Feed, layer: &Pixmap) -> Result<ID3D11VideoProcessorInputView> {
+        let index = feed as usize;
+        let size = (layer.width(), layer.height());
+        unsafe {
+            if self.live[index].as_ref().is_none_or(|t| t.size != size) {
+                let mut texture = None;
+                self.device.CreateTexture2D(
+                    &bgra_input_desc(size.0, size.1),
+                    None,
+                    Some(&mut texture),
+                )?;
+                let texture = texture.ok_or(E_FAIL)?;
+                let view = self.view(&texture)?;
+                self.live[index] = Some(LiveTexture {
+                    texture,
+                    view,
+                    size,
+                });
+            }
+            let tile = self.live[index].as_ref().ok_or(E_FAIL)?;
+            self.context.UpdateSubresource(
+                &tile.texture,
+                0,
+                None,
+                layer.data().as_ptr().cast(),
+                size.0 * 4,
+                0,
+            );
+            Ok(tile.view.clone())
+        }
+    }
+
     fn upload(&self, layer: &Pixmap, dest: RECT) -> Result<LayerView> {
         unsafe {
             let td = bgra_input_desc(layer.width(), layer.height());

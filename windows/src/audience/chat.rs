@@ -2,6 +2,7 @@
 mod paints;
 mod render;
 use super::{plain, Line, LineRef};
+use crate::draw::{Canvas, Rect};
 pub use paints::{Paint, ALL_PAINTS, PAINTS};
 pub use render::{font_file, ChatRenderer, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
@@ -239,15 +240,24 @@ impl ChatStyle {
     }
 }
 
+const CYCLE_US: u32 = 5_000_000;
+const ENTRY_MS: u8 = 200;
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Motion {
-    pub phase: u8,
-    pub entry: u8,
+    /// Position in the effect loop in microseconds at 1x speed.
+    pub phase: u32,
+    entry: u8,
 }
 
 impl Motion {
-    fn phase(elapsed: Duration, speed: u8) -> u8 {
-        ((elapsed.as_millis() / 50 * u128::from(speed)) % 100) as u8
+    // Preserve the five-second base loop at every refresh rate. Sample the
+    // monotonic clock directly so missed frames never accumulate timing drift.
+    fn phase(elapsed: Duration, speed: u8) -> u32 {
+        (elapsed.as_micros() * u128::from(speed) % u128::from(CYCLE_US)) as u32
+    }
+    fn fraction(self) -> f32 {
+        self.phase as f32 / CYCLE_US as f32
     }
     pub fn at(style: &ChatStyle, lines: &[LineRef], elapsed: Duration, entering: Duration) -> Self {
         let animated = lines.iter().any(|l| style.animated_name(l));
@@ -258,14 +268,14 @@ impl Motion {
                 0
             },
             entry: if style.animate && !lines.is_empty() {
-                (entering.as_millis() / 50).min(4) as u8
+                entering.as_millis().min(ENTRY_MS as u128) as u8
             } else {
-                4
+                ENTRY_MS
             },
         }
     }
     pub fn active(self, style: &ChatStyle, lines: &[LineRef]) -> bool {
-        self.entry < 4 || lines.iter().any(|l| style.animated_name(l))
+        self.entry < ENTRY_MS || lines.iter().any(|l| style.animated_name(l))
     }
 }
 
@@ -421,22 +431,94 @@ impl ChatStyle {
     }
 }
 
+// Save just the pixels under the animated labels or chat sample, including
+// the static checkboxes and hover states, whenever the dialog is repainted.
+struct Backdrop {
+    area: Rect,
+    bounds: [u32; 4],
+    pixels: tiny_skia::Pixmap,
+    gallery: bool,
+}
+
 #[derive(Default)]
 pub struct Preview {
     renderer: ChatRenderer,
+    underlay: Option<Backdrop>,
     gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
 }
 impl Preview {
-    pub fn gallery(&mut self, style: &ChatStyle) -> &tiny_skia::Pixmap {
-        let start = *self.started.get_or_insert_with(Instant::now);
-        self.gallery
-            .get_or_insert_with(render::Gallery::new)
-            .draw(style, Motion::phase(start.elapsed(), style.speed))
+    pub(crate) fn paint(&mut self, c: &mut Canvas, area: Rect, style: &ChatStyle, gallery: bool) {
+        let bounds @ [l, t, r, b] = c.bounds_px(area.inset(-1.));
+        self.underlay = tiny_skia::IntRect::from_ltrb(l as i32, t as i32, r as i32, b as i32)
+            .and_then(|rect| c.pixels.clone_rect(rect))
+            .map(|pixels| Backdrop {
+                area,
+                bounds,
+                pixels,
+                gallery,
+            });
+        if !self.overlay(c, area, style, gallery) {
+            self.underlay = None;
+        }
     }
 
-    pub fn draw(&mut self, style: &ChatStyle) -> tiny_skia::Pixmap {
+    pub fn animated(&self) -> bool {
+        self.underlay.is_some()
+    }
+
+    // Only the saved rectangle is written in RGBA. The native window can
+    // submit it directly without redrawing the rest of the studio.
+    pub fn refresh(&mut self, c: &mut Canvas, style: &ChatStyle) -> Option<[u32; 4]> {
+        let layer = self.underlay.as_ref()?;
+        let [left, top, right, bottom] = layer.bounds;
+        if right > c.pixels.width() || bottom > c.pixels.height() {
+            return None;
+        }
+        let stride = c.pixels.width() as usize * 4;
+        let width = (right - left) as usize * 4;
+        for (row, src) in layer.pixels.data().chunks_exact(width).enumerate() {
+            let at = (top as usize + row) * stride + left as usize * 4;
+            c.pixels.data_mut()[at..at + width].copy_from_slice(src);
+        }
+        let bounds = layer.bounds;
+        self.overlay(c, layer.area, style, layer.gallery);
+        Some(bounds)
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, area: Rect, style: &ChatStyle, gallery: bool) -> bool {
+        if gallery {
+            c.image(self.gallery(style), area);
+            return true;
+        }
+        let (image, moving) = self.draw(style);
+        let height = image.height() as f32 * area.w / image.width() as f32;
+        c.image(
+            &image,
+            crate::draw::rect(area.x, area.b() - height, area.w, height),
+        );
+        if image.height() <= 20 {
+            c.centre(
+                area,
+                "No samples match these filters",
+                13.,
+                false,
+                crate::draw::MUTED,
+            );
+        }
+        moving
+    }
+
+    fn gallery(&mut self, style: &ChatStyle) -> &tiny_skia::Pixmap {
+        let start = *self.started.get_or_insert_with(Instant::now);
+        self.gallery.get_or_insert_with(render::Gallery::new).draw(
+            style,
+            Motion::phase(start.elapsed(), style.speed) as f32 / CYCLE_US as f32,
+        )
+    }
+
+    fn draw(&mut self, style: &ChatStyle) -> (tiny_skia::Pixmap, bool) {
         let start = *self.started.get_or_insert_with(Instant::now);
         if self.lines.is_empty() {
             self.renderer = ChatRenderer::samples();
@@ -457,6 +539,9 @@ impl Preview {
             .cloned()
             .collect();
         let motion = Motion::at(style, &lines, start.elapsed(), Duration::from_secs(1));
-        self.renderer.paint(style, &lines, motion)
+        (
+            self.renderer.paint(style, &lines, motion),
+            motion.active(style, &lines),
+        )
     }
 }

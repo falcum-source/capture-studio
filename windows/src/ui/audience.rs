@@ -749,9 +749,10 @@ impl View<'_> {
             }
             self.hit(b, action);
         }
-        let mut preview = ui.audience.chat_preview.borrow_mut();
-        let image = preview.gallery(s);
-        self.c.image(image, rect(x, top, 840., 288.));
+        ui.audience
+            .chat_preview
+            .borrow_mut()
+            .paint(self.c, rect(x, top, 840., 288.), s, true);
         let status = if !s.names || s.effect == 0 {
             "Name effects are off. Enable names under Messages and choose who gets effects under Names."
         } else if count == 0 {
@@ -999,14 +1000,10 @@ impl View<'_> {
             w * chat::HEIGHT as f32 / chat::WIDTH as f32,
         );
         self.c.fill(stage, 0x121317);
-        let image = ui.audience.chat_preview.borrow_mut().draw(s);
-        let height = image.height() as f32 * w / image.width() as f32;
-        self.c
-            .image(&image, rect(left, stage.b() - height, w, height));
-        if image.height() <= 20 {
-            self.c
-                .centre(stage, "No samples match these filters", 13., false, MUTED);
-        }
+        ui.audience
+            .chat_preview
+            .borrow_mut()
+            .paint(self.c, stage, s, false);
         let btn = |i: f32| rect(left + i * (w + 8.) / 2., y + 337., (w - 8.) / 2., 35.);
         self.button(
             btn(0.),
