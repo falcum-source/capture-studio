@@ -24,9 +24,36 @@ const RUNTIME: &str = "Check that Microsoft Edge WebView2 Runtime is installed."
 const PAGE: &str = "Couldn’t load the page. Check the URL and connection.";
 
 pub(super) struct Browser {
+    active: bool,
     controller: ICoreWebView2Controller,
     root: ContainerVisual,
     pub(super) url: String,
+}
+
+impl Browser {
+    // Removed pages kept for undo must not keep playing audio.
+    pub(super) fn set_active(&mut self, active: bool) {
+        if active == self.active {
+            return;
+        }
+        self.active = active;
+        unsafe {
+            let _ = self.controller.SetIsVisible(active);
+            if let Ok(web) = self
+                .controller
+                .CoreWebView2()
+                .and_then(|v| v.cast::<ICoreWebView2_8>())
+            {
+                let _ = web.SetIsMuted(!active);
+                if active {
+                    let _ = web.Resume();
+                } else {
+                    let _ = web
+                        .TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+                }
+            }
+        }
+    }
 }
 
 impl Drop for Browser {
@@ -64,6 +91,7 @@ impl Load {
         composition.SetRootVisualTarget(&root.cast::<IUnknown>()?)?;
         let controller = composition.cast::<ICoreWebView2Controller>()?;
         let browser = Browser {
+            active: true,
             controller,
             root,
             url: url.as_str().into(),

@@ -56,6 +56,7 @@ impl VideoSource {
             })
         };
         Layer {
+            group: None,
             source: Source::Video(self),
             visible: true,
             locked: false,
@@ -124,6 +125,7 @@ impl Feed {
             }
         });
         Layer {
+            group: None,
             source: Source::Audience(self),
             visible: true,
             locked: false,
@@ -134,6 +136,8 @@ impl Feed {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Layer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u8>,
     pub source: Source,
     pub visible: bool,
     pub locked: bool,
@@ -204,6 +208,19 @@ pub struct Scene {
     pub layers: Vec<Layer>,
 }
 impl Scene {
+    pub(crate) fn prune_groups(&mut self) {
+        let mut counts = [0u8; MAX_LAYERS + 1];
+        for id in self.layers.iter().filter_map(|l| l.group) {
+            if let Some(n) = counts.get_mut(id as usize) {
+                *n += 1;
+            }
+        }
+        for layer in &mut self.layers {
+            layer.group = layer
+                .group
+                .filter(|&id| id != 0 && counts.get(id as usize).is_some_and(|&n| n > 1));
+        }
+    }
     pub fn videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
         self.layers
             .iter()
@@ -535,6 +552,7 @@ impl Studio {
                     overlays <= MAX_OVERLAYS
                 }
             });
+            scene.prune_groups();
             for layer in &mut scene.layers {
                 let video = layer.video().is_some();
                 for item in &mut layer.positions {
@@ -567,6 +585,7 @@ impl Studio {
         scene.layers.insert(
             0,
             Layer {
+                group: None,
                 source,
                 visible: true,
                 locked: false,
