@@ -113,18 +113,69 @@ impl Drop for PaintSession {
     }
 }
 
-unsafe fn material(h: HWND, kind: DWM_SYSTEMBACKDROP_TYPE) -> bool {
-    DwmSetWindowAttribute(
-        h,
-        DWMWA_SYSTEMBACKDROP_TYPE,
-        std::ptr::addr_of!(kind).cast(),
-        std::mem::size_of_val(&kind) as u32,
-    )
-    .is_ok()
+// A window accent stays live when another window has keyboard focus.
+// The transient DWM backdrop instead fades to a solid colour on deactivation.
+#[repr(C)]
+#[derive(Default)]
+struct AccentPolicy {
+    state: i32,
+    flags: u32,
+    color: u32,
+    animation: u32,
+}
+
+impl AccentPolicy {
+    const FROSTED: Self = Self {
+        state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+        flags: 0,
+        color: 0x151b1614, // Light tint (AABBGGRR) under the editor's own dark tint.
+        animation: 0,
+    };
+
+    // User32's accent policy isn't in the SDK. Resolve the entry point
+    // dynamically and keep the editor opaque if it is unavailable.
+    unsafe fn apply(mut self, h: HWND) -> bool {
+        const WCA_ACCENT_POLICY: i32 = 19;
+        #[repr(C)]
+        struct Attribute {
+            kind: i32,
+            policy: *mut AccentPolicy,
+            size: usize,
+        }
+        type CompositionAttribute = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+        let Ok(user) = GetModuleHandleW(w!("user32.dll")) else {
+            return false;
+        };
+        let Some(proc) = GetProcAddress(user, windows::core::s!("SetWindowCompositionAttribute"))
+        else {
+            return false;
+        };
+        // User32 is already loaded for this window. The policy and its
+        // descriptor live through this synchronous call.
+        let call =
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CompositionAttribute>(proc);
+        let mut data = Attribute {
+            kind: WCA_ACCENT_POLICY,
+            policy: &mut self,
+            size: size_of::<AccentPolicy>(),
+        };
+        call(h, &mut data).as_bool()
+    }
+}
+
+fn effects_allowed() -> bool {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::UI::ViewManagement::{AccessibilitySettings, UISettings};
+    let mut power = SYSTEM_POWER_STATUS::default();
+    UISettings::new().and_then(|s| s.AdvancedEffectsEnabled()) == Ok(true)
+        && AccessibilitySettings::new().and_then(|s| s.HighContrast()) == Ok(false)
+        && unsafe { GetSystemPowerStatus(&mut power) }.is_ok()
+        && power.SystemStatusFlag == 0
 }
 
 pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
-    // Undo both paths before switching, including when cancelling edits.
+    // Reset both modes before switching, including when cancelling edits.
+    AccentPolicy::default().apply(h);
     let _ = DwmEnableBlurBehindWindow(
         h,
         &DWM_BLURBEHIND {
@@ -132,32 +183,32 @@ pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
             ..Default::default()
         },
     );
-    let _ = DwmExtendFrameIntoClientArea(h, &MARGINS::default());
-    material(h, DWMSBT_NONE);
+    // An extended frame paints over the accent on Windows 11. Leave the
+    // title bar to Windows so it can still indicate the active window.
+    let frame_reset = DwmExtendFrameIntoClientArea(h, &MARGINS::default()).is_ok();
+    let kind = DWMSBT_NONE;
+    let supports_backdrops = DwmSetWindowAttribute(
+        h,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        std::ptr::addr_of!(kind).cast(),
+        std::mem::size_of_val(&kind) as u32,
+    )
+    .is_ok();
     if mode == Backdrop::Opaque || !DwmIsCompositionEnabled().is_ok_and(|v| v.as_bool()) {
         return Backdrop::Opaque;
     }
     // A clear fallback would expose the desktop behind the controls, even
     // at 100% transparency where the editor contributes no background.
     if mode == Backdrop::Acrylic {
-        if !material(h, DWMSBT_TRANSIENTWINDOW) {
-            return Backdrop::Opaque;
-        }
-        if DwmExtendFrameIntoClientArea(
-            h,
-            &MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            },
-        )
-        .is_ok()
+        return if frame_reset
+            && supports_backdrops
+            && effects_allowed()
+            && AccentPolicy::FROSTED.apply(h)
         {
-            return Backdrop::Acrylic;
-        }
-        material(h, DWMSBT_NONE);
-        return Backdrop::Opaque;
+            Backdrop::Acrylic
+        } else {
+            Backdrop::Opaque
+        };
     }
     // On Windows 10/11 this legacy composition API enables per-pixel alpha.
     // The region lies entirely outside the client. No blur material is set.
@@ -312,6 +363,62 @@ pub(super) unsafe fn present(dc: HDC, bounds: &RECT, pixels: &[u8]) -> bool {
         }
     }
     EndBufferedPaint(buffer, valid).is_ok() && valid
+}
+
+// Check the native editor on a desktop that supports Acrylic. A transient
+// backdrop would pass a test of the saved Appearance value alone.
+#[cfg(test)]
+#[test]
+#[ignore = "Requires Windows 11 22H2+ with transparency effects enabled"]
+fn frost_survives_deactivation_and_clears_on_mode_change() -> Result<()> {
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        let h = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!(""),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            0,
+            0,
+            320,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut window = Window::new(h, Studio::default())?;
+        window.ui.doc.appearance.transparency = 76;
+        window.ui.doc.appearance.frosted = true;
+        window.sync_surface();
+        assert_eq!(window.backdrop, Backdrop::Acrylic);
+        WINDOW.with(|slot| slot.replace(Some(window)));
+        procedure(h, WM_ACTIVATE, WPARAM(WA_INACTIVE as usize), LPARAM(0));
+        let mut window = WINDOW.with(|slot| slot.take()).unwrap();
+        window.sync_surface();
+        assert_eq!(window.backdrop, Backdrop::Acrylic);
+        let mut kind = DWMSBT_AUTO;
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::addr_of_mut!(kind).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )?;
+        assert_eq!(kind, DWMSBT_NONE);
+        window.ui.doc.appearance.frosted = false;
+        window.sync_surface();
+        assert_eq!(window.backdrop, Backdrop::Clear);
+        window.ui.doc.appearance.frosted = true;
+        window.sync_surface();
+        assert_eq!(window.backdrop, Backdrop::Acrylic);
+        window.ui.doc.appearance.transparency = 0;
+        window.sync_surface();
+        assert_eq!(window.backdrop, Backdrop::Opaque);
+        drop(window);
+        DestroyWindow(h)?;
+        RoUninitialize();
+        Ok(())
+    }
 }
 
 // Memory-to-memory only. No window creation, desktop DC or user input.
