@@ -574,6 +574,9 @@ impl Editor {
         self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
     }
     pub fn select_target(&mut self, input: VideoSource) -> bool {
+        if self.draft.is_some() {
+            return false;
+        }
         let scene = self.doc.scene_mut();
         let index = if let Some(i) = self.editing_video {
             let Some(layer) = scene.layers.get_mut(i) else {
@@ -593,33 +596,6 @@ impl Editor {
         };
         self.select_source(SourceId::Video(index));
         self.open(Page::Studio);
-        true
-    }
-    /// Update the shared layer only in the settings draft. The editor keeps
-    /// rendering the original layers until the Windows host saves the draft.
-    pub fn stage_target(&mut self, input: VideoSource) -> bool {
-        if self.page != Page::Targets
-            || self.source_list != input.kind
-            || !matches!(input.kind, SourceList::Displays | SourceList::Windows)
-        {
-            return false;
-        }
-        let Some(doc) = self.draft.as_mut() else {
-            return false;
-        };
-        let scene = doc.scene_mut();
-        if let Some((i, _)) = scene.stream_source() {
-            if scene.layers[i].locked {
-                return false;
-            }
-            scene.layers[i].source = Source::Video(input);
-        } else {
-            if scene.videos().count() >= MAX_VIDEOS {
-                return false;
-            }
-            scene.layers.push(input.layer(0));
-        }
-        self.open(Page::Output);
         true
     }
     pub fn open(&mut self, page: Page) {
@@ -665,15 +641,19 @@ impl Editor {
                 | Page::Keys
                 | Page::SceneKeys(_)
         ) {
+            // Start on the canvas selected in the editor. Browsing destinations
+            // within this draft never changes the editor's selection.
+            if self.draft.is_none() {
+                self.stream_vertical = self.doc.vertical && self.side == 1;
+            }
             let draft = self.draft.get_or_insert_with(|| self.doc.clone());
             if let Page::Profile(i) = page {
                 if let Some(d) = draft.outputs.streams.get(i) {
                     self.stream_vertical = d.profile.vertical;
                 }
             }
-        } else if page != Page::Targets {
+        } else {
             self.draft = None;
-            self.stream_vertical = false;
             self.report = None;
         }
     }
@@ -800,8 +780,13 @@ impl Editor {
         {
             return Effect::None;
         }
-        self.notice("", false);
         let draft = self.draft.is_some();
+        if matches!(action, Tier(_) | CheckPc | Recommend)
+            && (!draft || self.page != Page::Hardware)
+        {
+            return Effect::None;
+        }
+        self.notice("", false);
         if matches!(
             action,
             Action::Tier(_)
@@ -940,25 +925,11 @@ impl Editor {
             TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
                 return Effect::None
             }
+            ChangeSource(_) | Browse(_) if draft => return Effect::None,
             ChangeSource(_) | Browse(_) => {
                 let list = if let Browse(list) = action {
                     if self.page != Page::Targets {
-                        let scene = doc.scene();
-                        let shared = if self.page == Page::Output {
-                            scene.stream_source()
-                        } else {
-                            None
-                        };
-                        if let Some((i, _)) = shared {
-                            if scene.layers[i].locked {
-                                self.notice("Unlock the shared source in Sources first.", true);
-                                return Effect::Redraw;
-                            }
-                        } else if scene.videos().count() >= MAX_VIDEOS {
-                            if draft {
-                                self.notice("Remove a video layer in Sources to make room.", true);
-                                return Effect::Redraw;
-                            }
+                        if doc.scene().videos().count() >= MAX_VIDEOS {
                             return Effect::None;
                         }
                         self.editing_video = None;
@@ -1001,10 +972,6 @@ impl Editor {
             }
             Open(page) => {
                 self.open(page);
-                return Effect::Redraw;
-            }
-            Close if self.page == Page::Targets && draft => {
-                self.open(Page::Output);
                 return Effect::Redraw;
             }
             Close => {
@@ -1112,9 +1079,10 @@ impl Editor {
             Layout(vertical) => {
                 if !vertical {
                     doc.outputs.wide_only();
+                    self.stream_vertical = false;
+                    self.side = 0;
                 }
                 doc.vertical = vertical;
-                self.side = 0;
             }
             StreamCanvas(vertical) if self.page == Page::Output && draft => {
                 self.stream_vertical = vertical;
@@ -1237,7 +1205,6 @@ impl Editor {
                 if !self.checking {
                     self.report = None;
                     self.checking = true;
-                    self.open(Page::Hardware);
                     return Effect::CheckPc;
                 }
                 return Effect::Redraw;
@@ -1252,7 +1219,7 @@ impl Editor {
                     doc.outputs.follow = plan.outputs.follow;
                     doc.outputs.record = plan.outputs.record;
                     doc.normalise();
-                    self.open(Page::Output);
+                    self.report = None;
                     self.notice("Suggestions applied to draft. Save to keep them.", false);
                     return Effect::Redraw;
                 }

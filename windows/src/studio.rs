@@ -209,13 +209,6 @@ impl Scene {
     pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
         self.videos().filter(|(i, _)| self.layers[*i].visible)
     }
-    /// The backmost visible screen or window is the shared picture in
-    /// Multistream. Foreground cameras, overlays and hidden inputs stay intact.
-    pub fn stream_source(&self) -> Option<(usize, &VideoSource)> {
-        self.visible_videos()
-            .rev()
-            .find(|(_, v)| matches!(v.kind, SourceList::Displays | SourceList::Windows))
-    }
     pub fn app_audio(&self) -> Option<&VideoSource> {
         self.visible_videos()
             .map(|(_, v)| v)
