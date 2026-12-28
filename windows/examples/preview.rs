@@ -30,6 +30,7 @@ fn main() {
         ("scene-icon", 1150, 720, Page::SceneKeys(0)),
         ("sources", 1280, 800, Page::AddSource),
         ("vertical", 1180, 720, Page::Studio),
+        ("overlays", 1180, 720, Page::Studio),
         (
             "chat",
             1180,
@@ -115,6 +116,16 @@ fn main() {
         if name == "vertical" {
             ui.action(Action::Layout(true), "");
         }
+        if name == "overlays" {
+            use capture_studio::studio::Feed;
+            for position in &mut ui.doc.scene_mut().layers[0].positions {
+                position.y = 0.24;
+            }
+            for feed in [Feed::Chat, Feed::Alerts] {
+                ui.open(Page::AddSource);
+                ui.action(Action::AddFeed(feed), "");
+            }
+        }
         ui.open(page);
         if matches!(name, "mic" | "devices") {
             ui.audio_tab = 1;
@@ -188,6 +199,9 @@ fn main() {
                 t.connected = i != 2;
                 t.kbps = if t.connected { 5500 } else { 0 };
             }
+        }
+        if ui.draft.is_some() {
+            c = Canvas::new(756, 512, 1.);
         }
         ui.render(&mut c);
         c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();

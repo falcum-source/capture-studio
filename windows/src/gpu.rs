@@ -2,7 +2,12 @@
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
 use crate::{samples::Inputs, screen::Pointer};
-use capture_studio::studio::Quality;
+use capture_studio::{
+    audience::Tiles,
+    editor::Artwork,
+    studio::{Quality, MAX_OVERLAYS},
+};
+const MAX_INPUTS: usize = 2 + MAX_OVERLAYS; // screen, cursor, scene
 use std::mem::ManuallyDrop;
 use tiny_skia::Pixmap;
 use windows::{
@@ -53,8 +58,7 @@ pub struct Processor {
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     screen: [Option<CachedView>; 2],
-    overlay: Option<LayerView>,
-    audience: Option<LayerView>,
+    layers: Vec<Option<LayerView>>,
     source: RECT,
     dest: RECT,
     max_inputs: u32,
@@ -134,7 +138,10 @@ impl Processor {
             vc.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
             let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
             enumerator.GetVideoProcessorCaps(&mut caps)?;
-            let max_inputs = caps.MaxInputStreams.min(caps.MaxStreamStates).min(4);
+            let max_inputs = caps
+                .MaxInputStreams
+                .min(caps.MaxStreamStates)
+                .min(MAX_INPUTS as u32);
             for slot in 1..max_inputs {
                 vc.VideoProcessorSetStreamAutoProcessingMode(&processor, slot, false);
                 vc.VideoProcessorSetStreamFrameFormat(
@@ -177,8 +184,7 @@ impl Processor {
                 enumerator,
                 processor,
                 screen: [None, None],
-                overlay: None,
-                audience: None,
+                layers: Vec::with_capacity(MAX_OVERLAYS),
                 source,
                 dest,
                 max_inputs,
@@ -212,37 +218,58 @@ impl Processor {
         Ok(view.ok_or(E_FAIL)?)
     }
 
-    pub fn layer(&mut self, layer: Option<&Pixmap>) -> Result<()> {
+    pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
         self.next_layer = None;
-        let Some(layer) = layer else {
-            self.overlay = None;
-            return Ok(());
-        };
-        if layer.width() != self.q.width || layer.height() != self.q.height {
-            return Err(E_INVALIDARG.into());
+        self.layers.clear();
+        let mut slot = 1;
+        for layer in scene {
+            let view = match layer {
+                Artwork::Static(image) => {
+                    let dest = RECT {
+                        left: 0,
+                        top: 0,
+                        right: self.q.width as i32,
+                        bottom: self.q.height as i32,
+                    };
+                    let view = self.upload(slot, image, dest)?;
+                    slot += 1;
+                    Some(view)
+                }
+                Artwork::Live(..) => None,
+            };
+            self.layers.push(view);
         }
-        let dest = RECT {
-            left: 0,
-            top: 0,
-            right: layer.width() as i32,
-            bottom: layer.height() as i32,
-        };
-        self.overlay = Some(self.upload(1, layer, dest)?);
         Ok(())
     }
-    pub fn audience(&mut self, tile: Option<&capture_studio::audience::Tile>) -> Result<()> {
+    pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
         self.next_layer = None;
-        self.audience = None;
-        if let Some(tile) = tile {
-            let [left, top, right, bottom] = tile.rect(self.q.width, self.q.height);
-            let dest = RECT {
-                left,
-                top,
-                right,
-                bottom,
+        // Clear all previous live pixels even if an upload subsequently fails.
+        for (view, layer) in self.layers.iter_mut().zip(scene) {
+            if matches!(layer, Artwork::Live(..)) {
+                *view = None;
+            }
+        }
+        let Some(tiles) = tiles else { return Ok(()) };
+        let mut slot = 1 + self.layers.iter().flatten().count() as u32;
+        for (i, layer) in scene.iter().enumerate() {
+            let Artwork::Live(feed, position) = layer else {
+                continue;
             };
-            let slot = if self.overlay.is_some() { 2 } else { 1 };
-            self.audience = Some(self.upload(slot, &tile.bitmap, dest)?);
+            if let Some(tile) = tiles.get(*feed) {
+                let [left, top, right, bottom] =
+                    tile.placed(*feed, *position, self.q.width, self.q.height);
+                self.layers[i] = Some(self.upload(
+                    slot,
+                    &tile.bitmap,
+                    RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                )?);
+                slot += 1;
+            }
         }
         Ok(())
     }
@@ -291,7 +318,7 @@ impl Processor {
     }
 
     fn pointer_view(&mut self, p: &Pointer) -> Option<ID3D11VideoProcessorInputView> {
-        let needed = 2 + self.overlay.is_some() as u32 + self.audience.is_some() as u32;
+        let needed = 2 + self.layers.iter().flatten().count() as u32;
         if self.cursor_disabled || self.max_inputs < needed {
             return None;
         }
@@ -366,12 +393,8 @@ impl Processor {
             pInputSurface: ManuallyDrop::new(s),
             ..Default::default()
         };
-        let mut streams = [
-            stream(Some(view.clone())),
-            stream(None),
-            stream(None),
-            stream(None),
-        ];
+        let mut streams: [_; MAX_INPUTS] = std::array::from_fn(|_| stream(None));
+        streams[0] = stream(Some(view.clone()));
         let mut count = 1;
         if let Some(cursor) = cursor {
             streams[1] = stream(Some(cursor));
@@ -379,7 +402,7 @@ impl Processor {
         }
         let changed = self.next_layer != Some(count as u32);
         self.next_layer = Some(count as u32);
-        for extra in [&self.overlay, &self.audience].into_iter().flatten() {
+        for extra in self.layers.iter().flatten() {
             if changed {
                 self.set_rect(count as u32, &extra.source, &extra.dest);
             }

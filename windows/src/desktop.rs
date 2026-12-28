@@ -1,5 +1,6 @@
 mod audience;
 mod events;
+mod settings;
 mod surface;
 use crate::{capture::Capture, screen::Target};
 use capture_studio::audience::Tab;
@@ -14,7 +15,7 @@ use capture_studio::{
     obs::Pick,
     outputs::{Destination, SLOTS},
     record::{Repair, Repaired},
-    studio::{valid_server, Studio},
+    studio::{valid_server, Feed, Studio},
     updates::{Command as Update, State as UpdateState},
 };
 use std::{cell::RefCell, fs, mem::size_of, path::PathBuf};
@@ -186,6 +187,7 @@ struct RepairJob {
 
 struct Window {
     h: HWND,
+    settings: Option<settings::Dialog>,
     target: Target,
     targets: Vec<Target>,
     window_list: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
@@ -215,9 +217,7 @@ struct Window {
     field_bounds: [Option<RECT>; 3],
 }
 impl Window {
-    unsafe fn create(h: HWND) -> Result<Self> {
-        let saved = path().and_then(fs::read_to_string).unwrap_or_default();
-        let doc = Studio::read(&saved, || 0);
+    unsafe fn create_fields(h: HWND) -> Result<[HWND; 3]> {
         let mut fields = [HWND::default(); 3];
         for (i, field) in FIELDS.iter().enumerate() {
             let style = ES_AUTOHSCROLL | if *field == Field::Key { ES_PASSWORD } else { 0 };
@@ -243,8 +243,15 @@ impl Window {
             );
             fields[i] = edit;
         }
+        Ok(fields)
+    }
+    unsafe fn create(h: HWND) -> Result<Self> {
+        let saved = path().and_then(fs::read_to_string).unwrap_or_default();
+        let doc = Studio::read(&saved, || 0);
+        let fields = Self::create_fields(h)?;
         let mut window = Self {
             h,
+            settings: None,
             target: Target::default(),
             targets: vec![],
             window_list: None,
@@ -461,7 +468,7 @@ impl Window {
                 self.ui.repairing = Some(0);
                 self.ui
                     .notice("Creating a new MP4 beside the original…", false);
-                self.timer(GetForegroundWindow() == self.h);
+                self.timer(GetForegroundWindow() == self.input_window());
             }
         }
         self.redraw();
@@ -471,7 +478,7 @@ impl Window {
             return;
         };
         self.ui.repairing = None;
-        self.timer(GetForegroundWindow() == self.h);
+        self.timer(GetForegroundWindow() == self.input_window());
         use std::io::ErrorKind;
         match job
             .thread
@@ -542,7 +549,7 @@ impl Window {
                 self.ui.live = Some(live);
                 self.ui.open(Page::Studio);
                 self.tray(true);
-                self.timer(GetForegroundWindow() == self.h);
+                self.timer(GetForegroundWindow() == self.input_window());
                 if self.ui.doc.strong {
                     self.model();
                 }
@@ -659,7 +666,7 @@ impl Window {
         }
     }
     unsafe fn tick(&mut self) {
-        if GetForegroundWindow() != self.h || IsIconic(self.h).as_bool() {
+        if GetForegroundWindow() != self.input_window() || IsIconic(self.h).as_bool() {
             self.timer(false);
             return;
         }
@@ -800,8 +807,15 @@ impl Window {
         }
         self.redraw();
     }
+    fn input_window(&self) -> HWND {
+        self.settings.as_ref().map_or(self.h, |s| s.h)
+    }
     unsafe fn redraw(&self) {
-        if !IsIconic(self.h).as_bool() {
+        if IsIconic(self.h).as_bool() {
+            return;
+        }
+        let _ = InvalidateRect(self.input_window(), None, false);
+        if self.settings.is_some() && self.ui.page == Page::Appearance {
             let _ = InvalidateRect(self.h, None, false);
         }
     }
@@ -899,7 +913,7 @@ impl Window {
         let _ = KillTimer(self.h, REOPEN);
         if self.ui.preview == Preview::Failed && self.preview_config().is_some() {
             self.ui.preview = Preview::Paused;
-            self.redraw();
+            let _ = InvalidateRect(self.h, None, false);
         }
     }
     unsafe fn preview_tick(&mut self, missed: u64) {
@@ -907,19 +921,16 @@ impl Window {
             self.close_preview();
             return;
         }
+        let focused = GetForegroundWindow() == self.input_window();
         let Some(preview) = &mut self.preview else {
             return;
         };
-        match preview.tick(
-            &mut self.ui.preview_stats,
-            GetForegroundWindow() == self.h,
-            missed,
-        ) {
+        match preview.tick(&mut self.ui.preview_stats, focused, missed) {
             Ok(false) => return,
             Ok(true) => self.ui.preview = Preview::Visible,
             Err(_) => self.failed_preview(),
         }
-        self.redraw();
+        let _ = InvalidateRect(self.h, None, false);
     }
     unsafe fn sync_preview(&mut self) {
         let request = self.preview_config();
@@ -952,9 +963,10 @@ impl Window {
             }
         }
     }
-    unsafe fn paint(&mut self, dc: HDC) {
+    unsafe fn paint(&mut self, hwnd: HWND, dc: HDC) {
+        let settings = hwnd != self.h;
         let mut client = RECT::default();
-        if GetClientRect(self.h, &mut client).is_err() || IsIconic(self.h).as_bool() {
+        if GetClientRect(hwnd, &mut client).is_err() || IsIconic(self.h).as_bool() {
             return;
         }
         let (w, h) = (client.right, client.bottom);
@@ -964,12 +976,15 @@ impl Window {
         self.sync_surface();
         // Scale layout and hit targets together on save. Do not shift the
         // controls under the mouse while the slider is being dragged.
-        let scale = (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32
-            / 100.)
-            .min(w as f32 / 920.)
-            .min(h as f32 / 560.)
-            .max(0.25);
-        if self.scale != scale {
+        let scale = if settings {
+            settings::scale(w, h)
+        } else {
+            (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32 / 100.)
+                .min(w as f32 / 920.)
+                .min(h as f32 / 560.)
+                .max(0.25)
+        };
+        if hwnd == self.input_window() && self.scale != scale {
             self.scale = scale;
             let font = CreateFontW(
                 -(15. * scale).round() as i32,
@@ -995,21 +1010,30 @@ impl Window {
             }
             self.font = font;
         }
-        self.sync_visibility(false);
         self.sync_mixer();
-        self.sync_preview();
-        // Keep a single reusable window bitmap. Its pixels are unrelated to capture.
-        if self
-            .canvas
+        if !settings {
+            self.sync_visibility(false);
+            self.sync_preview();
+        }
+        let canvas = if settings {
+            &mut self.settings.as_mut().unwrap().canvas
+        } else {
+            &mut self.canvas
+        };
+        if canvas
             .as_ref()
             .is_none_or(|c| c.pixels.width() != w as u32 || c.pixels.height() != h as u32)
         {
-            self.canvas = Some(Canvas::new(w as u32, h as u32, scale));
+            *canvas = Some(Canvas::new(w as u32, h as u32, scale));
         }
-        let c = self.canvas.as_mut().unwrap();
+        let c = canvas.as_mut().unwrap();
         c.scale = scale;
         c.backdrop = self.backdrop;
-        self.ui.render(c);
+        if settings {
+            self.ui.render(c);
+        } else {
+            self.ui.render_workspace(c);
+        }
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -1026,12 +1050,12 @@ impl Window {
             pixel.swap(0, 2);
         }
         let mut failed = false;
-        if let Some(preview) = &mut self.preview {
+        if let Some(preview) = self.preview.as_mut().filter(|_| !settings) {
             if self.ui.preview == Preview::Visible {
                 failed = preview.layout(&self.ui, c).is_err();
             }
         }
-        let composed = self.backdrop != Backdrop::Opaque;
+        let composed = !settings && self.backdrop != Backdrop::Opaque;
         if !composed || !surface::present(dc, &client, c.pixels.data()) {
             if composed {
                 // Retry opaque on the next paint without changing saved preferences.
@@ -1055,17 +1079,19 @@ impl Window {
         }
         if failed {
             self.failed_preview();
-            self.redraw();
-        } else if self.ui.preview == Preview::Visible {
+            let _ = InvalidateRect(self.h, None, false);
+        } else if !settings && self.ui.preview == Preview::Visible {
             self.retries = 0;
         }
-        self.sync_fields();
+        if hwnd == self.input_window() {
+            self.sync_fields();
+        }
     }
     unsafe fn persist(&mut self) {
         if let Some(c) = &self.capture {
             c.audio(&self.ui.doc);
             if let Ok(mut options) = c.state.display.lock() {
-                *options = self.ui.doc.audience.clone();
+                *options = self.ui.doc.audience_settings();
             }
         }
         if write(&self.ui.doc).is_err() {
@@ -1198,6 +1224,7 @@ impl Window {
         if matches!(self.ui.page, Page::Menu(_)) && !matches!(a, Action::Open(Page::Menu(_))) {
             self.ui.open(Page::Studio);
         }
+        let old_vertical = self.ui.preview_doc().vertical;
         let old_page = self.ui.page;
         let old_scene = self.ui.doc.active;
         let strong = self.ui.doc.strong;
@@ -1245,7 +1272,8 @@ impl Window {
             Effect::SaveReplay => self.replay(),
             Effect::Audience(cmd) => self.audience_action(cmd),
             Effect::Update(cmd) => self.update(cmd),
-            Effect::Events => events::show(),
+            Effect::Chat => events::show(Feed::Chat),
+            Effect::Events => events::show(Feed::Alerts),
             Effect::SaveReport => {
                 let name = format!(
                     "Capture-Studio-Performance-{}.txt",
@@ -1294,10 +1322,14 @@ impl Window {
             }
             Effect::None => return,
             Effect::Persist => {
-                if old_scene != self.ui.doc.active {
+                if old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)) {
                     if let Some(c) = &self.capture {
                         if let Err(msg) = c.scene(&self.ui) {
-                            self.ui.action(Action::SelectScene(old_scene), "");
+                            if matches!(a, Action::Visible(_)) {
+                                self.ui.action(a, "");
+                            } else {
+                                self.ui.action(Action::SelectScene(old_scene), "");
+                            }
                             self.ui.notice(&msg, true);
                         }
                     }
@@ -1331,10 +1363,14 @@ impl Window {
             Effect::CheckPc => self.check_pc(false),
             Effect::Redraw => {}
         }
+        self.sync_settings();
+        if self.ui.preview_doc().vertical != old_vertical {
+            let _ = InvalidateRect(self.h, None, false);
+        }
         if old_page != self.ui.page
             && self.ui.draft.is_some()
             && self.ui.doc.tier > 0
-            && GetForegroundWindow() == self.h
+            && GetForegroundWindow() == self.input_window()
             && SetTimer(self.h, NAV_TIMER, 24, None) != 0
         {
             self.ui.marker_started = Some(std::time::Instant::now());
@@ -1387,6 +1423,8 @@ impl Window {
             if self.meter.is_some() {
                 self.stop_meter();
             }
+            self.ui.hits.clear();
+            self.ui.pressed = None;
             if old_page == Page::Audience(Tab::Overlay) {
                 self.ui.audience.artwork = None;
             }
@@ -1398,12 +1436,12 @@ impl Window {
                 || old_page == Page::Performance
                 || self.ui.page == Page::Performance
             {
-                self.timer(GetForegroundWindow() == self.h);
+                self.timer(GetForegroundWindow() == self.input_window());
                 if self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty() {
                     self.monitor.sample(&mut self.ui.performance);
                 }
             }
-            let _ = SetFocus(self.h);
+            let _ = SetFocus(self.input_window());
             self.set(Field::Name, &self.ui.edit_value(Field::Name));
         }
         self.redraw();
@@ -1414,7 +1452,7 @@ impl Window {
             return;
         };
         if self.ui.listening.is_some() {
-            if GetForegroundWindow() == self.h {
+            if GetForegroundWindow() == self.input_window() {
                 self.ui.assign(binding);
                 self.redraw();
             }
@@ -1483,7 +1521,7 @@ impl Window {
                 if let Some(Action::Field(f)) = self.ui.focus {
                     let _ = SetFocus(self.fields[f as usize]);
                 } else {
-                    let _ = SetFocus(self.h);
+                    let _ = SetFocus(self.input_window());
                 }
                 self.redraw();
             }
@@ -1545,14 +1583,14 @@ impl Window {
                         }
                     }
                 }
-                let _ = SetFocus(self.h);
+                let _ = SetFocus(self.input_window());
                 if let Some(a) = hit {
                     if self.ui.testing_audio && matches!(a, Action::Gain(_)) {
                         self.stop_meter();
                     }
                     self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
-                        SetCapture(self.h);
+                        SetCapture(self.input_window());
                         self.redraw();
                     } else {
                         self.act(a);
@@ -1585,7 +1623,7 @@ impl Window {
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
-                        hwndTrack: self.h,
+                        hwndTrack: self.input_window(),
                         ..Default::default()
                     });
                 }
@@ -1611,7 +1649,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_PAINT=>{
             let mut paint=PAINTSTRUCT::default();
             let dc=BeginPaint(h,&mut paint);
-            with_window(|window|window.paint(dc));
+            with_window(|window|window.paint(h, dc));
             let _=EndPaint(h,&paint);
         }
         WM_GETMINMAXINFO=>{
@@ -1656,7 +1694,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             return DefWindowProcW(h,msg,w,l);
         }
-        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(msg,l)),
+        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
         WM_CAPTURECHANGED=>with_window(|window|{window.ui.pressed=None;if window.ui.drag.take().is_some() && window.ui.draft.is_none(){window.persist();}}),
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE=>with_window(|window|{
@@ -1683,7 +1721,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         },
         MODEL=>with_window(|window|window.model_ready(w.0!=0)),
         WM_HOTKEY=>with_window(|window|window.shortcut(w.0)),
-        FIX_PICK=>{ if let Some(path)=choose_movie(h){with_window(|window|window.repair(path));} }
+        FIX_PICK=>{ let mut owner=h; with_window(|window|owner=window.input_window()); if let Some(path)=choose_movie(owner){with_window(|window|window.repair(path));} }
         FIX_READY=>with_window(|window|window.repaired()),
         crate::screen::BORDER_PERMISSION=>crate::screen::ask_permission(),
         ALERT_FILE=>audience::file_dialog(h,w.0,l.0 as usize),
@@ -1811,11 +1849,14 @@ pub fn run() -> Result<()> {
             if msg.message == WM_QUIT {
                 break;
             }
-            if (msg.hwnd == h || IsChild(h, msg.hwnd).as_bool())
-                && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
-            {
+            if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
                 let mut handled = false;
-                with_window(|window| handled = window.key(VIRTUAL_KEY(msg.wParam.0 as u16)));
+                with_window(|window| {
+                    let target = window.input_window();
+                    if msg.hwnd == target || IsChild(target, msg.hwnd).as_bool() {
+                        handled = window.key(VIRTUAL_KEY(msg.wParam.0 as u16));
+                    }
+                });
                 if handled {
                     continue;
                 }

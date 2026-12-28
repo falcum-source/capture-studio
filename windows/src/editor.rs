@@ -117,6 +117,7 @@ pub enum Action {
     DesktopForWindow(bool),
     Suppression(usize),
     TestLevels,
+    Chat,
     Events,
     HideOnPrimary,
     RetryPreview,
@@ -144,6 +145,7 @@ pub enum Action {
     Lock(usize),
     Move(usize, bool),
     Picture,
+    AddFeed(Feed),
     Duplicate,
     Delete,
     Scroll(bool, i32),
@@ -170,6 +172,7 @@ pub enum Effect {
     Repair,
     ApplySettings,
     TestLevels,
+    Chat,
     Events,
     CheckPc,
 }
@@ -489,8 +492,11 @@ impl Editor {
         self.message = text.to_owned();
         self.error = error;
     }
+    pub fn preview_doc(&self) -> &Studio {
+        self.draft.as_ref().unwrap_or(&self.doc)
+    }
     pub fn appearance(&self) -> Appearance {
-        self.draft.as_ref().unwrap_or(&self.doc).appearance
+        self.preview_doc().appearance
     }
     pub fn target_page(&self) -> std::ops::Range<usize> {
         self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
@@ -624,11 +630,15 @@ impl Editor {
     }
     pub fn action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
+        let feed_toggle = matches!(action, Visible(i) if self.doc.scene().layers.get(i)
+            .is_some_and(|layer| matches!(layer.source, Source::Audience(_))));
         if self.live.is_some()
+            && !feed_toggle
             && !matches!(
                 action,
                 Stop | SaveReplay
                     | Events
+                    | Chat
                     | Mixer(_)
                     | AudioTab(_)
                     | Suppression(_)
@@ -687,6 +697,7 @@ impl Editor {
             SaveReport => return Effect::SaveReport,
             Update(cmd) => return Effect::Update(cmd),
             Audience(cmd) => return self.audience_command(cmd),
+            Chat => return Effect::Chat,
             Events => return Effect::Events,
             Accent(i) if draft && i < ACCENTS.len() => doc.appearance.accent = i,
             Typeface(i) if draft && i <= 2 => doc.appearance.font = i,
@@ -1015,6 +1026,19 @@ impl Editor {
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
+            AddFeed(feed) => {
+                let anchor = if feed == Feed::Chat { 6 } else { 1 };
+                if self.page != Page::AddSource || !doc.scene_mut().add_feed(feed, anchor) {
+                    return Effect::None;
+                }
+                self.source_offset = 0;
+                self.selected = Some(0);
+                self.open(Page::Studio);
+                if !self.doc.audience.configured() {
+                    self.notice("Open Chat → Accounts to connect your channels.", false);
+                }
+                return Effect::Persist;
+            }
             Picture => return Effect::ChoosePicture,
             Scroll(scenes, delta) => {
                 let offset = if scenes {
@@ -1113,6 +1137,28 @@ impl Editor {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
+        if let Source::Audience(feed) = layer.source {
+            let area = layer.positions[side].area(stage, feed.aspect());
+            if layer.visible {
+                let icon = if feed == Feed::Chat {
+                    Icon::Chat
+                } else {
+                    Icon::Heart
+                };
+                c.tint(area, 0x101210, 225);
+                let size = (area.h * 0.52).min(18.);
+                c.icon(icon, area.x + size, area.cy(), size, ACCENT);
+                c.fit_text(
+                    rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
+                    feed.label(),
+                    size.min(15.),
+                    true,
+                    WHITE,
+                );
+            }
+            c.style = style;
+            return area;
+        }
         let image = match &layer.source {
             Source::Picture(path) => self.image(path),
             _ => None,
@@ -1125,12 +1171,7 @@ impl Editor {
             || c.measure(text, 36., true) / 48. + 0.5,
             |p| p.width() as f32 / p.height() as f32,
         );
-        let pos = layer.positions[side];
-        let width = (stage.w * pos.width).min(stage.h * aspect);
-        let height = width / aspect;
-        let x = (pos.x * stage.w).min(stage.w - width);
-        let y = (pos.y * stage.h).min(stage.h - height);
-        let r = rect(stage.x + x, stage.y + y, width, height);
+        let r = layer.positions[side].area(stage, aspect);
         if layer.visible {
             if let Some(image) = image {
                 c.image(image, r);
@@ -1139,7 +1180,7 @@ impl Editor {
                 c.centre(
                     r,
                     text,
-                    height * 0.75,
+                    r.h * 0.75,
                     true,
                     if matches!(layer.source, Source::Text(_)) {
                         WHITE
@@ -1162,18 +1203,50 @@ impl Editor {
         }
     }
     pub fn overlay_at(&self, width: u32, height: u32) -> Result<Option<Pixmap>, &'static str> {
+        Ok(match self.artwork(width, height, false)?.pop() {
+            Some(Artwork::Static(image)) => Some(image),
+            _ => None,
+        })
+    }
+
+    /// Back to front. Flatten adjacent static layers, leaving slots for the
+    /// small live textures. Editor labels never enter recordings or streams.
+    pub fn artwork(
+        &self,
+        width: u32,
+        height: u32,
+        streaming: bool,
+    ) -> Result<Vec<Artwork>, &'static str> {
         if self.images.iter().any(|p| p.1.is_none()) {
             return Err("A scene picture is missing. Remove it or restore the file.");
         }
-        if !self.doc.scene().layers.iter().any(|l| l.visible) {
-            return Ok(None);
+        let side = (width < height) as usize;
+        let mut result = Vec::new();
+        let mut canvas: Option<Canvas> = None;
+        for (i, layer) in self.doc.scene().layers.iter().enumerate().rev() {
+            if !layer.visible {
+                continue;
+            }
+            if let Source::Audience(feed) = layer.source {
+                if streaming {
+                    if let Some(c) = canvas.take() {
+                        result.push(Artwork::Static(c.pixels));
+                    }
+                    result.push(Artwork::Live(feed, layer.positions[side]));
+                }
+            } else {
+                let c = canvas.get_or_insert_with(|| Canvas::new(width, height, 1.));
+                self.draw_layer(c, c.bounds(), i, side);
+            }
         }
-        let vertical = width < height;
-        let mut c = Canvas::new(width, height, 1.);
-        let stage = c.bounds();
-        for i in (0..self.doc.scene().layers.len()).rev() {
-            self.draw_layer(&mut c, stage, i, vertical as usize);
+        if let Some(c) = canvas {
+            result.push(Artwork::Static(c.pixels));
         }
-        Ok(Some(c.pixels))
+        Ok(result)
     }
+}
+
+pub enum Artwork {
+    Static(Pixmap),
+    Live(Feed, Placement),
 }

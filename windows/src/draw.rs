@@ -146,7 +146,7 @@ impl Canvas {
         match c {
             ACCENT => accent,
             SELECTED => mix(0x1c1e22, accent, 10),
-            RAIL | CARD | BASE | DIALOG => mix(c, 0, self.style.darkness as u32),
+            RAIL | CARD | BASE => mix(c, 0, self.style.darkness as u32),
             _ => c,
         }
     }

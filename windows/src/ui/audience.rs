@@ -169,7 +169,7 @@ impl View<'_> {
                     }
                     self.c.fill(rect(x, a + 46., w, 1.), BORDER);
                 }
-                let opts = ui.doc.audience.overlay;
+                let opts = ui.doc.audience_options();
                 let visible = opts.permitted(audience::simulcast(&ui.doc))
                     && (if alerts { opts.alerts } else { opts.chat });
                 let hint = if ui.live.is_some() && !desk.protected {
@@ -320,52 +320,38 @@ impl View<'_> {
                     if opts.seconds < 15 {
                         self.small(x + 420., y + 307., Icon::Up, cmd(Cmd::Duration(1)), ACCENT);
                     }
-                    self.c
-                        .text(right - 186., y + 319., "Position", 13., true, MUTED);
-                    for i in 0..9 {
-                        let a = cmd(Cmd::Anchor(i));
-                        let r = rect(
-                            right - 112. + (i % 3) as f32 * 39.,
-                            y + 287. + (i / 3) as f32 * 23.,
-                            34.,
-                            20.,
-                        );
-                        self.c.fill(
-                            r,
-                            if i == opts.anchor {
-                                ACCENT
-                            } else if self.over(a) {
-                                MUTED
-                            } else {
-                                LIGHT
-                            },
-                        );
-                        self.hit(r, a);
-                    }
                     self.c.text(
                         x,
-                        y + 341.,
+                        y + 343.,
                         "Select an event to override its shared settings.",
                         12.,
                         false,
                         MUTED,
                     );
-                    for (i, (label, value, action)) in [
-                        ("Show combined chat", opts.chat, Cmd::Chat),
-                        ("Show combined alerts", opts.alerts, Cmd::Alerts),
-                        (
-                            "Allow combined overlays during Twitch simulcasts",
-                            opts.simulcast,
-                            Cmd::Simulcast,
-                        ),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let top = 361. + i as f32 * 38.;
-                        self.c.fill(row(top, 1.), BORDER);
-                        self.switch(row(top, 38.), label, value, cmd(action), true);
-                    }
+                    self.c.fill(row(364., 1.), BORDER);
+                    self.c.text(
+                        x,
+                        y + 389.,
+                        "Add Chat overlay or Alert overlay under Sources.",
+                        14.,
+                        true,
+                        WHITE,
+                    );
+                    self.c.text(
+                        x,
+                        y + 414.,
+                        "Drag each source on the canvas. Use its eye to hide it.",
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                    self.switch(
+                        row(437., 38.),
+                        "Allow combined overlays during Twitch simulcasts",
+                        opts.simulcast,
+                        cmd(Cmd::Simulcast),
+                        true,
+                    );
                 } else {
                     self.c.text(x, y + 262., "Title", 13., true, MUTED);
                     self.field(rect(x + 54., y + 245., w - 164., 35.), Field::Name);

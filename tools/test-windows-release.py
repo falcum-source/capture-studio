@@ -29,6 +29,10 @@ def blocked(code, **headers):
 
 
 class WindowsRelease(unittest.TestCase):
+    def test_release_snapshot_keeps_agent_instructions(self):
+        self.assertIn("AGENTS.md", ship["PUBLIC"])
+        self.assertTrue((ship["ROOT"] / "AGENTS.md").is_file())
+
     def test_updater_contract(self):
         ship["verify"](release, tag, assets, False)
         for override in (dict(tag_name="v1.2.2"), dict(draft=True), dict(prerelease=True),

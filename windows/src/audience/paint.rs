@@ -102,17 +102,62 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
     }
 }
 
-impl Tile {
-    pub fn to_bgra(&mut self) {
-        for p in self.bitmap.data_mut().as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            if a != 0 && a < 255 {
-                for c in &mut p[..3] {
-                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-            p.swap(0, 2);
+/// Independent textures can be positioned and hidden on each canvas.
+pub struct Tiles {
+    pub chat: Option<Tile>,
+    pub alerts: Option<Tile>,
+}
+impl Tiles {
+    pub fn new(display: &Display, art: Option<&Pixmap>) -> Self {
+        let chat = display.messages.iter().any(Option::is_some).then(|| {
+            let mut messages = display.clone();
+            messages.alert = None;
+            paint_with(&messages, None)
+        });
+        let alerts = display.alert.as_ref().map(|_| {
+            let mut alert = display.clone();
+            alert.messages = Default::default();
+            paint_with(&alert, art)
+        });
+        Self { chat, alerts }
+    }
+    pub fn get(&self, feed: crate::studio::Feed) -> Option<&Tile> {
+        match feed {
+            crate::studio::Feed::Chat => self.chat.as_ref(),
+            crate::studio::Feed::Alerts => self.alerts.as_ref(),
         }
+    }
+}
+
+pub fn to_bgra(bitmap: &mut Pixmap) {
+    for p in bitmap.data_mut().as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        if a != 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+        p.swap(0, 2);
+    }
+}
+
+impl Tile {
+    pub fn placed(
+        &self,
+        feed: crate::studio::Feed,
+        position: crate::studio::Placement,
+        width: u32,
+        height: u32,
+    ) -> [i32; 4] {
+        let area = position.area(rect(0., 0., width as f32, height as f32), feed.aspect());
+        let even = |v: f32| (v.round() as i32) & !1;
+        let w = even(area.w).max(2).min(width as i32);
+        let h = even(area.w * self.bitmap.height() as f32 / self.bitmap.width() as f32)
+            .max(2)
+            .min(height as i32);
+        let x = even(area.x).clamp(0, width as i32 - w);
+        let y = even(area.b() - h as f32).clamp(0, height as i32 - h);
+        [x, y, x + w, y + h]
     }
     pub fn rect(&self, width: u32, height: u32) -> [i32; 4] {
         let w = if width > height {

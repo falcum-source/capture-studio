@@ -8,7 +8,7 @@ use crate::{
     video::Video,
 };
 use capture_studio::{
-    editor::Editor,
+    editor::{Artwork, Editor},
     live::{Live, Mode},
     media::Counters,
     outputs::{Group, MAX_FILES, SLOTS},
@@ -28,36 +28,31 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tiny_skia::Pixmap;
+
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
 
-type Layers = Vec<Option<Arc<Pixmap>>>;
+type Layers = Vec<Arc<[Artwork]>>;
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     let mut layers: Layers = Vec::with_capacity(groups.len());
     for (i, g) in groups.iter().enumerate() {
         let q = g.quality;
         // Resolution and orientation determine artwork. Different encode
         // rates can reuse one raster and keep it for a source resize.
-        if let Some(j) = groups[..i]
-            .iter()
-            .position(|other| other.quality.width == q.width && other.quality.height == q.height)
-        {
+        if let Some(j) = groups[..i].iter().position(|other| {
+            other.quality.width == q.width
+                && other.quality.height == q.height
+                && other.slots.is_empty() == g.slots.is_empty()
+        }) {
             layers.push(layers[j].clone());
             continue;
         }
-        let mut layer = editor.overlay_at(q.width, q.height)?;
-        if let Some(bitmap) = &mut layer {
-            for p in bitmap.data_mut().as_chunks_mut::<4>().0 {
-                let a = p[3] as u32;
-                if a > 0 && a < 255 {
-                    for c in &mut p[..3] {
-                        *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                    }
-                }
-                p.swap(0, 2);
+        let mut artwork = editor.artwork(q.width, q.height, !g.slots.is_empty())?;
+        for layer in &mut artwork {
+            if let Artwork::Static(bitmap) = layer {
+                capture_studio::audience::to_bgra(bitmap);
             }
         }
-        layers.push(layer.map(Arc::new));
+        layers.push(artwork.into());
     }
     Ok(layers)
 }
@@ -104,7 +99,7 @@ impl Capture {
         let pending = commands.clone();
         let state = Arc::new(State {
             board: Default::default(),
-            display: std::sync::Mutex::new(doc.audience.clone()),
+            display: std::sync::Mutex::new(doc.audience_settings()),
             control: Arc::default(),
             encoder: OnceLock::new(),
             clock: OnceLock::new(),

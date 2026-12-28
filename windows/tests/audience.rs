@@ -161,13 +161,34 @@ fn audience_controls_stay_available_during_capture_but_accounts_do_not() {
     let open = |t| Action::Open(Screen::Audience(t));
     ui.render(&mut c);
     assert!(ui.area(Action::Events).is_some());
+    assert!(ui.area(Action::Chat).is_some());
+    assert_eq!(ui.action(Action::Chat, ""), Effect::Chat);
+    assert_eq!(ui.page, Screen::Studio);
+    assert!(ui.area(Action::Open(Screen::View)).is_some());
     ui.open(Screen::View);
+    ui.action(Action::PreviewRate(60), "");
+    assert_eq!(ui.action(Action::Chat, ""), Effect::Chat);
+    assert_eq!(ui.page, Screen::View);
+    assert_eq!(ui.draft.as_ref().unwrap().preview_fps, 60);
     ui.render(&mut c);
-    assert!(ui.area(open(Tab::Chat)).is_some());
+    assert!(ui.area(open(Tab::Chat)).is_none());
+    assert!(ui.area(open(Tab::Overlay)).is_none());
+    ui.action(Action::Close, "");
+    ui.open(Screen::AddSource);
+    ui.action(Action::AddFeed(capture_studio::studio::Feed::Chat), "");
     ui.action(open(Tab::Chat), "");
     ui.render(&mut c);
     assert!(ui.area(open(Tab::Accounts)).is_some());
     ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.open(Screen::Studio);
+    ui.render(&mut c);
+    assert_eq!(ui.action(Action::Chat, ""), Effect::Chat);
+    assert_eq!(ui.page, Screen::Studio);
+    assert!(ui.area(Action::Visible(0)).is_some());
+    assert_eq!(ui.action(Action::Visible(0), ""), Effect::Persist);
+    assert!(!ui.doc.audience_options().chat);
+    assert_eq!(ui.action(Action::Visible(0), ""), Effect::Persist);
+    assert!(ui.doc.audience_options().chat);
     ui.action(open(Tab::Alerts), "");
     ui.render(&mut c);
     assert!(ui.area(open(Tab::Accounts)).is_none());
@@ -175,20 +196,13 @@ fn audience_controls_stay_available_during_capture_but_accounts_do_not() {
     assert_eq!(ui.action(Action::Audience(Command::Pair), ""), Effect::None);
     ui.action(open(Tab::Overlay), "");
     ui.render(&mut c);
-    for cmd in [
-        Command::Chat,
-        Command::Alerts,
-        Command::Simulcast,
-        Command::Colour(1),
-        Command::Anchor(0),
-        Command::Style(2),
-    ] {
+    for cmd in [Command::Simulcast, Command::Colour(1), Command::Style(2)] {
         assert!(ui.area(Action::Audience(cmd)).is_some());
         assert_eq!(ui.action(Action::Audience(cmd), ""), Effect::Persist);
     }
     let data = serde_json::to_string(&ui.doc).unwrap();
     let restored = Studio::read(&data, || panic!());
-    assert!(restored.audience.overlay.permitted(true));
+    assert!(restored.audience_options().permitted(true));
     assert_eq!(restored.audience.overlay.style, 2);
     assert!(
         !data.contains("access_token")
@@ -250,12 +264,12 @@ fn all_anchors_visible_in_wide_and_portrait_and_all_controls_reachable() {
     let mut c = Canvas::new(920, 560, 1.);
     ui.render(&mut c);
     for i in 0..9 {
-        let a = Action::Audience(Command::Anchor(i));
-        let r = ui.area(a).unwrap();
-        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-        ui.action(a, "");
+        use capture_studio::studio::Feed;
+        let layer = Feed::Alerts.layer(i);
         for (w, h) in [(720, 1280), (1280, 720)] {
-            let [l, t, r, b] = paint(&ui.doc.audience.preview(0)).rect(w, h);
+            let position = layer.positions[(w < h) as usize];
+            let [l, t, r, b] =
+                paint(&ui.doc.audience.preview(0)).placed(Feed::Alerts, position, w, h);
             assert!(l >= 0 && t >= 0 && r <= w as i32 && b <= h as i32);
         }
     }
@@ -272,4 +286,41 @@ fn all_anchors_visible_in_wide_and_portrait_and_all_controls_reachable() {
         let r = ui.area(a).unwrap();
         assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
     }
+}
+
+#[test]
+fn live_chat_and_alerts_use_different_textures_and_canvas_positions() {
+    use capture_studio::studio::Feed;
+    let mut b = Board::default();
+    let events = sample();
+    for index in [0, 1] {
+        b.apply(twitch(&events["twitch"][index]).unwrap());
+    }
+    let options = Options {
+        chat: true,
+        alerts: true,
+        ..Default::default()
+    };
+    let display = b.display(options, false, Instant::now()).unwrap();
+    let tiles = Tiles::new(&display, None);
+    assert_eq!(tiles.chat.as_ref().unwrap().bitmap.height(), 48);
+    assert_eq!(tiles.alerts.as_ref().unwrap().bitmap.height(), 80);
+    for (w, h) in [(720, 1280), (1280, 720)] {
+        let side = (w < h) as usize;
+        let bounds = |feed: Feed, anchor| {
+            tiles
+                .get(feed)
+                .unwrap()
+                .placed(feed, feed.layer(anchor).positions[side], w, h)
+        };
+        let chat = bounds(Feed::Chat, 6);
+        let alert = bounds(Feed::Alerts, 1);
+        assert!(alert[3] < chat[1]);
+        assert!(chat[3] < h as i32 && alert[0] > 0);
+        assert!(chat.iter().chain(&alert).all(|n| n % 2 == 0));
+    }
+    let mut private = options;
+    private.alerts = false;
+    let display = b.display(private, false, Instant::now()).unwrap();
+    assert!(Tiles::new(&display, None).alerts.is_none());
 }

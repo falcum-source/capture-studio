@@ -2,7 +2,7 @@
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
-    paint_with, Channel, Settings, Tile,
+    to_bgra, Channel, Settings, Tiles,
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
@@ -100,7 +100,7 @@ pub fn listen(board: Shared, settings: &Settings) -> Connection {
     connection
 }
 
-pub type Banner = Option<Arc<Tile>>;
+pub type Banner = Option<Arc<Tiles>>;
 pub fn produce(
     state: Arc<State>,
     settings: Settings,
@@ -146,9 +146,11 @@ pub fn produce(
                     .and_then(capture_studio::editor::picture);
             }
             let next = display.as_ref().map(|d| {
-                let mut tile = paint_with(d, art.as_ref());
-                tile.to_bgra();
-                Arc::new(tile)
+                let mut tiles = Tiles::new(d, art.as_ref());
+                for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
+                    to_bgra(&mut tile.bitmap);
+                }
+                Arc::new(tiles)
             });
             let _ = pending.try_recv();
             let _ = tx.try_send(next);

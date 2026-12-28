@@ -211,7 +211,7 @@ impl View<'_> {
         }
         let wide = 16. / 9.;
         let portrait = 9. / 16.;
-        let both = ui.doc.vertical;
+        let both = ui.preview_doc().vertical;
         let gap = if both { 6. } else { 0. };
         let aspect = if both { wide + portrait } else { wide };
         let h = (r.h - if both { 40. } else { 20. }).min((r.w - 48. - gap) / aspect);
@@ -404,7 +404,9 @@ impl View<'_> {
             } else {
                 match layers[i].source {
                     Source::Text(_) => Icon::Text,
-                    _ => Icon::Photo,
+                    Source::Audience(Feed::Chat) => Icon::Chat,
+                    Source::Audience(Feed::Alerts) => Icon::Heart,
+                    Source::Picture(_) => Icon::Photo,
                 }
             };
             let label = if scenes {
@@ -421,9 +423,13 @@ impl View<'_> {
                 17.,
                 if selected { ACCENT } else { MUTED },
             );
-            let reserve = if ui.live.is_some() {
+            let live_feed = ui.live.is_some()
+                && !scenes
+                && !base
+                && matches!(layers[i].source, Source::Audience(_));
+            let reserve = if ui.live.is_some() && !live_feed {
                 9.
-            } else if scenes {
+            } else if scenes || live_feed {
                 35.
             } else if base {
                 72.
@@ -440,6 +446,18 @@ impl View<'_> {
             if ui.live.is_some() {
                 if scenes {
                     self.hit(row, action);
+                } else if live_feed {
+                    self.small(
+                        row.r() - 17.,
+                        row.cy(),
+                        if layers[i].visible {
+                            Icon::Eye
+                        } else {
+                            Icon::Hidden
+                        },
+                        Action::Visible(i),
+                        MUTED,
+                    );
                 }
                 continue;
             }
@@ -456,9 +474,13 @@ impl View<'_> {
                 self.small(
                     row.r() - 49.,
                     row.cy(),
-                    if doc.preview { Icon::Eye } else { Icon::Hidden },
+                    if ui.doc.preview {
+                        Icon::Eye
+                    } else {
+                        Icon::Hidden
+                    },
                     Action::TogglePreview,
-                    if doc.preview { ACCENT } else { MUTED },
+                    if ui.doc.preview { ACCENT } else { MUTED },
                 );
                 self.c
                     .icon(Icon::More, row.r() - 17., row.cy(), 15., ACCENT);
@@ -706,24 +728,28 @@ impl View<'_> {
             }
         }
         let last = row(3.);
-        let half = (last.w - 6.) * 0.5;
-        let (name, action) = if ui.live.is_some() {
-            (
-                "Chat",
-                Action::Open(Page::Audience(crate::audience::Tab::Chat)),
-            )
-        } else {
-            ("Settings", Action::Open(Page::View))
-        };
+        let mut x = last.x;
+        if ui.live.is_none() {
+            let width = last.w * 0.38;
+            self.button(
+                rect(x, last.y, width, last.h),
+                None,
+                "Settings",
+                Action::Open(Page::View),
+                false,
+            );
+            x += width + 4.;
+        }
+        let width = (last.r() - x - 4.) / 2.;
         self.button(
-            rect(last.x, last.y, half, last.h),
+            rect(x, last.y, width, last.h),
             None,
-            name,
-            action,
+            "Chat",
+            Action::Chat,
             false,
         );
         self.button(
-            rect(last.x + half + 6., last.y, half, last.h),
+            rect(x + width + 4., last.y, width, last.h),
             None,
             "Events",
             Action::Events,
@@ -813,7 +839,7 @@ impl Editor {
         if self.preview != Preview::Visible || self.preview_config().is_none() {
             return [None; 2];
         }
-        let dimmed = self.page.dims_preview();
+        let dimmed = self.draft.is_none() && self.page.dims_preview();
         let has_art = self.doc.scene().layers.iter().any(|l| l.visible);
         // Include antialiased edges when a popup falls between physical pixels.
         let panel = self.popup.map(|r| c.bounds_px(r.inset(-2.)));
@@ -837,9 +863,14 @@ impl Editor {
     }
 
     pub fn render(&mut self, c: &mut Canvas) {
+        if self.draft.is_none() {
+            return self.render_workspace(c);
+        }
         let b = c.bounds();
         c.style = self.appearance();
-        c.clear(BASE);
+        // Keep dialog panels readable independently of the editor tint.
+        c.style.darkness = 0;
+        c.clear(DIALOG);
         let mut hits = std::mem::take(&mut self.hits);
         hits.clear();
         let mut v = View {
@@ -849,6 +880,30 @@ impl Editor {
             hover: self.hover,
             focus: self.focus,
             pressed: self.pressed,
+        };
+        v.dialog(self, b);
+        self.hits = v.hits;
+    }
+
+    /// The main HWND stays visible while Settings owns input and its own hit map.
+    pub fn render_workspace(&mut self, c: &mut Canvas) {
+        let b = c.bounds();
+        c.style = self.appearance();
+        c.clear(BASE);
+        let editing = self.draft.is_some();
+        let mut hits = if editing {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.hits)
+        };
+        hits.clear();
+        let mut v = View {
+            c,
+            popup: None,
+            hits,
+            hover: self.hover.filter(|_| !editing),
+            focus: self.focus.filter(|_| !editing),
+            pressed: self.pressed.filter(|_| !editing),
         };
 
         let bar = if self.live.is_none() { MENU_HEIGHT } else { 0. };
@@ -884,6 +939,11 @@ impl Editor {
             v.controls(self, rect(x, top + mix + GUTTER, right, mix));
         }
         v.status(b, self);
+        if editing {
+            v.menu(self, b, None);
+            self.popup = None;
+            return;
+        }
         if self.page != Page::Studio {
             v.hits.clear();
             if self.page.dims_preview() {
@@ -946,7 +1006,7 @@ impl View<'_> {
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 498.),
-            AddSource => ("Add source", 377.),
+            AddSource => ("Add source", 505.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),
             SceneOptions => ("Scene options", 358.),
@@ -973,12 +1033,9 @@ impl View<'_> {
         let small = |dy: f32| rect(x, y + dy, width, 42.);
         self.popup(dialog);
         if rail > 0. {
-            self.c.round_alpha(
+            self.c.fill(
                 rect(dialog.x + 1., dialog.y + 1., rail - 1., dialog.h - 2.),
                 RAIL,
-                0.,
-                self.c.opacity(RAIL),
-                true,
             );
         }
         self.c.text(
@@ -1008,8 +1065,6 @@ impl View<'_> {
                 ("Keybinds", Keys),
                 ("Appearance", Page::Appearance),
                 ("PC check", Hardware),
-                ("Chat & events", Audience(crate::audience::Tab::Chat)),
-                ("Alert designer", Audience(crate::audience::Tab::Overlay)),
                 ("OBS import", Obs(crate::obs::Tab::Home)),
                 ("Updates", Updates),
             ];
@@ -1040,8 +1095,6 @@ impl View<'_> {
                     Icon::Grid,
                     Icon::Sliders,
                     Icon::Chart,
-                    Icon::Chat,
-                    Icon::Heart,
                     Icon::Folder,
                     Icon::Down,
                 ][i];
@@ -2001,12 +2054,26 @@ impl View<'_> {
                             "A caption or channel name",
                             Action::Open(AddText),
                         ),
+                        (
+                            Icon::Chat,
+                            Feed::Chat.label(),
+                            "Show Twitch and YouTube messages",
+                            Action::AddFeed(Feed::Chat),
+                        ),
+                        (
+                            Icon::Heart,
+                            Feed::Alerts.label(),
+                            "Show follows, subscriptions and tips",
+                            Action::AddFeed(Feed::Alerts),
+                        ),
                     ]
                     .into_iter()
                     .enumerate()
                     {
                         let row = mid(5. + i as f32 * 64., 63.);
-                        let room = room || matches!(a, Action::Browse(_));
+                        let added =
+                            matches!(a, Action::AddFeed(feed) if ui.doc.scene().has_feed(feed));
+                        let room = !added && (room || matches!(a, Action::Browse(_)));
                         if room {
                             self.hit(row, a);
                             if self.over(a) {
@@ -2030,7 +2097,13 @@ impl View<'_> {
                         );
                         self.c
                             .text(x + 48., row.cy() + 11., desc, 13., false, MUTED);
-                        self.c.icon(Icon::Plus, right - 13., row.cy(), 18., MUTED);
+                        self.c.icon(
+                            if added { Icon::Check } else { Icon::Plus },
+                            right - 13.,
+                            row.cy(),
+                            18.,
+                            if added { ACCENT } else { MUTED },
+                        );
                     }
                     if !room {
                         self.c.text(
@@ -2072,13 +2145,23 @@ impl View<'_> {
                 }
                 LayerOptions(i) => {
                     let layer = &ui.doc.scene().layers[i];
+                    use crate::audience::Tab;
+                    let (icon, label, page) = match layer.source {
+                        Source::Audience(Feed::Chat) => {
+                            (Icon::Chat, "Chat & accounts", Audience(Tab::Chat))
+                        }
+                        Source::Audience(Feed::Alerts) => {
+                            (Icon::Heart, "Alert designer", Audience(Tab::Overlay))
+                        }
+                        _ => (Icon::Edit, "Edit text", EditText(i)),
+                    };
                     option(
                         self,
                         0.,
-                        Icon::Edit,
-                        "Edit text",
-                        Action::Open(EditText(i)),
-                        matches!(layer.source, Source::Text(_)) && !layer.locked,
+                        icon,
+                        label,
+                        Action::Open(page),
+                        !matches!(layer.source, Source::Picture(_)) && !layer.locked,
                     );
                     option(
                         self,

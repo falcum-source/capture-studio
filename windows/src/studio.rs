@@ -16,6 +16,50 @@ pub const MAX_OVERLAYS: usize = 8;
 pub enum Source {
     Text(String),
     Picture(PathBuf),
+    Audience(Feed),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Feed {
+    Chat,
+    Alerts,
+}
+impl Feed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat overlay",
+            Self::Alerts => "Alert overlay",
+        }
+    }
+    pub fn aspect(self) -> f32 {
+        // Reserve three lines of chat so messages grow inside a stable frame.
+        match self {
+            Self::Chat => 600. / 120.,
+            Self::Alerts => 600. / 80.,
+        }
+    }
+    pub fn layer(self, anchor: usize) -> Layer {
+        let positions = [(0.41, 16. / 9.), (0.9, 9. / 16.)].map(|(width, ratio)| {
+            let x = match anchor % 3 {
+                0 => 0.025,
+                2 => 0.975 - width,
+                _ => (1. - width) / 2.,
+            };
+            let h = width * ratio / self.aspect();
+            let y = match anchor / 3 {
+                0 => 0.04,
+                1 => (1. - h) / 2.,
+                _ => 0.96 - h,
+            };
+            Placement { x, y, width }
+        });
+        Layer {
+            source: Source::Audience(self),
+            visible: true,
+            locked: false,
+            positions,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -32,10 +76,20 @@ pub struct Placement {
     pub y: f32,
     pub width: f32,
 }
+impl Placement {
+    pub fn area(self, stage: crate::draw::Rect, aspect: f32) -> crate::draw::Rect {
+        let width = (stage.w * self.width).min(stage.h * aspect);
+        let height = width / aspect;
+        let x = (self.x * stage.w).min(stage.w - width);
+        let y = (self.y * stage.h).min(stage.h - height);
+        crate::draw::rect(stage.x + x, stage.y + y, width, height)
+    }
+}
 impl Layer {
     pub fn name(&self) -> &str {
         match &self.source {
             Source::Text(text) => text,
+            Source::Audience(feed) => feed.label(),
             Source::Picture(path) => path
                 .file_stem()
                 .and_then(|n| n.to_str())
@@ -57,6 +111,18 @@ pub struct Scene {
     pub layers: Vec<Layer>,
 }
 impl Scene {
+    pub fn has_feed(&self, feed: Feed) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source == Source::Audience(feed))
+    }
+    pub fn add_feed(&mut self, feed: Feed, anchor: usize) -> bool {
+        if self.layers.len() >= MAX_OVERLAYS || self.has_feed(feed) {
+            return false;
+        }
+        self.layers.insert(0, feed.layer(anchor));
+        true
+    }
     pub fn new(name: String) -> Self {
         Self {
             name,
@@ -242,7 +308,37 @@ impl Studio {
             s.site = 0;
         }
         s.normalise();
+        // Earlier versions enabled overlays for every scene. Convert once, never
+        // displacing an existing layer or reviving a removed source on restart.
+        let chat = std::mem::take(&mut s.audience.overlay.chat);
+        let alerts = std::mem::take(&mut s.audience.overlay.alerts);
+        let anchor = s.audience.overlay.anchor;
+        for scene in &mut s.scenes {
+            if alerts {
+                scene.add_feed(Feed::Alerts, anchor);
+            }
+            if chat {
+                scene.add_feed(Feed::Chat, if alerts { (anchor + 6) % 9 } else { anchor });
+            }
+        }
         s
+    }
+    pub fn audience_options(&self) -> crate::audience::Options {
+        let mut options = self.audience.overlay;
+        let visible = |feed| {
+            self.scene()
+                .layers
+                .iter()
+                .any(|layer| layer.visible && layer.source == Source::Audience(feed))
+        };
+        options.chat = visible(Feed::Chat);
+        options.alerts = visible(Feed::Alerts);
+        options
+    }
+    pub fn audience_settings(&self) -> crate::audience::Settings {
+        let mut settings = self.audience.clone();
+        settings.overlay = self.audience_options();
+        settings
     }
     pub fn editor_fps(&self) -> u32 {
         match self.preview_fps {

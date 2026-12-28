@@ -5,13 +5,13 @@ use crate::{
     hardware::Encoder,
     samples::{self, Output},
 };
+use capture_studio::editor::Artwork;
 use capture_studio::{
     media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
     studio::Quality,
 };
 use std::sync::{atomic::Ordering::Relaxed, Arc};
-use tiny_skia::Pixmap;
 use windows::{
     core::{Interface, Result},
     Graphics::SizeInt32,
@@ -26,9 +26,8 @@ pub struct Video {
     scratch: Option<IMFMediaBuffer>,
     device: ID3D11Device,
     gpu: Processor,
-    layer: Option<Arc<Pixmap>>,
-    tile: Option<Arc<capture_studio::audience::Tile>>,
-    streaming: bool,
+    layer: Arc<[Artwork]>,
+    tile: crate::watch::Banner,
     q: Quality,
     interval: u64,
     next: u64,
@@ -51,12 +50,12 @@ impl Video {
         size: SizeInt32,
         enc: Encoder,
         group: &Group,
-        layer: Option<Arc<Pixmap>>,
+        layer: Arc<[Artwork]>,
         stats: Arc<Counters>,
     ) -> Result<Self> {
         let q = group.quality;
         let mut gpu = Processor::new(device, size, q)?;
-        gpu.layer(layer.as_deref())?;
+        gpu.scene(&layer)?;
         let events = unsafe {
             if enc
                 .mft
@@ -81,7 +80,6 @@ impl Video {
             gpu,
             layer,
             tile: None,
-            streaming: !group.slots.is_empty(),
             interval: if group.slots.is_empty() {
                 4_000_000
             } else {
@@ -104,23 +102,34 @@ impl Video {
         })
     }
 
-    pub fn scene(&mut self, layer: Option<Arc<Pixmap>>) -> Result<()> {
-        self.gpu.layer(layer.as_deref())?;
+    pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
+        self.gpu.scene(&layer)?;
         self.layer = layer;
-        if self.gpu.audience(self.tile.as_deref()).is_err() {
+        // A missing dynamic plane must not interrupt recording or streaming.
+        if self
+            .gpu
+            .audience(&self.layer, self.tile.as_deref())
+            .is_err()
+        {
             self.tile = None;
         }
         self.requested = true;
         Ok(())
     }
 
-    pub fn audience(&mut self, tile: Option<Arc<capture_studio::audience::Tile>>) -> Result<()> {
-        if self.streaming {
+    pub fn audience(&mut self, tile: crate::watch::Banner) -> Result<()> {
+        if self
+            .layer
+            .iter()
+            .any(|layer| matches!(layer, Artwork::Live(..)))
+        {
             self.tile = None;
-            self.gpu.audience(tile.as_deref())?;
-            self.tile = tile;
             self.dirty = true;
+            self.gpu.audience(&self.layer, tile.as_deref())?;
         }
+        // Keep the cache up to date even when the current scene has no feed.
+        // In particular, never revive an expired alert on a later scene switch.
+        self.tile = tile;
         Ok(())
     }
 
@@ -322,8 +331,8 @@ impl Video {
         }
         if self.gpu.size != size {
             let mut gpu = Processor::new(&self.device, size, self.q)?;
-            gpu.layer(self.layer.as_deref())?;
-            if gpu.audience(self.tile.as_deref()).is_err() {
+            gpu.scene(&self.layer)?;
+            if gpu.audience(&self.layer, self.tile.as_deref()).is_err() {
                 self.tile = None;
             }
             self.gpu = gpu;

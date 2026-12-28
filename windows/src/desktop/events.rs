@@ -8,24 +8,38 @@ use capture_studio::{
 use std::cell::Cell;
 
 thread_local! {
-    static HANDLE: Cell<HWND> = Cell::new(HWND::default());
-    static DATA: RefCell<Feed> = RefCell::new(Feed::default());
+    static CHAT: Popout = Popout::default();
+    static EVENTS: Popout = Popout::default();
 }
 #[derive(Default)]
-struct Feed {
+struct Popout {
+    handle: Cell<HWND>,
+    data: RefCell<Data>,
+}
+#[derive(Default)]
+struct Data {
     page: Snapshot,
     style: capture_studio::studio::Appearance,
     offset: usize,
     hide: Option<bool>,
+    link: Option<Tab>,
 }
-pub(super) unsafe fn close() {
-    let h = HANDLE.get();
-    if !h.is_invalid() {
-        let _ = DestroyWindow(h);
+fn popout(feed: Feed) -> &'static std::thread::LocalKey<Popout> {
+    match feed {
+        Feed::Chat => &CHAT,
+        Feed::Alerts => &EVENTS,
     }
 }
-pub(super) unsafe fn show() {
-    let old = HANDLE.get();
+pub(super) unsafe fn close() {
+    for feed in [Feed::Chat, Feed::Alerts] {
+        let h = popout(feed).with(|window| window.handle.get());
+        if !h.is_invalid() {
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+pub(super) unsafe fn show(feed: Feed) {
+    let old = popout(feed).with(|window| window.handle.get());
     if !old.is_invalid() {
         let _ = ShowWindow(old, SW_RESTORE);
         let _ = SetForegroundWindow(old);
@@ -46,7 +60,10 @@ pub(super) unsafe fn show() {
     if let Ok(h) = CreateWindowExW(
         WINDOW_EX_STYLE(0),
         class,
-        w!("Stream events · Capture Studio"),
+        match feed {
+            Feed::Chat => w!("Chat · Capture Studio"),
+            Feed::Alerts => w!("Stream events · Capture Studio"),
+        },
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -57,7 +74,7 @@ pub(super) unsafe fn show() {
         instance,
         None,
     ) {
-        HANDLE.set(h);
+        popout(feed).with(|window| window.handle.set(h));
         for (attr, value) in [
             (DWMWA_USE_IMMERSIVE_DARK_MODE, 1i32),
             (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
@@ -69,49 +86,70 @@ pub(super) unsafe fn show() {
         let _ = ShowWindow(h, SW_SHOW);
     }
 }
-unsafe fn refresh(h: HWND, delta: i32) {
+unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
     with_window(|window| {
         let hide = window.ui.doc.hide_on_primary
             && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
                 == MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-        DATA.with_borrow_mut(|data| {
-            if data.style != window.ui.doc.appearance {
-                data.style = window.ui.doc.appearance;
+        let link = (window.ui.page == Page::Studio && feed == Feed::Chat).then_some(
+            if window.ui.live.is_some() {
+                Tab::Chat
+            } else {
+                Tab::Accounts
+            },
+        );
+        if data.style != window.ui.doc.appearance || data.link != link {
+            data.style = window.ui.doc.appearance;
+            data.link = link;
+            let _ = InvalidateRect(h, None, false);
+        }
+        if data.hide != Some(hide)
+            && SetWindowDisplayAffinity(
+                h,
+                if hide {
+                    WDA_EXCLUDEFROMCAPTURE
+                } else {
+                    WDA_NONE
+                },
+            )
+            .is_ok()
+        {
+            data.hide = Some(hide);
+            let _ = InvalidateRect(h, None, false);
+        }
+        if let Ok(board) = window.ui.audience.board.try_lock() {
+            let next = data.offset.saturating_add_signed(delta as isize);
+            let alerts = feed == Feed::Alerts;
+            let count = if alerts {
+                board.alerts.len()
+            } else {
+                board.chat.len()
+            };
+            if next < count {
+                data.offset = next;
+            }
+            if data.offset >= count {
+                data.offset = 0;
+            }
+            let page = board.page(alerts, data.offset);
+            if page != data.page {
+                data.page = page;
                 let _ = InvalidateRect(h, None, false);
             }
-            if data.hide != Some(hide)
-                && SetWindowDisplayAffinity(
-                    h,
-                    if hide {
-                        WDA_EXCLUDEFROMCAPTURE
-                    } else {
-                        WDA_NONE
-                    },
-                )
-                .is_ok()
-            {
-                data.hide = Some(hide);
-                let _ = InvalidateRect(h, None, false);
-            }
-            if let Ok(board) = window.ui.audience.board.try_lock() {
-                let next = data.offset.saturating_add_signed(delta as isize);
-                if next < board.alerts.len() {
-                    data.offset = next;
-                }
-                if data.offset >= board.alerts.len() {
-                    data.offset = 0;
-                }
-                let page = board.page(true, data.offset);
-                if page != data.page {
-                    data.page = page;
-                    let _ = InvalidateRect(h, None, false);
-                }
-            }
-        });
+        }
     });
 }
 
-unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
+unsafe fn scale(h: HWND, data: &Data, bounds: RECT) -> f32 {
+    (GetDpiForWindow(h) as f32 / 96. * data.style.scale as f32 / 100.)
+        .min(bounds.right as f32 / 400.)
+        .min(bounds.bottom as f32 / 374.)
+}
+
+fn link_area(bounds: capture_studio::draw::Rect) -> capture_studio::draw::Rect {
+    rect(bounds.r() - 112., bounds.b() - 46., 96., 32.)
+}
+unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &Data) {
     let mut bounds = RECT::default();
     if GetClientRect(h, &mut bounds).is_err() {
         return;
@@ -120,15 +158,37 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     if w < 1 || t < 1 {
         return;
     }
-    let scale = (GetDpiForWindow(h) as f32 / 96. * data.style.scale as f32 / 100.)
-        .min(w as f32 / 400.)
-        .min(t as f32 / 374.);
+    let scale = scale(h, data, bounds);
     let mut c = Canvas::new(w as u32, t as u32, scale);
     c.style = data.style;
+    c.style.darkness = 0;
     c.clear(BASE);
     let b = c.bounds();
     let page = &data.page;
-    c.text(18., 26., "Stream events", 18., true, WHITE);
+    let chat = feed == Feed::Chat;
+    c.text(
+        18.,
+        26.,
+        if chat { "Chat" } else { "Stream events" },
+        18.,
+        true,
+        WHITE,
+    );
+    if let Some(tab) = data.link {
+        let area = link_area(b);
+        c.round(area, ACCENT, 5.);
+        c.centre(
+            area,
+            if tab == Tab::Accounts {
+                "Accounts"
+            } else {
+                "Audience"
+            },
+            13.,
+            true,
+            BASE,
+        );
+    }
     let label = page
         .viewers()
         .map_or_else(|| "All channels".into(), |n| format!("{n} watching"));
@@ -150,14 +210,22 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     if page.lines.is_empty() {
         c.centre(
             rect(0., b.cy() - 36., b.w, 34.),
-            "No events yet",
+            if chat {
+                "No messages yet"
+            } else {
+                "No events yet"
+            },
             17.,
             true,
             WHITE,
         );
         c.centre(
             rect(0., b.cy(), b.w, 26.),
-            "Connect channels in Settings  ›  Chat & events.",
+            if data.link == Some(Tab::Accounts) {
+                "Use Accounts to connect Twitch or YouTube."
+            } else {
+                "Manage channels under Tools  ›  Chat and events."
+            },
             13.,
             false,
             MUTED,
@@ -174,7 +242,11 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
             true,
             if line.source == 0 { 0xc6a7ff } else { 0xff9696 },
         );
-        let title = format!("{} {}", line.name, line.alert);
+        let title = if chat {
+            line.name.clone()
+        } else {
+            format!("{} {}", line.name, line.alert)
+        };
         let text_y = if line.text.is_empty() {
             height / 2.
         } else {
@@ -249,25 +321,67 @@ unsafe fn paint(h: HWND, dc: HDC, data: &Feed) {
     );
 }
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let Some(feed) = [Feed::Chat, Feed::Alerts]
+        .into_iter()
+        .find(|&feed| popout(feed).with(|p| p.handle.get() == h))
+    else {
+        return DefWindowProcW(h, msg, w, l);
+    };
+    let slot = popout(feed);
     match msg {
         WM_PAINT => {
             let mut p = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut p);
-            DATA.with_borrow(|d| paint(h, dc, d));
+            slot.with(|p| paint(h, dc, feed, &p.data.borrow()));
             let _ = EndPaint(h, &p);
         }
-        WM_TIMER | WM_MOVE | WM_SIZE => {
+        WM_TIMER | WM_MOVE | WM_SIZE | WM_MOUSEWHEEL => {
             if !IsIconic(h).as_bool() {
-                refresh(h, 0);
+                let delta = if msg != WM_MOUSEWHEEL {
+                    0
+                } else if (w.0 >> 16) as i16 > 0 {
+                    -1
+                } else {
+                    1
+                };
+                slot.with(|p| refresh(h, feed, &mut p.data.borrow_mut(), delta));
+                if msg == WM_SIZE {
+                    let _ = InvalidateRect(h, None, false);
+                }
             }
         }
-        WM_MOUSEWHEEL => refresh(h, if (w.0 >> 16) as i16 > 0 { -1 } else { 1 }),
+        WM_LBUTTONUP => {
+            let link = slot.with(|p| {
+                let data = p.data.borrow();
+                let mut bounds = RECT::default();
+                GetClientRect(h, &mut bounds).ok()?;
+                let (width, height) = (bounds.right as f32, bounds.bottom as f32);
+                let scale = scale(h, &data, bounds);
+                let area = link_area(rect(0., 0., width / scale, height / scale));
+                data.link.filter(|_| {
+                    area.contains(l.0 as i16 as f32 / scale, (l.0 >> 16) as i16 as f32 / scale)
+                })
+            });
+            if let Some(tab) = link {
+                with_window(|window| {
+                    if window.ui.page == Page::Studio {
+                        if IsIconic(window.h).as_bool() {
+                            let _ = ShowWindow(window.h, SW_RESTORE);
+                        }
+                        let _ = SetForegroundWindow(window.h);
+                        window.act(Action::Open(Page::Audience(tab)));
+                    }
+                });
+            }
+        }
         WM_GETMINMAXINFO => {
             (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 370, y: 350 };
         }
         WM_DESTROY => {
-            HANDLE.set(HWND::default());
-            DATA.replace(Feed::default());
+            slot.with(|p| {
+                p.handle.set(HWND::default());
+                p.data.replace(Data::default());
+            });
         }
         _ => return DefWindowProcW(h, msg, w, l),
     }

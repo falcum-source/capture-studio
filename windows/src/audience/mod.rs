@@ -9,7 +9,7 @@ mod events;
 pub mod network;
 mod paint;
 pub use events::{subscriptions, twitch, youtube, youtube_streams, Page, Video};
-pub use paint::{paint, paint_with, Tile};
+pub use paint::{paint, paint_with, to_bgra, Tile, Tiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;

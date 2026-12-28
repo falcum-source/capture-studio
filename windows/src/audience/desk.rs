@@ -14,8 +14,6 @@ pub enum Tab {
 pub enum Command {
     Newer,
     Older,
-    Chat,
-    Alerts,
     Simulcast,
     Style(usize),
     Kind(usize),
@@ -32,7 +30,6 @@ pub enum Command {
     Volume(i8),
     Play,
     Colour(usize),
-    Anchor(usize),
     Duration(i8),
     SaveYouTube,
     ForgetYouTube,
@@ -87,8 +84,6 @@ impl Editor {
         let volume = self.doc.audience.rules[0].volume.unwrap_or(70);
         let rule = &mut self.doc.audience.rules[n];
         match cmd {
-            Chat => settings.chat = !settings.chat,
-            Alerts => settings.alerts = !settings.alerts,
             Simulcast => settings.simulcast = !settings.simulcast,
             Kind(i) if i < super::KINDS.len() => {
                 self.audience.kind = i;
@@ -132,8 +127,6 @@ impl Editor {
                     rule.colours[0] = Some(super::COLOURS[i]);
                 }
             }
-            Anchor(i) if n == 0 => settings.anchor = i,
-            Anchor(i) => rule.anchor = Some(i.min(8)),
             Duration(dx) if n == 0 => settings.seconds = settings.seconds.saturating_add_signed(dx),
             Duration(dx) => {
                 rule.seconds = Some(current.seconds.saturating_add_signed(dx).clamp(2, 15))

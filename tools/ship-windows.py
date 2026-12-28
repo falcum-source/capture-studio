@@ -20,7 +20,7 @@ REPO = "falcum-source/capture-studio"
 BRANCH = "windows-stable"
 EXE = "Capture-Studio-Windows-x64.exe"
 CHANNEL = f"repos/{REPO}/releases"
-PUBLIC = ["windows", "native", "fixtures", "reference", "docs/STUDIO.md",
+PUBLIC = ["AGENTS.md", "windows", "native", "fixtures", "reference", "docs/STUDIO.md",
           "docs/POTATO_MODE.md", ".gitignore", ".github/workflows/windows-stable.yml",
           "tools/ship-windows.py", "tools/test-windows-release.py", "docs/WINDOWS_RELEASE.md"]
 VERSION = r"(?:0|[1-9][0-9]{0,5})"

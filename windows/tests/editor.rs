@@ -424,12 +424,18 @@ fn live_preview_survives_menu_hover_settings_navigation_and_close() {
             Page::Performance,
         ] {
             ui.action(Action::Open(page), "");
-            ui.render(&mut c);
+            ui.render_workspace(&mut c);
+            if ui.draft.is_some() {
+                ui.render(&mut Canvas::new(756, 512, 1.));
+                assert_eq!(ui.preview_overlays(&c), [None, None]);
+                assert_eq!(clear(&c), 0);
+            } else {
+                assert!(ui.preview_overlays(&c)[0].unwrap().popup.is_some());
+                assert_eq!(clear(&c), 165);
+            }
             assert_eq!(ui.stages, stages);
             assert_eq!(ui.preview_config(), Some(config));
             assert!(ui.preview == Preview::Visible);
-            assert!(ui.preview_overlays(&c)[0].unwrap().popup.is_some());
-            assert_eq!(clear(&c), if page == Page::Appearance { 0 } else { 165 });
             assert!(ui.area(Action::Targets).is_none());
             let close = ui.area(Action::Close).unwrap();
             assert_eq!(ui.hit(close.cx(), close.cy()), Some(Action::Close));
@@ -457,13 +463,15 @@ fn preview_overlays_restore_both_canvases_after_popup_changes() {
     let studio = ui.preview_overlays(&c);
     for page in [
         Page::Menu(4),
+        Page::Updates,
+        Page::Audience(capture_studio::audience::Tab::Overlay),
         Page::View,
         Page::Audio,
         Page::Appearance,
         Page::Studio,
     ] {
         ui.open(page);
-        ui.render(&mut c);
+        ui.render_workspace(&mut c);
         let overlays = ui.preview_overlays(&c);
         for (stage, overlay) in ui.stages.iter().zip(overlays) {
             let overlay = overlay.unwrap();
@@ -481,8 +489,10 @@ fn preview_overlays_restore_both_canvases_after_popup_changes() {
             }
         }
         match page {
-            Page::Studio => assert_eq!(overlays, studio),
-            Page::Menu(4) => assert!(
+            Page::Studio | Page::View | Page::Audio | Page::Appearance => {
+                assert_eq!(overlays, studio)
+            }
+            Page::Menu(4) | Page::Updates => assert!(
                 overlays[0].unwrap().popup.is_some() && overlays[1].unwrap().popup.is_none()
             ),
             _ => assert!(overlays.iter().all(|area| area.unwrap().popup.is_some())),
@@ -672,7 +682,7 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
     ];
     let mut c = Canvas::new(920, 560, 1.);
     ui.render(&mut c);
-    for a in [Action::Events, Action::Open(Page::View)] {
+    for a in [Action::Events, Action::Chat, Action::Open(Page::View)] {
         let r = ui.area(a).unwrap();
         assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
     }
@@ -1112,6 +1122,7 @@ fn compact_docks_and_menus_fit_at_minimum_size_and_scaled_dpi() {
                 Action::Open(Page::View),
                 Action::Start(Mode::Record),
                 Action::Events,
+                Action::Chat,
             ] {
                 let r = ui.area(a).unwrap_or_else(|| panic!("missing {a:?}"));
                 assert!(r.x >= 0. && r.r() <= c.bounds().w && r.y >= 0. && r.b() <= c.bounds().h);
@@ -1412,4 +1423,145 @@ fn matching_quality_saves_encoders_per_canvas_and_preserves_destinations() {
     assert!(saved.upload_kbps() < ui.doc.upload_kbps());
     ui.action(Action::Close, "");
     assert_eq!(ui.doc.outputs, before);
+}
+
+#[test]
+fn settings_and_editor_render_independently_and_cancel_restores_the_preview() {
+    use capture_studio::{draw::DIALOG, editor::Preview};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.appearance.darkness = 100;
+    ui.preview = Preview::Visible;
+    let original = ui.preview_config();
+    let mut main = Canvas::new(1200, 720, 1.);
+    let mut settings = Canvas::new(756, 512, 1.);
+    ui.open(Page::View);
+    assert_eq!(ui.preview_config(), original);
+    ui.render(&mut settings);
+    let bg = settings.pixels.pixel(700, 40).unwrap();
+    assert_eq!(
+        (bg.red(), bg.green(), bg.blue(), bg.alpha()),
+        (30, 32, 38, 255)
+    );
+    assert_eq!(settings.ink(DIALOG), DIALOG);
+    let apply = ui.area(Action::Apply).unwrap();
+    ui.action(Action::Layout(true), "");
+    ui.action(Action::PreviewRate(60), "");
+    ui.action(Action::PreviewSize(540), "");
+    ui.action(Action::ToggleCursor, "");
+    assert_eq!(ui.preview_config(), original);
+    ui.render_workspace(&mut main);
+    assert_eq!(ui.hit(apply.cx(), apply.cy()), Some(Action::Apply));
+    for r in ui.stages {
+        assert!(r.w > 0. && r.h > 0.);
+        assert_eq!(
+            main.pixels
+                .pixel(r.cx() as u32, r.cy() as u32)
+                .unwrap()
+                .alpha(),
+            0
+        );
+    }
+    let stages = ui.stages;
+    ui.open(Page::Audio);
+    ui.render(&mut settings);
+    assert_eq!(ui.stages, stages);
+    ui.open(Page::View);
+    ui.action(Action::TogglePreview, "");
+    assert_eq!(ui.preview_config(), original);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.preview_config(), original);
+    ui.render_workspace(&mut main);
+    assert_eq!(ui.stages[1].w, 0.);
+    assert!(ui.area(Action::Apply).is_none());
+}
+
+#[test]
+fn audience_sources_are_independent_editable_scene_layers() {
+    use capture_studio::{
+        editor::Artwork,
+        studio::{Feed, Source},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    let mut c = Canvas::new(920, 560, 1.);
+    for feed in [Feed::Chat, Feed::Alerts] {
+        ui.open(Page::AddSource);
+        ui.render(&mut c);
+        let add = Action::AddFeed(feed);
+        let row = ui.area(add).unwrap();
+        assert_eq!(ui.hit(row.cx(), row.cy()), Some(add));
+        assert_eq!(ui.action(add, ""), Effect::Persist);
+        assert_eq!(ui.page, Page::Studio);
+        assert_eq!(ui.selected, Some(0));
+        ui.render(&mut c);
+        let r = ui.layer_rects[0][0];
+        let portrait = ui.doc.scene().layers[0].positions[1];
+        assert!(ui.press(Action::SelectLayer(Some(0)), r.cx(), r.cy()));
+        ui.motion(r.cx() + 30., r.cy() + 10.);
+        ui.drag = None;
+        ui.render(&mut c);
+        let moved = ui.layer_rects[0][0];
+        assert_ne!(r, moved);
+        assert!(ui.press(Action::Resize(0), moved.r(), moved.b()));
+        ui.motion(moved.r() - 45., moved.b());
+        ui.drag = None;
+        ui.render(&mut c);
+        assert!(ui.layer_rects[0][0].w < moved.w);
+        assert_eq!(ui.doc.scene().layers[0].positions[1], portrait);
+        ui.action(Action::Lock(0), "");
+        assert!(!ui.press(Action::Resize(0), moved.r(), moved.b()));
+        ui.action(Action::Lock(0), "");
+        ui.open(Page::AddSource);
+        ui.render(&mut c);
+        assert!(ui.area(add).is_none());
+        assert_eq!(ui.action(add, ""), Effect::None);
+    }
+    assert!(ui.overlay(false).unwrap().is_none());
+    assert!(ui.artwork(720, 1280, false).unwrap().is_empty());
+    assert!(ui.doc.audience_options().chat && ui.doc.audience_options().alerts);
+    ui.doc.add_layer(Source::Text("Logo".into()));
+    ui.action(Action::Move(0, false), "");
+    let restored = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
+    assert_eq!(ui.doc.scene().layers, restored.scene().layers);
+    for (w, h) in [(720, 1280), (1280, 720)] {
+        let artwork = ui.artwork(w, h, true).unwrap();
+        assert!(matches!(
+            artwork.as_slice(),
+            [
+                Artwork::Live(Feed::Chat, _),
+                Artwork::Static(_),
+                Artwork::Live(Feed::Alerts, _)
+            ]
+        ));
+    }
+    ui.action(Action::Visible(0), "");
+    assert!(!ui.doc.audience_options().alerts && ui.doc.audience_options().chat);
+    ui.open(Page::RemoveLayer(2));
+    ui.action(Action::Delete, "");
+    assert!(!ui.doc.audience_options().chat);
+    ui.open(Page::AddScene);
+    ui.action(Action::Apply, "Private");
+    assert!(!ui.doc.audience_options().permitted(false));
+    assert!(ui.artwork(1280, 720, true).unwrap().is_empty());
+}
+
+#[test]
+fn legacy_audience_preferences_migrate_once_without_replacing_layers() {
+    use capture_studio::studio::{Feed, Source, MAX_OVERLAYS};
+    let mut doc = Studio::default();
+    doc.audience.overlay.chat = true;
+    doc.audience.overlay.alerts = true;
+    doc.scenes.push(doc.scene().clone());
+    for i in 0..MAX_OVERLAYS {
+        doc.add_layer(Source::Text(i.to_string()));
+    }
+    let reload = |doc: &Studio| Studio::read(&serde_json::to_string(doc).unwrap(), || panic!());
+    let mut migrated = reload(&doc);
+    assert_eq!(migrated.scene().layers, doc.scene().layers);
+    assert!(!migrated.audience_options().permitted(false));
+    migrated.active = 1;
+    assert!(migrated.scene().has_feed(Feed::Chat));
+    assert!(migrated.scene().has_feed(Feed::Alerts));
+    migrated.scene_mut().layers.clear();
+    assert!(reload(&migrated).scene().layers.is_empty());
 }

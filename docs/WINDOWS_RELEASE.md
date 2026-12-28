@@ -1,7 +1,10 @@
-# Capture Studio 0.1.10 for Windows
+# Capture Studio 0.1.11 for Windows
 
-This update fixes a Windows drawing issue in 0.1.8 and 0.1.9 that could hide dropdowns and settings behind the live preview. Menus, settings and scene artwork now appear above the video on both canvases. The preview keeps running while you use the controls.
+- Drag Settings by its title bar to move it beside the editor or onto another monitor. The Preview controls stay readable even at maximum dark tint, and the editor keeps showing the live picture.
+- Open Chat or Events from Controls in their own windows. Settings stays separate from the audience tools.
+- Choose **Sources → + → Chat overlay** or **Alert overlay**. Move, resize, reorder and hide these layers per scene. You can position them separately on the wide and vertical canvases.
+- Previously enabled overlays are carried over into scenes with room. If a scene is full, free a layer and add the overlay there.
 
-If the preview covers the update controls in your current version, press **Esc**, click the eye beside your display or window in **Sources**, then open **Settings → Updates → Get latest update**. Choose **Install and restart** when capture is idle. After restarting, click the eye again to restore the preview.
+Automatic updates run in the background. To update now, open **Settings → Updates → Get latest update** and choose **Install and restart** while idle.
 
-This build includes the live audio meters from 0.1.9. Windows x64, unsigned.
+Windows x64, unsigned.
