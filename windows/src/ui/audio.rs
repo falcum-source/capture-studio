@@ -1,7 +1,7 @@
 use super::*;
 
 impl View<'_> {
-    pub(super) fn level(&mut self, r: Rect, peak: u16) {
+    pub(super) fn level(&mut self, r: Rect, peak: u16) -> f32 {
         let db = 20. * (peak.max(1) as f32 / 32768.).log10();
         let value = ((db + 60.) / 60.).clamp(0., 1.);
         self.c.round(r, 0x35373d, 2.);
@@ -14,6 +14,7 @@ impl View<'_> {
                 );
             }
         }
+        db
     }
 
     fn dropdown(&mut self, ui: &Editor, doc: &Studio, r: Rect, kind: AudioEndpoint) {

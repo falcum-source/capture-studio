@@ -1,10 +1,10 @@
-# Capture Studio 0.1.8 for Windows
+# Capture Studio 0.1.9 for Windows
 
-The preview stays live while you open menus, move between settings and return to the editor. This works on both the wide and vertical canvases.
+The audio mixer now shows live levels before you start recording or streaming. Play audio or speak into an enabled microphone to see the bars and dB readings above each volume slider.
 
-- Dropdowns and settings appear over the live picture. Opening them keeps the same preview session and performance statistics.
-- Unsaved settings leave the preview running. Changing the saved preview resolution, frame rate or cursor setting can briefly reopen the source.
-- The editor still pauses preview while minimized, recording, streaming or running the replay buffer.
+- Each meter follows its selected input, noise filters, mute and volume. The meters keep working when another app has focus or the video preview is off.
+- Windows may show the microphone indicator while the mixer is open. Metering alone never records, broadcasts or plays back your microphone.
+- Before capture, muting the microphone, leaving the studio page or minimizing the window releases the microphone.
 
 Open **Settings → Updates → Get latest update**. Choose **Install and restart** when capture is idle.
 

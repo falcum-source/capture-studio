@@ -932,6 +932,70 @@ fn mixer_routes_page_by_flow_and_survive_restart() {
 }
 
 #[test]
+fn studio_meters_follow_enabled_inputs_without_video_or_recording() {
+    use capture_studio::sound::{Mixer, Peaks, SAMPLES};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.preview = false;
+    ui.doc.mic = true;
+    ui.doc.gains = [100, 50];
+    let mut mixer = Mixer::default();
+    let levels = Peaks::default();
+    let mut canvas = Canvas::new(1280, 800, 1.);
+    let mut desktop = [0; SAMPLES];
+    let mut mic = [0; SAMPLES];
+    desktop[123] = 16384;
+    mic[400] = -8192;
+    mixer.mix(desktop, mic, ui.meter_settings().unwrap());
+    levels.add(mixer.peaks);
+    ui.peaks = levels.read();
+    assert_eq!(ui.peaks, [16384, 4096]);
+    ui.render(&mut canvas);
+    let active = canvas.pixels.clone();
+
+    ui.peaks = levels.read();
+    assert_eq!(ui.peaks, [0, 0]);
+    ui.render(&mut canvas);
+    for i in 0..2 {
+        // Check the bar and the dB readout above each volume slider.
+        let slider = ui.area(Action::Gain(i)).unwrap();
+        let y = (slider.cy() - 17.) as u32;
+        let x = slider.cx() as u32;
+        assert_ne!(active.pixel(x, y), canvas.pixels.pixel(x, y));
+        let right = slider.r() as u32;
+        assert!((right - 40..right).any(|x| active.pixel(x, y) != canvas.pixels.pixel(x, y)));
+    }
+
+    ui.action(Action::Toggle(Toggle::Device), "");
+    mixer.mix(desktop, mic, ui.meter_settings().unwrap());
+    assert_eq!(mixer.peaks, [0, 4096]);
+    ui.action(Action::Toggle(Toggle::Mic), "");
+    assert!(ui.meter_settings().is_none());
+}
+
+#[test]
+fn idle_meters_yield_to_settings_tests_and_capture() {
+    use capture_studio::live::{Live, Mode};
+    let mut ui = Editor::new(Studio::default());
+    assert!(ui.meter_settings().unwrap().device);
+    ui.action(Action::Mixer(1), "");
+    assert!(ui.meter_settings().is_none());
+    ui.testing_audio = true;
+    assert!(ui.meter_settings().is_none());
+    ui.action(Action::Toggle(Toggle::Mic), "");
+    let test = ui.meter_settings().unwrap();
+    assert!(test.mic && !test.device);
+    ui.testing_audio = false;
+    ui.action(Action::Close, "");
+    assert!(!ui.meter_settings().unwrap().mic);
+    for mode in [Mode::Record, Mode::Stream, Mode::Buffer] {
+        ui.live = Some(Live::new(mode, &ui.doc));
+        assert!(ui.meter_settings().is_none());
+    }
+    ui.live = None;
+    assert!(ui.meter_settings().unwrap().device);
+}
+
+#[test]
 fn mixer_gears_open_correct_track_cancel_gain_and_lock_live_devices() {
     use capture_studio::{
         editor::AudioEndpoint,

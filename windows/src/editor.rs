@@ -386,6 +386,26 @@ impl Editor {
         ui.load_images();
         ui
     }
+    /// Only the studio and an explicit, single-track test need their own
+    /// audio inputs. A live session supplies its peaks directly.
+    pub fn meter_settings(&self) -> Option<crate::sound::Settings> {
+        use crate::sound::Settings;
+        if self.live.is_some() {
+            return None;
+        }
+        let settings = match self.page {
+            Page::Studio => Settings::from_studio(&self.doc),
+            Page::Audio if self.testing_audio => {
+                let mut s = Settings::from_studio(self.draft.as_ref()?);
+                s.device &= self.audio_tab == 0;
+                s.mic &= self.audio_tab == 1;
+                s
+            }
+            _ => return None,
+        };
+        (settings.device || settings.mic).then_some(settings)
+    }
+
     pub fn endpoints(&self, kind: AudioEndpoint) -> &[(String, String)] {
         if kind == AudioEndpoint::Microphone {
             &self.microphones

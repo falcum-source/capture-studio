@@ -586,11 +586,11 @@ impl View<'_> {
             );
             let peak = if on { ui.peaks[i] } else { 0 };
             let meter = rect(r.x + 12., y + 15., r.w - 67., 7.);
-            self.level(meter, peak);
+            let db = self.level(meter, peak);
             let reading = if peak == 0 {
                 "−∞ dB".to_owned()
             } else {
-                format!("{:.0} dB", 20. * (peak as f32 / 32768.).log10())
+                format!("{} dB", db.round() as i32)
             };
             self.c.right(
                 r.r() - 8.,

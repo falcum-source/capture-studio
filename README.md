@@ -24,10 +24,14 @@ The sidebar groups Preview, Recording, Streaming, Audio, Replay, Keybinds, Appea
 
 ## Audio mixer
 
+Play audio or speak into an enabled microphone to see the bars and dB readings above the volume sliders. The meters show peaks after filtering and gain. Silence reads −∞ dB. The mixer keeps updating when you switch to another app, even with the video preview off.
+
+Before capture, the studio opens only enabled inputs for metering. Windows may show its microphone indicator. Muting the mic, leaving the studio page or minimizing the window releases the idle mic. Metering alone never saves audio, plays it back or starts a broadcast.
+
 1. Open a device list to refresh it. Choose **Windows default** to follow the default at input start, or choose a named device to keep that selection. Active virtual devices such as Elgato Wave Link appear in their Windows input or playback list. Use Next for additional devices. A missing pinned device needs reconnecting or replacing. These choices leave Windows defaults alone.
 2. **Desktop / app** captures a display’s selected playback device. With a window, **Selected app** captures that process and its children. **Desktop** includes other programs and notifications on the chosen playback device. This preference persists for future windows. Leave **Device audio noise suppression** off for music or game audio. It filters non-voice sounds.
 3. Enable **Capture microphone** and choose an input. Suppression can be Off or Standard (built in). Strong requires Normal or Strong PC mode and downloads a 30 MB model once. Standard runs while it downloads. **Listen through** sends the processed mic to headphones during capture. It starts off. Keep the volume low and use a separate output from desktop capture. Monitoring is blocked if the two resolve to the same output.
-4. Choose **Test levels** for a ten-second meter check on the enabled track. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Meters show recent peaks after input filtering and gain. Stop capture to change devices.
+4. In Audio settings, choose **Test levels** to check one enabled track for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
 
 ## Preview performance
 

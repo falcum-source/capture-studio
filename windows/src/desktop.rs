@@ -195,7 +195,7 @@ struct Window {
     retries: usize,
     monitor: capture_studio::performance::Monitor,
     downloading: bool,
-    level_test: Option<crate::audio::MeterTest>,
+    meter: Option<crate::audio::Meter>,
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
@@ -254,7 +254,7 @@ impl Window {
             retries: 0,
             monitor: Default::default(),
             downloading: false,
-            level_test: None,
+            meter: None,
             pending: Default::default(),
             hotkeys: Default::default(),
             probe: None,
@@ -331,9 +331,13 @@ impl Window {
         self.downloading = false;
         if self.ui.doc.strong {
             if ok {
-                if let Some(c) = &self.capture {
-                    c.state
-                        .control
+                if let Some(control) = self
+                    .capture
+                    .as_ref()
+                    .map(|c| &c.state.control)
+                    .or_else(|| self.meter.as_ref().map(|m| &m.control))
+                {
+                    control
                         .model_updated
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -512,6 +516,7 @@ impl Window {
             self.ui.notice("Can’t open the recording folder.", true);
             return;
         };
+        self.stop_meter();
         self.close_preview();
         self.sync_visibility(true);
         match Capture::start(
@@ -551,46 +556,62 @@ impl Window {
         self.ui.microphones = crate::audio::endpoints(true);
         self.ui.outputs = crate::audio::endpoints(false);
     }
-    unsafe fn stop_test(&mut self) {
-        self.level_test = None;
+    unsafe fn stop_meter(&mut self) {
+        self.meter = None;
         self.ui.testing_audio = false;
         self.ui.peaks = [0, 0];
         let _ = KillTimer(self.h, LEVEL_TIMER);
     }
-    unsafe fn test_levels(&mut self) {
-        if self.level_test.is_some() {
-            self.stop_test();
-            return;
-        }
-        let Some(doc) = self.ui.draft.as_ref() else {
-            return;
-        };
-        let index = self.ui.audio_tab;
-        if ![doc.device, doc.mic][index] {
-            self.ui.notice("Enable this input before testing.", true);
-            return;
-        }
-        let Ok(dest) = path() else {
-            return;
-        };
-        self.level_test = crate::audio::MeterTest::start(
-            capture_studio::sound::Routes::from_studio(doc, self.target.pid),
-            capture_studio::sound::Settings::from_studio(doc),
-            index,
-            dest.with_file_name("noise.bin"),
-        )
-        .ok();
-        if self.level_test.is_some() && SetTimer(self.h, LEVEL_TIMER, 125, None) != 0 {
-            self.ui.testing_audio = true;
+    fn level_interval(&self) -> u32 {
+        if self.ui.doc.tier == 0 && !self.ui.testing_audio {
+            250
         } else {
-            self.stop_test();
-            self.ui.notice("Could not start the level test.", true);
+            100
+        }
+    }
+    // Like the picture preview, meters stay active when another app has focus.
+    // They also work with the picture preview disabled.
+    unsafe fn sync_mixer(&mut self) {
+        let Some(settings) = self.ui.meter_settings() else {
+            if self.ui.testing_audio {
+                self.ui.notice("Enable this input before testing.", true);
+            }
+            if self.meter.is_some() || self.ui.testing_audio {
+                self.stop_meter();
+            }
+            return;
+        };
+        if let Some(meter) = &self.meter {
+            settings.store(&meter.control.settings);
+            return;
+        }
+        let doc = self.ui.draft.as_ref().unwrap_or(&self.ui.doc);
+        self.meter = path()
+            .and_then(|dest| {
+                crate::audio::Meter::start(
+                    capture_studio::sound::Routes::from_studio(doc, self.target.pid),
+                    settings,
+                    self.ui.testing_audio,
+                    dest.with_file_name("noise.bin"),
+                )
+            })
+            .ok();
+        if self.meter.is_none() || SetTimer(self.h, LEVEL_TIMER, self.level_interval(), None) == 0 {
+            self.stop_meter();
+            self.ui.notice("Could not start the audio meters.", true);
         }
     }
     unsafe fn meters(&mut self) {
-        let peaks = if let Some(test) = &mut self.level_test {
-            if let Some(ok) = test.result() {
-                self.stop_test();
+        let peaks = if let Some(meter) = &mut self.meter {
+            if let Some(ok) = meter.result() {
+                if self.ui.testing_audio {
+                    self.stop_meter();
+                } else {
+                    // Keep the failed handle until the mixer closes so a
+                    // failed media startup cannot trigger a repaint loop.
+                    let _ = KillTimer(self.h, LEVEL_TIMER);
+                    self.ui.peaks = [0; 2];
+                }
                 self.ui.notice(
                     if ok {
                         "Level test finished."
@@ -602,7 +623,7 @@ impl Window {
                 self.redraw();
                 return;
             }
-            test.control.peaks.read()
+            meter.control.peaks.read()
         } else if let Some(c) = &self.capture {
             c.state.control.peaks.read()
         } else {
@@ -616,15 +637,14 @@ impl Window {
         }
     }
     unsafe fn timer(&mut self, on: bool) {
-        if self.capture.is_some() && on && !IsIconic(self.h).as_bool() {
-            SetTimer(
-                self.h,
-                LEVEL_TIMER,
-                if self.ui.doc.tier == 0 { 500 } else { 200 },
-                None,
-            );
-        } else if !on || self.level_test.is_none() {
-            self.stop_test();
+        if IsIconic(self.h).as_bool() || (!on && self.ui.testing_audio) {
+            self.stop_meter();
+        } else if let Some(c) = &self.capture {
+            // Discard any peaks accumulated while the window was minimized.
+            if self.canvas.is_none() {
+                c.state.control.peaks.read();
+            }
+            SetTimer(self.h, LEVEL_TIMER, self.level_interval(), None);
         }
         if (self.capture.is_some()
             || self.ui.audience.testing
@@ -690,6 +710,7 @@ impl Window {
         let Some(mut c) = self.capture.take() else {
             return;
         };
+        self.stop_meter();
         self.timer(false);
         self.tray(false);
         let result = c.join();
@@ -975,6 +996,7 @@ impl Window {
             self.font = font;
         }
         self.sync_visibility(false);
+        self.sync_mixer();
         self.sync_preview();
         // Keep a single reusable window bitmap. Its pixels are unrelated to capture.
         if self
@@ -1167,8 +1189,8 @@ impl Window {
         if a == Action::RetryPreview {
             self.close_preview();
         }
-        if self.level_test.is_some() && a != Action::TestLevels {
-            self.stop_test();
+        if self.ui.testing_audio && a != Action::TestLevels {
+            self.stop_meter();
         }
         if matches!(a, Action::AudioList(_)) {
             self.devices();
@@ -1211,7 +1233,13 @@ impl Window {
             String::new()
         };
         match self.ui.action(a, &input) {
-            Effect::TestLevels => self.test_levels(),
+            Effect::TestLevels => {
+                if self.ui.testing_audio {
+                    self.stop_meter();
+                } else {
+                    self.ui.testing_audio = true;
+                }
+            }
             Effect::Start(mode) => self.start(mode),
             Effect::Stop => self.stop(),
             Effect::SaveReplay => self.replay(),
@@ -1356,6 +1384,9 @@ impl Window {
             }
         }
         if old_page != self.ui.page {
+            if self.meter.is_some() {
+                self.stop_meter();
+            }
             if old_page == Page::Audience(Tab::Overlay) {
                 self.ui.audience.artwork = None;
             }
@@ -1484,8 +1515,8 @@ impl Window {
                 } else if let Some(Action::Gain(i)) =
                     self.ui.focus.filter(|a| self.ui.area(*a).is_some())
                 {
-                    if self.level_test.is_some() {
-                        self.stop_test();
+                    if self.ui.testing_audio {
+                        self.stop_meter();
                     }
                     let doc = self.ui.draft.as_mut().unwrap_or(&mut self.ui.doc);
                     doc.gains[i] = doc.gains[i].saturating_add_signed(delta).min(100);
@@ -1516,8 +1547,8 @@ impl Window {
                 }
                 let _ = SetFocus(self.h);
                 if let Some(a) = hit {
-                    if self.level_test.is_some() && matches!(a, Action::Gain(_)) {
-                        self.stop_test();
+                    if self.ui.testing_audio && matches!(a, Action::Gain(_)) {
+                        self.stop_meter();
                     }
                     self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
@@ -1682,7 +1713,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         WM_DESTROY=>{with_window(|window|{
-            events::close();window.close_preview();window.stop();window.tray(false);window.hotkeys.clear(h);
+            events::close();window.stop_meter();window.close_preview();window.stop();window.tray(false);window.hotkeys.clear(h);
         });PostQuitMessage(0)},
         _=>return DefWindowProcW(h,msg,w,l),
     }

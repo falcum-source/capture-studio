@@ -487,46 +487,87 @@ pub fn run(
     aac.finish()
 }
 
-/// Explicit ten-second level test. No encoder, destination, disk or network.
-pub struct MeterTest {
+/// Read the same inputs as capture, without starting an encoder or playing
+/// the mic through the listening output. A settings test isolates one track.
+pub struct Meter {
     pub control: Arc<Control>,
     worker: Option<thread::JoinHandle<bool>>,
 }
-impl MeterTest {
+impl Meter {
     pub fn start(
         route: Routes,
-        mut settings: Settings,
-        input: usize,
+        settings: Settings,
+        test: bool,
         model: std::path::PathBuf,
     ) -> std::io::Result<Self> {
         let control = Arc::<Control>::default();
+        settings.store(&control.settings);
         let state = control.clone();
         let worker = thread::Builder::new()
-            .name("test-levels".into())
+            .name("audio-levels".into())
             .spawn(move || {
                 let Ok(_media) = Media::start() else {
                     return false;
                 };
-                if state.stop.load(Relaxed) {
-                    return true;
-                }
-                let Ok(mut source) = Source::open(input == 1, &route) else {
-                    return false;
-                };
-                settings.mic = input == 1;
-                settings.device = input == 0;
+                let mut inputs: [Option<Source>; 2] = [None, None];
                 let mut mixer = Mixer::default();
-                mixer.configure(settings, &model);
-                let start = Instant::now();
-                while !state.stop.load(Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                let mut last = None;
+                let mut next = Instant::now();
+                let mut retry = [next; 2];
+                let mut deadline = None;
+                while !state.stop.load(Relaxed) {
+                    if deadline.is_some_and(|end| Instant::now() >= end) {
+                        break;
+                    }
+                    let settings = Settings::load(&state.settings, false);
+                    if last != Some(settings) || state.model_updated.swap(false, Relaxed) {
+                        mixer.configure(settings, &model);
+                        last = Some(settings);
+                    }
                     let mut blocks = [[0; SAMPLES]; 2];
-                    if source.next(&mut blocks[input]).is_err() {
-                        return false;
+                    for (i, enabled) in [settings.device, settings.mic].into_iter().enumerate() {
+                        if !enabled {
+                            inputs[i] = None;
+                            retry[i] = next;
+                            continue;
+                        }
+                        if inputs[i].is_none() {
+                            if next < retry[i] {
+                                continue;
+                            }
+                            // App loopback activation can take seconds. Don't
+                            // open another input if the mixer closed meanwhile.
+                            if state.stop.load(Relaxed) {
+                                return true;
+                            }
+                            inputs[i] = Source::open(i == 1, &route).ok();
+                        }
+                        if !inputs[i]
+                            .as_mut()
+                            .is_some_and(|s| s.next(&mut blocks[i]).is_ok())
+                        {
+                            if test {
+                                return false;
+                            }
+                            // A missing endpoint must not disable the other meter.
+                            inputs[i] = None;
+                            retry[i] = Instant::now() + Duration::from_secs(3);
+                        }
+                    }
+                    if test && deadline.is_none() {
+                        deadline = Some(Instant::now() + Duration::from_secs(10));
                     }
                     let [desktop, mic] = blocks;
                     mixer.mix(desktop, mic, settings);
                     state.peaks.add(mixer.peaks);
-                    thread::sleep(Duration::from_millis(10));
+                    // Keep up with 10 ms PCM blocks even when filtering takes
+                    // time, without replaying a long backlog after device open.
+                    next += Duration::from_millis(10);
+                    let now = Instant::now();
+                    if now > next + Duration::from_millis(60) {
+                        next = now;
+                    }
+                    thread::sleep(next.saturating_duration_since(now));
                 }
                 true
             })?;
@@ -542,7 +583,7 @@ impl MeterTest {
         None
     }
 }
-impl Drop for MeterTest {
+impl Drop for Meter {
     fn drop(&mut self) {
         self.control.stop.store(true, Relaxed);
     }
