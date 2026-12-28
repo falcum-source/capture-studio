@@ -17,6 +17,7 @@ use capture_studio::{
     rtmp::{routes, Endpoint, PublishError},
     sound::Settings,
     studio::Studio,
+    transition::{Switch, Timeline},
 };
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::{
@@ -32,6 +33,11 @@ use std::{
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
 
 type Layers = Vec<Arc<[Artwork]>>;
+struct Change {
+    plan: Plan,
+    layers: Layers,
+    switch: Option<Switch>,
+}
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     let mut layers: Layers = Vec::with_capacity(groups.len());
     for (i, g) in groups.iter().enumerate() {
@@ -76,8 +82,8 @@ pub struct Capture {
     pub state: Arc<State>,
     pub mode: Mode,
     pub notes: Receiver<String>,
-    layers: Sender<(Plan, Layers)>,
-    pending: Receiver<(Plan, Layers)>,
+    layers: Sender<Change>,
+    pending: Receiver<Change>,
     worker: Option<JoinHandle<Result<(), String>>>,
     last_bytes: u64,
     last_sent: [u64; SLOTS],
@@ -150,11 +156,19 @@ impl Capture {
             live,
         ))
     }
-    pub fn scene(&self, ui: &Editor, plan: Plan) -> Result<(), String> {
+    pub fn scene(&self, ui: &Editor, plan: Plan, mut switch: Option<Switch>) -> Result<(), String> {
         if let Some(live) = &ui.live {
             let next = overlays(ui, &live.groups)?;
-            let _ = self.pending.try_recv();
-            let _ = self.layers.try_send((plan, next));
+            // The outgoing snapshot must refer to the readers actually in use.
+            // If an intermediate switch was never consumed, cut to the latest.
+            if self.pending.try_recv().is_ok() {
+                switch = None;
+            }
+            let _ = self.layers.try_send(Change {
+                plan,
+                layers: next,
+                switch,
+            });
         }
         Ok(())
     }
@@ -364,7 +378,7 @@ fn run(
     dir: PathBuf,
     model: PathBuf,
     initial: Layers,
-    commands: Receiver<(Plan, Layers)>,
+    commands: Receiver<Change>,
     state: Arc<State>,
 ) -> Result<(), String> {
     let mut targets = routes(doc, crate::secrets::read)?;
@@ -405,23 +419,24 @@ fn run(
     };
     let audio_pid = plan.pid();
     let mut tracks: Vec<Track<Option<Screen>>> = vec![];
-    let sync = |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace| {
-        if !plan.missing.is_empty() {
-            let _ = state
-                .notes
-                .try_send("A source needs reconnecting. Its layer is blank.".into());
-        }
-        plan.reconcile(tracks, |target| {
-            let input = Screen::open(&card.device, target, pace, cursor);
-            if input.is_err() {
+    let sync =
+        |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace, switch: Option<&mut Switch>| {
+            if !plan.missing.is_empty() {
                 let _ = state
                     .notes
-                    .try_send(format!("Cannot open {}. Its layer is blank.", target.name));
+                    .try_send("A source needs reconnecting. Its layer is blank.".into());
             }
-            input.ok()
-        });
-    };
-    sync(plan, &mut tracks, fps);
+            plan.reconcile(tracks, switch, |target| {
+                let input = Screen::open(&card.device, target, pace, cursor);
+                if input.is_err() {
+                    let _ = state
+                        .notes
+                        .try_send(format!("Cannot open {}. Its layer is blank.", target.name));
+                }
+                input.ok()
+            });
+        };
+    sync(plan, &mut tracks, fps, None);
     // Let devices warm up together before the first encoded frame. A slow
     // input may still join an otherwise ready scene after the grace period.
     let recovering = |tracks: &[Track<Option<Screen>>]| {
@@ -539,6 +554,7 @@ fn run(
         }
     }
     let mut audience_warning = false;
+    let mut transition = None;
     let mut next = 0;
     let mut last_hot = false;
     let mut startup_deadline = 8_000_000;
@@ -550,14 +566,37 @@ fn run(
             // report them even when there is no local recording or replay.
             break;
         }
-        if let Ok((plan, layers)) = commands.try_recv() {
-            sync(plan, &mut tracks, if last_hot { 30 } else { fps });
+        if let Ok(Change {
+            plan,
+            layers,
+            mut switch,
+        }) = commands.try_recv()
+        {
+            sync(
+                plan,
+                &mut tracks,
+                if last_hot { 30 } else { fps },
+                switch.as_mut(),
+            );
             for (video, layer) in videos.iter_mut().zip(layers) {
                 if video.scene(layer).is_err() {
                     error = Some("The GPU can’t apply this overlay.");
                     break 'capture;
                 }
             }
+            if let Some(effect) = switch.as_ref() {
+                if videos.iter_mut().any(|v| v.begin_switch(effect).is_err()) {
+                    for v in &mut videos {
+                        v.finish_switch();
+                    }
+                    Track::finish(&mut tracks);
+                    switch = None;
+                    let _ = state
+                        .notes
+                        .try_send("This GPU can’t blend these scenes. Switched with Cut.".into());
+                }
+            }
+            transition = switch.map(Timeline::new);
             changed = true;
         }
         if let Some(tile) = banners.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -596,8 +635,27 @@ fn run(
             }
         }
         changed |= poll(&mut tracks, &state);
+        let progress = transition.as_mut().map(|timeline| {
+            let ready = tracks
+                .iter()
+                .filter(|t| !t.layers.is_empty())
+                .filter_map(|t| t.value.as_ref())
+                .all(|s| s.texture.is_some());
+            timeline.sample(Instant::now(), ready)
+        });
+        if progress == Some(1.) {
+            transition = None;
+            Track::finish(&mut tracks);
+            for video in &mut videos {
+                video.finish_switch();
+            }
+        }
+        let mix = transition
+            .as_ref()
+            .zip(progress)
+            .map(|(timeline, t)| (&timeline.switch, t));
         for video in &mut videos {
-            if video.frame(now, &tracks, changed, hot).is_err() {
+            if video.frame(now, &tracks, changed, hot, mix).is_err() {
                 error = Some("The GPU could not encode this layout. Try fewer visible layers.");
                 break 'capture;
             }

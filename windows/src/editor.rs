@@ -135,6 +135,7 @@ pub enum Action {
     Close,
     Apply,
     SelectScene(usize),
+    SetTransition(Transition),
     Select(SourceId),
     Resize(Handle),
     ResetCapture,
@@ -738,6 +739,9 @@ impl Editor {
             .find(|name| !doc.scenes.iter().any(|s| &s.name == name))
             .unwrap()
     }
+    pub(crate) fn scene_rows(&self) -> usize {
+        self.rows.saturating_sub(1).max(1)
+    }
     pub fn reset_scene(&mut self) {
         self.select_scene(self.doc.active);
     }
@@ -750,7 +754,7 @@ impl Editor {
         self.scene_offset = self
             .scene_offset
             .min(i)
-            .max((i + 1).saturating_sub(self.rows));
+            .max((i + 1).saturating_sub(self.scene_rows()));
         self.load_images();
     }
     pub fn add_picture(&mut self, path: PathBuf) -> Effect {
@@ -788,6 +792,7 @@ impl Editor {
                     | AudioTab(_)
                     | Suppression(_)
                     | SelectScene(_)
+                    | SetTransition(_)
                     | Open(
                         Page::LiveAudio
                             | Page::Performance
@@ -836,6 +841,7 @@ impl Editor {
         ) {
             self.report = None;
         }
+        let scene_rows = self.scene_rows();
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
             Obs(cmd) => {
@@ -1062,6 +1068,7 @@ impl Editor {
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
+            SetTransition(mode) => doc.transition = mode,
             SelectScene(i) => {
                 self.select_scene(i);
                 return Effect::Persist;
@@ -1332,6 +1339,7 @@ impl Editor {
             }
             Picture => return Effect::ChoosePicture,
             Scroll(scenes, delta) => {
+                let rows = if scenes { scene_rows } else { self.rows };
                 let offset = if scenes {
                     &mut self.scene_offset
                 } else {
@@ -1344,7 +1352,7 @@ impl Editor {
                 };
                 *offset = offset
                     .saturating_add_signed(delta as isize)
-                    .min(n.saturating_sub(self.rows));
+                    .min(n.saturating_sub(rows));
                 return Effect::Redraw;
             }
             Recordings => return Effect::Recordings,
@@ -1615,6 +1623,32 @@ impl Editor {
 
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
+        self.draw_at(c, stage, i, self.doc.scene().layers[i].positions[side])
+    }
+
+    /// Rasterise a source once per scene change, sharing it between output sizes.
+    pub(crate) fn transition_art(&self, i: usize) -> (Pixmap, f32) {
+        let placement = Placement {
+            width: 1.,
+            ..Placement::FIT
+        };
+        let mut probe = Canvas::new(1, 1, 1.);
+        let stage = rect(0., 0., 1., 1.);
+        let frame = self.draw_at(&mut probe, stage, i, placement);
+        let aspect = frame.full.w / frame.full.h;
+        let width = self.doc.scene().layers[i]
+            .positions
+            .iter()
+            .map(|p| p.width)
+            .fold(0.0, f32::max);
+        let w = (1920. * width).min(1080. * aspect).max(2.);
+        let h = (w / aspect).clamp(2., 1080.);
+        let mut canvas = Canvas::new(w.ceil() as u32, h.ceil() as u32, 1.);
+        self.draw_at(&mut canvas, rect(0., 0., w, h), i, placement);
+        (canvas.pixels, aspect)
+    }
+
+    fn draw_at(&self, c: &mut Canvas, stage: Rect, i: usize, position: Placement) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
@@ -1624,7 +1658,7 @@ impl Editor {
                 VideoStatus::Ready(aspect) => aspect,
                 _ => 16. / 9.,
             };
-            let frame = layer.positions[side].video_frame(stage, aspect);
+            let frame = position.video_frame(stage, aspect);
             let area = frame.clip(stage);
             if layer.visible && self.preview == Preview::Visible {
                 match status {
@@ -1656,7 +1690,7 @@ impl Editor {
             return frame;
         }
         if let Source::Audience(feed) = layer.source {
-            let frame = layer.positions[side].frame(stage, feed.aspect(), false);
+            let frame = position.frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
                 if let Some(sim) = &self.simulation {
@@ -1700,7 +1734,7 @@ impl Editor {
             || c.measure(text, 36., true) / 48. + 0.5,
             |p| p.width() as f32 / p.height() as f32,
         );
-        let Frame { full, visible } = layer.positions[side].frame(stage, aspect, false);
+        let Frame { full, visible } = position.frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {
                 c.image_region(image, full, visible);

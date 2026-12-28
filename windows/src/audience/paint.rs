@@ -131,10 +131,7 @@ pub fn to_bgra(bitmap: &mut Pixmap) {
 }
 
 impl Tile {
-    pub(crate) fn content_frame(
-        &self,
-        mut frame: crate::transform::Frame,
-    ) -> crate::transform::Frame {
+    pub fn content_frame(&self, mut frame: crate::transform::Frame) -> crate::transform::Frame {
         // Short conversations occupy only the bottom of the reserved
         // area. Intersect the actual tile with the crop before mapping pixels.
         let (w, h) = (self.bitmap.width(), self.bitmap.height());

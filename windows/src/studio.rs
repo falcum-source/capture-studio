@@ -2,6 +2,8 @@ use crate::{editor::SourceList, outputs::Outputs};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub use crate::transition::Transition;
+
 pub const SITES: [&str; 4] = ["Record only", "Twitch", "YouTube", "Custom"];
 pub const TIERS: [&str; 3] = ["Potato", "Normal", "Strong"];
 pub const SECONDS: [u32; 8] = [0, 15, 30, 60, 120, 180, 300, 600];
@@ -345,6 +347,7 @@ pub struct Studio {
     layered_video: bool,
     #[serde(default)]
     wrapped_chat: bool,
+    pub transition: Transition,
     pub scenes: Vec<Scene>,
     pub active: usize,
 }
@@ -378,6 +381,7 @@ impl Default for Studio {
             server: String::new(),
             layered_video: true,
             wrapped_chat: true,
+            transition: Transition::default(),
             scenes: vec![Scene {
                 layers: vec![primary_display()],
                 ..Scene::new("Scene 1".into())

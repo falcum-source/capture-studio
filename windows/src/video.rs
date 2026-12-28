@@ -10,6 +10,7 @@ use capture_studio::{
     media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
     studio::Quality,
+    transition::Switch,
 };
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use windows::{
@@ -111,10 +112,20 @@ impl Video {
     // Exercise the same BGRA input and NV12 output as capture, with no
     // desktop, camera or sinks. Never submit the test frame to the encoder.
     pub fn check_frame(&mut self) -> bool {
-        matches!(self.gpu.convert(&[], &[]), Ok(Some(_)))
+        matches!(self.gpu.convert(&[], &[], None), Ok(Some(_)))
+    }
+
+    pub fn begin_switch(&mut self, switch: &Switch) -> Result<()> {
+        self.gpu.begin_switch(switch, self.tile.clone())
+    }
+
+    pub fn finish_switch(&mut self) {
+        self.gpu.finish_switch();
+        self.dirty = true;
     }
 
     pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
+        self.finish_switch();
         self.gpu.scene(&layer)?;
         self.layer = layer;
         // A missing dynamic plane must not interrupt recording or streaming.
@@ -297,11 +308,12 @@ impl Video {
         tracks: &[crate::screen::Track<Option<crate::screen::Screen>>],
         changed: bool,
         hot: bool,
+        switch: Option<(&Switch, f32)>,
     ) -> Result<()> {
         if self.sinks.all_failed() {
             return Ok(());
         }
-        self.dirty |= changed;
+        self.dirty |= changed || switch.is_some();
         let fps = if hot { 30 } else { self.q.fps };
         let delta = 1_000_000 / fps as u64;
         if now + 1000 < self.next {
@@ -339,7 +351,7 @@ impl Video {
             self.skip();
             return Ok(());
         }
-        let Some(s) = self.gpu.convert(&self.layer, tracks)? else {
+        let Some(s) = self.gpu.convert(&self.layer, tracks, switch)? else {
             self.skip();
             return Ok(());
         };
