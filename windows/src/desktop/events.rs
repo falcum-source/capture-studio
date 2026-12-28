@@ -457,7 +457,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 p.data.replace(Data::default());
             });
         }
-        _ => return DefWindowProcW(h, msg, w, l),
+        _ => return default_proc(h, msg, w, l),
     }
     LRESULT(0)
 }
