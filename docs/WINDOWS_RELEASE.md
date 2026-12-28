@@ -1,8 +1,8 @@
-# Capture Studio 0.1.32 for Windows
+# Capture Studio 0.1.33 for Windows
 
-- Animated chat names and glow now follow the stream frame rate. The chat designer, simulation and visible popout target 60 fps. Your existing effect choices and animation speeds stay in place.
-- Incoming messages slide and fade smoothly over 200 milliseconds. The overlay reuses existing lines and textures to reduce stutter when new messages arrive.
-- The designer redraws only the animated part of the window between edits.
+- Connect Twitch and YouTube through **Streamer.bot** on the same PC. You can use chat, events and overlays without entering a Twitch client ID, YouTube watch links or a Google API key in Capture Studio.
+- Sign in to your channels in Streamer.bot and start **Servers/Clients → WebSocket Server**. In Capture Studio open **Chat → Accounts**, enter the WebSocket password if needed and choose **Save and test**. Keep Streamer.bot open while streaming.
+- Existing direct connections keep working. Choosing Streamer.bot pauses them until you disconnect it. Viewer counts appear when Streamer.bot reports them.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

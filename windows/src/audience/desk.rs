@@ -8,6 +8,7 @@ pub enum Tab {
     Overlay,
     ChatDesign,
     Accounts,
+    Direct,
     Subscribers,
 }
 
@@ -42,6 +43,8 @@ pub enum Command {
     Play,
     Colour(usize),
     Duration(i8),
+    SaveStreamerBot,
+    ForgetStreamerBot,
     SaveYouTube,
     ForgetYouTube,
     Pair,
@@ -65,6 +68,7 @@ pub struct Desk {
     pub artwork: Option<tiny_skia::Pixmap>,
     pub account: String,
     pub google: bool,
+    pub bot_password: bool,
     pub owners: [String; 2],
     pub linking: Option<usize>,
     pub code: String,

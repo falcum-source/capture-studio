@@ -1,15 +1,16 @@
 //! Small, read-only audience clients. No stream keys or chat posting endpoints.
-//! Each platform has its own network worker. A stalled provider cannot block
-//! the encoder, recording, controls, or the other service.
+//! Each provider runs on its own worker, independent of capture and controls.
 mod emotes;
 pub use emotes::Emotes;
+mod streamerbot;
+pub use streamerbot::StreamerBot;
 pub mod subscribers;
 mod twitch;
 mod youtube;
 use super::{Board, Channel, Event};
 use serde_json::Value;
 use std::{
-    io::Read,
+    io::{ErrorKind, Read},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         Arc, Mutex,
@@ -17,6 +18,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use tungstenite::{protocol::WebSocketConfig, Error as WsError, Message, WebSocket};
 pub use twitch::{pair, Login, Pairing};
 
 pub type Shared = Arc<Mutex<Board>>;
@@ -77,6 +79,14 @@ pub struct Connection {
     threads: Vec<JoinHandle<()>>,
 }
 impl Connection {
+    fn new(board: Shared) -> Self {
+        Self {
+            board,
+            cancel: Cancel::default(),
+            threads: Vec::new(),
+        }
+    }
+
     pub fn start(
         board: Shared,
         twitch: Option<Login>,
@@ -84,11 +94,7 @@ impl Connection {
         videos: Vec<String>,
         key: Option<String>,
     ) -> Self {
-        let mut connection = Self {
-            board,
-            cancel: Cancel::default(),
-            threads: Vec::new(),
-        };
+        let mut connection = Self::new(board);
         if let Some(login) = twitch {
             connection.spawn("Twitch", 0..1, move |worker, api| {
                 twitch::run(worker, api, login, refresh)
@@ -113,16 +119,8 @@ impl Connection {
         slots: std::ops::Range<usize>,
         job: impl FnOnce(Worker, Api) + Send + 'static,
     ) {
-        let worker = Worker {
-            board: self.board.clone(),
-            cancel: self.cancel.clone(),
-        };
-        let task = worker.clone();
         let indices = slots.clone();
-        for n in slots.clone() {
-            worker.status(n, "Connecting")
-        }
-        match thread::Builder::new().name(name.into()).spawn(move || {
+        self.spawn_worker(name, slots, move |task| {
             if let Some(api) = Api::new() {
                 job(task, api)
             } else {
@@ -130,7 +128,26 @@ impl Connection {
                     task.status(n, "TLS unavailable")
                 }
             }
-        }) {
+        });
+    }
+    fn spawn_worker(
+        &mut self,
+        name: &str,
+        slots: std::ops::Range<usize>,
+        job: impl FnOnce(Worker) + Send + 'static,
+    ) {
+        let worker = Worker {
+            board: self.board.clone(),
+            cancel: self.cancel.clone(),
+        };
+        let task = worker.clone();
+        for n in slots.clone() {
+            worker.status(n, "Connecting")
+        }
+        match thread::Builder::new()
+            .name(name.into())
+            .spawn(move || job(task))
+        {
             Ok(thread) => self.threads.push(thread),
             Err(_) => {
                 for n in slots {
@@ -198,6 +215,29 @@ enum Failure {
     Invalid,
 }
 type Result<T> = std::result::Result<T, Failure>;
+fn socket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(16_384)
+        .write_buffer_size(4096)
+        .max_write_buffer_size(65536)
+        .max_message_size(Some(256 * 1024))
+        .max_frame_size(Some(256 * 1024))
+}
+
+fn read_socket<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>) -> Result<Option<Value>> {
+    match ws.read() {
+        Ok(Message::Text(text)) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_| Failure::Invalid),
+        Ok(Message::Close(_)) => Err(Failure::Network),
+        Ok(_) => Ok(None),
+        Err(WsError::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            Ok(None)
+        }
+        Err(_) => Err(Failure::Network),
+    }
+}
+
 fn json(response: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
     let reply = match response {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,

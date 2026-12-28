@@ -201,6 +201,21 @@ If an older copy cannot check for updates, finish recording and close all copies
 
 Open **Controls → Chat** for a separate chat window. Choose **Accounts** while idle to connect your channels. You can also use **Tools → Chat and events → Accounts**. These read connections work independently of the stream destinations and keys.
 
+### Streamer.bot on this PC
+
+1. Open [Streamer.bot](https://streamer.bot/) and sign in to Twitch, YouTube or both. For YouTube, make sure Streamer.bot is monitoring the broadcast you want.
+2. In Streamer.bot open **Servers/Clients → WebSocket Server** and start the server. Keep the local address `127.0.0.1`. The default port is `8080` and the endpoint is `/`.
+3. In Capture Studio open **Chat → Accounts**. Match the port and endpoint. If you enabled authentication, enter the WebSocket password. Capture Studio saves it in Windows Credential Manager. Leave the field blank to reuse the saved password.
+4. Choose **Save and test**, then send a message in your channel. Look for it in **Chat** and check **Events** for alerts. Choose **End test** or close Audience when done. Testing does not start a stream.
+
+Keep Streamer.bot running while you stream. Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. Capture Studio only listens for audience activity and never sends chat messages or runs bot actions.
+
+This setup needs no Twitch client ID, watch links or YouTube API key in Capture Studio. It pauses any saved direct connections to avoid duplicates. Choose **Accounts → Disconnect** to remove the WebSocket password and resume those connections. Your streaming destinations and stream keys stay unchanged.
+
+### Direct setup
+
+You can still use **Audience → Direct setup** without Streamer.bot. Existing connections keep working until you choose **Save and test** in Accounts.
+
 - **Twitch** needs a public client ID from the [Twitch developer console](https://dev.twitch.tv/console/apps). Use a Public application with the device code flow. The developer can set `CAPTURE_TWITCH_CLIENT_ID` at build time to prefill it. Choose **Connect Twitch**, open Twitch and enter the short code. Approve only the channels and scopes you expect. Capture Studio reads your channel’s count, chat, follow, subscription, bits and raid events. A missing permission can leave some events unavailable. Disconnect removes the local login. You can also revoke access in Twitch.
 - **YouTube** needs a [Google Cloud API key](https://console.cloud.google.com/apis/credentials) restricted to **YouTube Data API v3**. Enable that API for the project. Enter the key and one or two public watch links or video IDs, separated by a space. Save, and replace the links when your broadcasts change. Private or members-only chats need extra authorization and are outside this version. Chat is subject to Google’s quota and polling interval.
 - For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and authorize read-only access in the browser. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
@@ -225,7 +240,7 @@ The designer, simulation and visible chat popout target 60 frames per second. St
 - **Effects** previews all 32 animations. The bottom two rows include moving stars, fireflies, hearts, a meteor, snowflakes, a solar flare, bubbles and bouncing pixels. Check the ones to include. Each person keeps their effect across messages and restarts, using their platform ID or their displayed name when the ID is missing. Both YouTube inputs share the same assignments. Multiple people can get the same effect. Removing an effect reassigns only the viewers who had it. **Shuffle viewers** picks again for everyone. For the purple and white wave alone, choose **Clear all** and check **Silk wave**.
 - **Messages** controls entry animation, expiry, names, colons, role badges, Twitch emotes, commands and common bots. The overlay loads static Twitch emotes from Twitch’s CDN in the background. Unavailable images keep their text. Badges use built-in role icons.
 - **Filtering** limits the public overlay by platform, membership or name. Click **Apply name filters** after editing either list. The private chat window keeps its history. Changes here leave alert rules alone.
-- **Import link** reads supported appearance settings from a Cyan Chat v2 URL locally. It accepts Baloo and Segoe UI links. Connect Twitch and YouTube under **Accounts** separately. Pasted links are never opened or saved. The designer does not run voice or media commands or load third-party name paints.
+- **Import link** reads supported appearance settings from a Cyan Chat v2 URL locally. It accepts Baloo and Segoe UI links. Choose Streamer.bot under **Accounts** or connect your channels under **Direct setup**. Pasted links are never opened or saved. The designer does not run voice or media commands or load third-party name paints.
 - **Reset chat style** restores the defaults and clears the chat filters. **Simulate on canvas** shows how the style looks over your scene.
 
 The Baloo Tammudu 2 fonts are distributed under the [SIL Open Font License](../windows/assets/OFL.txt). The bold face uses the [Cyan Chat v2 font](https://github.com/Johnnycyan/cyan-chat/tree/ce7dddf/src/v2/styles). The variable Latin face comes from Fontsource 6.0.1.

@@ -1,3 +1,4 @@
+pub(super) mod streamerbot;
 use super::{plain, Channel, Event, Line};
 use serde_json::{json, Value};
 
@@ -345,17 +346,7 @@ pub fn twitch(msg: &Value) -> Option<Event> {
             }
             let code = s(&fragment["text"]);
             let id = s(&fragment["emote"]["id"]);
-            if !id.is_empty()
-                && id.len() <= 96
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-                && !code.is_empty()
-                && code.len() <= 80
-                && !line.emotes.iter().any(|(c, _)| c == code)
-            {
-                line.emotes.push((code.into(), id.into()));
-            }
+            add_emote(line, code, id);
         }
         line.kind = match tag {
             "channel.follow" => 1,
@@ -367,4 +358,19 @@ pub fn twitch(msg: &Value) -> Option<Event> {
         };
     }
     result
+}
+
+fn add_emote(line: &mut Line, code: &str, id: &str) {
+    if line.emotes.len() < 16
+        && !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        && !code.is_empty()
+        && code.len() <= 80
+        && !line.emotes.iter().any(|(c, _)| c == code)
+    {
+        line.emotes.push((code.into(), id.into()));
+    }
 }

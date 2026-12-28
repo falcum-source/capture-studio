@@ -30,7 +30,9 @@ pub const ROWS: usize = 5;
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
-    // Public broadcast IDs only. OAuth and API keys belong to the OS vault.
+    // Streamer.bot takes precedence over saved direct accounts. All secrets
+    // (including the WebSocket password) belong to the OS vault.
+    pub streamerbot: Option<network::StreamerBot>,
     pub videos: Vec<String>,
     pub twitch: bool,
     pub subscribers: [bool; 2],
@@ -40,6 +42,9 @@ pub struct Settings {
 }
 impl Settings {
     pub fn clean(&mut self) {
+        if self.streamerbot.as_ref().is_some_and(|bot| !bot.valid()) {
+            self.streamerbot = None;
+        }
         self.videos.retain(|v| valid_id(v));
         self.videos.truncate(2);
         self.videos.dedup();
@@ -50,7 +55,13 @@ impl Settings {
         }
     }
     pub fn configured(&self) -> bool {
+        self.streamerbot.is_some() || self.direct_accounts()
+    }
+    pub fn direct_accounts(&self) -> bool {
         self.twitch || !self.videos.is_empty() || self.subscribers.contains(&true)
+    }
+    pub fn includes_twitch(&self) -> bool {
+        self.twitch || self.streamerbot.is_some()
     }
 }
 
@@ -407,5 +418,5 @@ impl Board {
 
 pub fn simulcast(doc: &crate::studio::Studio) -> bool {
     doc.outputs.active().count() > 1
-        && (doc.audience.twitch || doc.outputs.active().any(|(_, s)| s.site == 1))
+        && (doc.audience.includes_twitch() || doc.outputs.active().any(|(_, s)| s.site == 1))
 }

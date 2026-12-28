@@ -1,7 +1,7 @@
 use super::*;
 use crate::watch;
 use capture_studio::audience::{
-    network::{pair, Cancel, Connection, Pairing},
+    network::{pair, Cancel, Connection, Pairing, StreamerBot},
     video_ids, Command,
 };
 
@@ -33,6 +33,17 @@ impl Window {
             .audience
             .view(self.ui.page == Page::Audience(Tab::Alerts))
     }
+    unsafe fn start_test(&mut self) {
+        self.ui.audience.board = Default::default();
+        self.ui.audience.offset = 0;
+        self.guests.test = Some(watch::listen(
+            self.ui.audience.board.clone(),
+            &self.ui.doc.audience,
+        ));
+        self.ui.audience.testing = true;
+        self.view_audience();
+        self.timer(GetForegroundWindow() == self.h);
+    }
     unsafe fn end_test(&mut self) {
         self.guests.test = None;
         self.ui.audience.testing = false;
@@ -55,16 +66,20 @@ impl Window {
             self.ui.audience.owners =
                 std::array::from_fn(|i| watch::owner(i).map_or_else(String::new, |o| o.name));
         }
-        let accounts = Page::Audience(Tab::Accounts);
+        let accounts = |page| matches!(page, Page::Audience(Tab::Accounts | Tab::Direct));
         if matches!(old, Page::Audience(_)) && !matches!(self.ui.page, Page::Audience(_)) {
             self.end_test();
         }
-        if old == accounts || self.ui.page == accounts {
+        if accounts(old) || accounts(self.ui.page) {
             self.end_pair();
             self.set(Field::Key, "");
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
-            if self.ui.page == accounts {
+            if accounts(self.ui.page) {
                 self.end_test();
+            }
+            if self.ui.page == Page::Audience(Tab::Accounts) {
+                self.ui.audience.bot_password = watch::bot_password().is_some();
+            } else if self.ui.page == Page::Audience(Tab::Direct) {
                 self.ui.audience.account = if self.ui.doc.audience.twitch {
                     watch::twitch().map_or_else(String::new, |v| v.name)
                 } else {
@@ -171,15 +186,7 @@ impl Window {
             if self.ui.audience.testing {
                 self.end_test();
             } else if self.ui.doc.audience.configured() {
-                self.ui.audience.board = Default::default();
-                self.ui.audience.offset = 0;
-                self.guests.test = Some(watch::listen(
-                    self.ui.audience.board.clone(),
-                    &self.ui.doc.audience,
-                ));
-                self.ui.audience.testing = true;
-                self.view_audience();
-                self.timer(GetForegroundWindow() == self.h);
+                self.start_test();
             }
             return;
         }
@@ -207,7 +214,55 @@ impl Window {
             }
             return;
         }
-        if self.ui.page != Page::Audience(Tab::Accounts) {
+        if self.ui.page == Page::Audience(Tab::Accounts) {
+            match cmd {
+                SaveStreamerBot => {
+                    let bot = match StreamerBot::parse(
+                        &self.read(Field::Name),
+                        &self.read(Field::Server),
+                    ) {
+                        Ok(bot) => bot,
+                        Err(msg) => {
+                            self.ui.notice(msg, true);
+                            return;
+                        }
+                    };
+                    let password = self.read(Field::Key);
+                    if !password.is_empty() && !watch::set_bot_password(Some(password)) {
+                        self.ui.notice(
+                            "Could not save your WebSocket password in Credential Manager.",
+                            true,
+                        );
+                        return;
+                    }
+                    self.ui.doc.audience.streamerbot = Some(bot);
+                    self.ui.open(Page::Audience(Tab::Chat));
+                    self.persist();
+                    self.start_test();
+                }
+                ForgetStreamerBot => {
+                    if !watch::set_bot_password(None) {
+                        self.ui.notice(
+                            "Could not remove your WebSocket password from Credential Manager.",
+                            true,
+                        );
+                        return;
+                    }
+                    self.ui.doc.audience.streamerbot = None;
+                    self.ui.audience.bot_password = false;
+                    self.ui.audience.board = Default::default();
+                    self.view_audience();
+                    self.set(Field::Key, "");
+                    self.set(Field::Name, &self.ui.edit_value(Field::Name));
+                    self.set(Field::Server, &self.ui.edit_value(Field::Server));
+                    self.ui.notice("Streamer.bot disconnected.", false);
+                    self.persist();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.ui.page != Page::Audience(Tab::Direct) {
             return;
         }
         match cmd {
@@ -313,7 +368,7 @@ impl Window {
         }
     }
     pub(super) unsafe fn paired(&mut self) {
-        if self.ui.page != Page::Audience(Tab::Accounts) || self.capture.is_some() {
+        if self.ui.page != Page::Audience(Tab::Direct) || self.capture.is_some() {
             return;
         }
         let Some(info) = self
