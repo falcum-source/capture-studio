@@ -28,6 +28,8 @@ mod thermal;
 mod upgrade;
 #[cfg(windows)]
 mod video;
+#[cfg(any(windows, test))]
+mod visual_stack;
 #[cfg(windows)]
 mod watch;
 #[cfg(windows)]

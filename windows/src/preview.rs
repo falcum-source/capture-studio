@@ -419,30 +419,40 @@ impl Preview {
                 clip.SetRight2(dest.r())?;
                 clip.SetBottom2(dest.b())?;
                 clipped.SetClip(&clip)?;
-                clipped.AddVisual(&image, true, None)?;
-                if ui.doc.cursor {
-                    let visual = self.device.CreateVisual()?;
-                    clipped.AddVisual(&visual, true, &image)?;
+                let cursor = ui
+                    .doc
+                    .cursor
+                    .then(|| self.device.CreateVisual())
+                    .transpose()?;
+                crate::visual_stack::attach(&image, cursor.as_ref(), |child, above, reference| {
+                    clipped.AddVisual(child, above, reference)
+                })?;
+                if let Some(visual) = cursor {
                     self.cursors.push(PointerVisual { visual, dest });
                 }
-                self.root.AddVisual(&clipped, true, None)?;
-                let Some(area) = overlays[i] else {
-                    continue;
+                let foreground = if let Some(area) = overlays[i] {
+                    let [left, top, right, bottom] = area.bounds;
+                    let surface = self.device.CreateSurface(
+                        right - left,
+                        bottom - top,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    )?;
+                    self.paint_overlay(c, &surface, area.bounds, None)?;
+                    let overlay = self.device.CreateVisual()?;
+                    overlay.SetContent(&surface)?;
+                    overlay.SetOffsetX2(left as f32)?;
+                    overlay.SetOffsetY2(top as f32)?;
+                    self.overlays[i] = Some(surface);
+                    Some(overlay)
+                } else {
+                    None
                 };
-                let [left, top, right, bottom] = area.bounds;
-                let surface = self.device.CreateSurface(
-                    right - left,
-                    bottom - top,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                crate::visual_stack::attach(
+                    &clipped,
+                    foreground.as_ref(),
+                    |child, above, reference| self.root.AddVisual(child, above, reference),
                 )?;
-                self.paint_overlay(c, &surface, area.bounds, None)?;
-                let overlay = self.device.CreateVisual()?;
-                overlay.SetContent(&surface)?;
-                overlay.SetOffsetX2(left as f32)?;
-                overlay.SetOffsetY2(top as f32)?;
-                self.root.AddVisual(&overlay, true, None)?;
-                self.overlays[i] = Some(surface);
             }
             self.move_pointer()?;
             self.device.Commit()?;

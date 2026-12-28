@@ -1,11 +1,7 @@
-# Capture Studio 0.1.9 for Windows
+# Capture Studio 0.1.10 for Windows
 
-The audio mixer now shows live levels before you start recording or streaming. Play audio or speak into an enabled microphone to see the bars and dB readings above each volume slider.
+This update fixes a Windows drawing issue in 0.1.8 and 0.1.9 that could hide dropdowns and settings behind the live preview. Menus, settings and scene artwork now appear above the video on both canvases. The preview keeps running while you use the controls.
 
-- Each meter follows its selected input, noise filters, mute and volume. The meters keep working when another app has focus or the video preview is off.
-- Windows may show the microphone indicator while the mixer is open. Metering alone never records, broadcasts or plays back your microphone.
-- Before capture, muting the microphone, leaving the studio page or minimizing the window releases the microphone.
+If the preview covers the update controls in your current version, press **Esc**, click the eye beside your display or window in **Sources**, then open **Settings → Updates → Get latest update**. Choose **Install and restart** when capture is idle. After restarting, click the eye again to restore the preview.
 
-Open **Settings → Updates → Get latest update**. Choose **Install and restart** when capture is idle.
-
-Windows x64, unsigned.
+This build includes the live audio meters from 0.1.9. Windows x64, unsigned.
