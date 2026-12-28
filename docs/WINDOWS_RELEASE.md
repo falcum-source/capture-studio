@@ -1,4 +1,10 @@
-# Capture Studio 0.1.50 for Windows
+# Capture Studio 0.1.51 for Windows
+
+- Open **Chat** and **Stream events** from **Windows**. Both open the interactive docks. **Settings** now fills the last row of Controls.
+- Drag a panel title over the top or bottom of another panel and release on the horizontal line to stack them. Drop at a side edge to create a separate column.
+- Drag a vertical divider to adjust the width or the divider between stacked panels to adjust their heights. Your layout is saved automatically.
+
+### Also included from 0.1.50
 
 - Choose **⋯ → Effects → Blur** on an unlocked source. Pick **Light**, **Medium**, **Strong** or **Max**. **Off** keeps the original look and skips blur processing.
 - For a soft background, duplicate your camera, move the copy behind the original and enlarge it to fill the canvas. Apply blur only to the copy. A linked source shares its blur across Horizontal and Vertical.

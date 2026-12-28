@@ -44,7 +44,7 @@ Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions*
 
 Click **×** to close a panel. Open **Windows** at the top and select its name to bring it back. For example, choose **Windows → Scene Transitions** to reopen the effect picker. Closing the picker keeps the selected transition. The **Windows** menu is also available while recording or streaming, including when **Controls** is closed.
 
-The layout is saved between sessions. **Windows → Reset layout** returns all five panels to the bottom row in their original order. You can also open **Chat** or **Events** from **Windows**.
+The layout is saved between sessions. **Windows → Reset layout** returns all five panels to the bottom row in their original order. Choose **Windows → Chat** or **Windows → Stream events** to open a side panel.
 
 ## Select and group sources
 
@@ -331,7 +331,12 @@ If an older copy cannot check for updates, finish recording and close all copies
 
 ## Audience, chat and alerts
 
-Choose **Windows → Chat** and **Windows → Stream events** for two full-height columns on the right. You can also open them from **Controls**. Add **Twitch chat** and **YouTube chat** for separate feeds. Drag a title to either edge or between two columns, change its width with **−** and **+**, or drag away from the sides to float it on another monitor. Click the dock icon to return it to its side. Positions and widths are saved. **Windows → Reset layout** restores the bottom row and closes the side panels.
+Choose **Windows → Chat** and **Windows → Stream events** to open the two docks. They start side by side on the right. **Twitch chat** and **YouTube chat** are also available in **Windows**. You can open them while recording or streaming, even when **Controls** is closed.
+
+- **Stack panels** by dragging one title over the top or bottom of another panel. Keep the pointer near the middle of its width. Release when the highlight runs horizontally across the panel.
+- **Place panels side by side** by dragging a title to the left or right edge of a panel or the studio. Release on the vertical highlight.
+- **Resize** by dragging a vertical divider to change column widths or a horizontal divider to change the height split. **−** and **+** also adjust the width of the whole column. Press **Esc** during a drag to cancel.
+- Drag a title away from the docks to float a panel. Click its dock icon to restore it. The studio remembers positions, stacks and sizes. **Windows → Reset layout** closes the side panels and restores the bottom row.
 
 Chat shows the newest message at the bottom. Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
 
@@ -366,7 +371,7 @@ You can still use **Audience → Direct setup** without Streamer.bot. Existing c
 - **YouTube** needs a [Google Cloud API key](https://console.cloud.google.com/apis/credentials) restricted to **YouTube Data API v3**. Enable that API for the project. Enter the key and one or two public watch links or video IDs, separated by a space. Save, and replace the links when your broadcasts change. Private or members-only chats need extra authorization and are outside this version. Chat is subject to Google’s quota and polling interval.
 - For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and approve the requested access in the browser. The default is read-only. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
 - **Chat → Test connection** reads connected feeds without recording or broadcasting. It uses API quota. Close Audience or choose **End test** when finished. Saved feeds also connect while streaming. Subscriber checks run about once a minute per connected channel. The initial result is a baseline. Only newly reported public subscriptions can generate events. Google can delay updates, hide private subscribers or omit events after a long gap or more than 50 new subscribers between checks.
-- **Controls → Events** opens Stream events. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening a panel leaves the scene layers unchanged. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
+- **Windows → Stream events** opens the events panel. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening a panel leaves the scene layers unchanged. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
 
 ### Send and moderate chat
 
