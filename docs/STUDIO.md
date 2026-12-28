@@ -16,11 +16,13 @@ A link uses one source slot across both canvases. Duplicating or making a source
 
 ## Blur a source
 
-Before capture, choose **⋯ → Effects → Blur** on an unlocked source. Pick **Light**, **Medium**, **Strong** or **Max**, then **Done**. Choose **Off** to remove only the blur. Existing scenes start with blur off. Linked sources share the setting.
+Before capture, choose **⋯ → Effects** on an unlocked source and drag the **Blur** slider. Try **3–5%** for subtle softening. The previous **Light** setting was **25%**. Saved scenes keep their percentage, and linked sources share it across Horizontal and Vertical.
 
-For a soft background behind a sharp camera, duplicate the camera on the canvas you want. Choose **Move backward** on the copy, enlarge it to fill the canvas and set its blur to **Medium**. The original stays sharp in front.
+The preview brightens to its normal level while you drag. Press **Esc** during a drag to cancel it. With the slider selected, use **←** and **→** to adjust by **1%** at a time. Choose **Done** when you’re happy with the result. Set **Blur** to **0%** to turn it off without changing opacity or saturation.
 
-Blur affects the whole source. It cannot separate a person from the background or reliably hide sensitive information. Video blur during capture uses a smaller image on the GPU and reuses its buffers. Turn blur off to skip that work.
+For a soft background behind a sharp camera, duplicate the camera on the canvas you want. Choose **Move backward** on the copy, enlarge it to fill the canvas and try **50%** blur. The original stays sharp in front.
+
+Blur affects the whole source. It cannot separate a person from the background or reliably hide sensitive information. During capture, the GPU uses more detail for gentle blur and smaller images for stronger blur. At **0%**, Capture Studio skips blur processing.
 
 ## Switch scenes with Fade or Move
 
