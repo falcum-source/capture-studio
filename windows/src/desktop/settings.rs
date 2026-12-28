@@ -45,7 +45,7 @@ impl Window {
         let width = (WIDTH * size).round() as i32;
         let height = (HEIGHT * size).round() as i32;
         let h = CreateWindowExW(
-            WS_EX_DLGMODALFRAME,
+            WINDOW_EX_STYLE(0),
             class,
             w!("Settings · Capture Studio"),
             WS_POPUP | WS_CLIPCHILDREN,
