@@ -1021,9 +1021,9 @@ impl Window {
         self.failed_preview();
     }
     unsafe fn sync_surface(&mut self) {
-        // Acrylic belongs to the editor HWND, even when Settings owns input.
-        let active = GetForegroundWindow() == self.h;
-        let wanted = self.ui.appearance().backdrop().for_window(active);
+        // Keep the material installed across activation changes, including
+        // while Settings owns input. Windows handles inactive Acrylic.
+        let wanted = self.ui.appearance().backdrop();
         if self.surface != Some(wanted) {
             self.surface = Some(wanted);
             if self.paint_session.is_some() {
