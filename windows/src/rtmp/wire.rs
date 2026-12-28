@@ -466,6 +466,70 @@ mod tests {
     }
 
     #[test]
+    fn only_youtube_advertises_the_selected_enhanced_codec() {
+        use super::super::{connect, metadata, routes, video_header, Amf, Codec, Kind};
+        for (site, codec, expected, config, key, delta) in [
+            (
+                2,
+                Codec::Av1,
+                Some(*b"av01"),
+                *b"\x90av01",
+                *b"\x91av01",
+                *b"\xa1av01",
+            ),
+            (
+                2,
+                Codec::Hevc,
+                Some(*b"hvc1"),
+                *b"\x90hvc1",
+                *b"\x93hvc1",
+                *b"\xa3hvc1",
+            ),
+            (
+                2,
+                Codec::H264,
+                None,
+                [23, 0, 0, 0, 0],
+                [23, 1, 0, 0, 0],
+                [39, 1, 0, 0, 0],
+            ),
+            (
+                1,
+                Codec::Av1,
+                None,
+                [23, 0, 0, 0, 0],
+                [23, 1, 0, 0, 0],
+                [39, 1, 0, 0, 0],
+            ),
+        ] {
+            let mut doc = crate::studio::Studio::default();
+            doc.outputs.streams[0].site = site;
+            doc.outputs.streams[0].codec = codec;
+            let endpoints = routes(&doc, |_| Some(b"synthetic-only".to_vec())).unwrap();
+            let target = endpoints[0].as_ref().unwrap();
+            let (mut server, mut client) = pair();
+            Amf::command("_result", 1).send(&mut server, 0).unwrap();
+            client.socket.input = Cursor::new(server.socket.sent);
+            connect(&mut client, target).unwrap();
+            metadata(&mut client, 7, doc.quality(), target.codec).unwrap();
+            let sent = &client.socket.sent;
+            let includes = |v: &[u8]| sent.windows(v.len()).any(|w| w == v);
+            assert_eq!(includes(b"fourCcList"), expected.is_some());
+            if let Some(code) = expected {
+                let mut ad = b"fourCcList\x0a\0\0\0\x01\x02\0\x04".to_vec();
+                ad.extend_from_slice(&code);
+                assert!(includes(&ad));
+            }
+            let mut field = b"videocodecid\0".to_vec();
+            field.extend_from_slice(&(expected.map_or(7, u32::from_be_bytes) as f64).to_be_bytes());
+            assert!(includes(&field));
+            assert_eq!(video_header(target.codec, Kind::Config), config);
+            assert_eq!(video_header(target.codec, Kind::Key), key);
+            assert_eq!(video_header(target.codec, Kind::Video), delta);
+        }
+    }
+
+    #[test]
     fn optional_commands_cannot_authorize_or_block_a_valid_publish() {
         use super::super::{start, Amf, Endpoint};
         let (mut server, mut client) = pair();

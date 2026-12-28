@@ -2,6 +2,7 @@
 //! Kept independent of HWNDs so the same layout can be tested without a display.
 pub mod audience;
 pub mod check;
+pub mod codec;
 pub mod cursor;
 pub mod draw;
 pub mod editor;

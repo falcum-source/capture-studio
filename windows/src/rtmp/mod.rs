@@ -1,5 +1,5 @@
-//! Outbound RTMP/RTMPS. The handshake, AMF and FLV messages follow RTMP
-//! 1.0 and match RootEncoder's H.264 + AAC publishing sequence.
+//! Outbound RTMP/RTMPS. H.264 + AAC uses legacy FLV tags. YouTube can
+//! additionally publish AV1 and HEVC with Enhanced RTMP video headers.
 mod failure;
 mod wire;
 
@@ -7,6 +7,7 @@ pub use failure::PublishError;
 use failure::Stage;
 
 use crate::{
+    codec::Codec,
     media::{Counters, Kind, Packet},
     mp4::ASC,
     studio::{valid_server, Quality},
@@ -86,6 +87,7 @@ pub struct Endpoint {
     url: String,
     key: Vec<u8>,
     legacy_commands: bool,
+    codec: Codec,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -123,6 +125,7 @@ impl Endpoint {
             url: url.into(),
             key: key.as_bytes().to_vec(),
             legacy_commands: true,
+            codec: Codec::H264,
         })
     }
     fn socket(&self, stop: &AtomicBool, attempt: usize) -> Result<TcpStream, PublishError> {
@@ -289,6 +292,29 @@ impl Amf {
         result
     }
 }
+fn fourcc(codec: Codec) -> Option<[u8; 4]> {
+    match codec {
+        Codec::H264 => None,
+        Codec::Av1 => Some(*b"av01"),
+        Codec::Hevc => Some(*b"hvc1"),
+    }
+}
+
+// B-frames are disabled. AVC uses a zero composition offset, AV1 has
+// none, and HEVC uses CodedFramesX to elide its zero composition offset.
+pub(crate) fn video_header(codec: Codec, kind: Kind) -> [u8; 5] {
+    let frame = if kind == Kind::Video { 0x20 } else { 0x10 };
+    let Some([a, b, c, d]) = fourcc(codec) else {
+        return [frame | 7, u8::from(kind != Kind::Config), 0, 0, 0];
+    };
+    let packet = match (kind, codec) {
+        (Kind::Config, _) => 0,
+        (_, Codec::Hevc) => 3,
+        _ => 1,
+    };
+    [0x80 | frame | packet, a, b, c, d]
+}
+
 fn connect<S: Socket>(wire: &mut Wire<S>, target: &Endpoint) -> io::Result<()> {
     wire.enlarge()?;
     let mut a = Amf::command("connect", 1);
@@ -300,6 +326,11 @@ fn connect<S: Socket>(wire: &mut Wire<S>, target: &Endpoint) -> io::Result<()> {
     a.numeric("capabilities", 15.);
     a.numeric("audioCodecs", 1024.);
     a.numeric("videoCodecs", 128.);
+    if let Some(code) = fourcc(target.codec) {
+        a.raw(b"fourCcList");
+        a.0.extend_from_slice(&[10, 0, 0, 0, 1]); // AMF0 strict array
+        a.text(&code);
+    }
     a.numeric("objectEncoding", 0.);
     a.end();
     a.send(wire, 0)?;
@@ -337,7 +368,7 @@ fn request_publish<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, id: u32) ->
     Ok(())
 }
 
-fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality) -> io::Result<()> {
+fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality, codec: Codec) -> io::Result<()> {
     let mut meta = Amf::new();
     meta.text(b"@setDataFrame");
     meta.text(b"onMetaData");
@@ -346,7 +377,7 @@ fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality) -> io::Result<()
         ("width", q.width),
         ("height", q.height),
         ("framerate", q.fps),
-        ("videocodecid", 7),
+        ("videocodecid", fourcc(codec).map_or(7, u32::from_be_bytes)),
         ("audiocodecid", 10),
         ("audiosamplerate", 48000),
         ("audiosamplesize", 16),
@@ -371,7 +402,7 @@ fn start<S: Socket>(
     connect(wire, target).map_err(|e| Stage::Connect.error(e))?;
     let id = create_stream(wire, target).map_err(|e| Stage::Create.error(e))?;
     request_publish(wire, target, id).map_err(|e| Stage::Publish.error(e))?;
-    metadata(wire, id, q).map_err(|e| Stage::Media.error(e))?;
+    metadata(wire, id, q, target.codec).map_err(|e| Stage::Media.error(e))?;
     Ok(id)
 }
 
@@ -431,12 +462,12 @@ fn send_media<S: Socket>(
         let track = (p.kind == Kind::Audio) as usize;
         let time = ms.max(last_time[track]);
         match p.kind {
-            Kind::Config => wire.write(6, 9, id, time, &[0x17, 0, 0, 0, 0], &p.data)?,
-            Kind::Key => {
-                wire.write(6, 9, id, time, &[0x17, 1, 0, 0, 0], &p.data)?;
-                started = true;
+            Kind::Video if !started => continue,
+            Kind::Config | Kind::Key | Kind::Video => {
+                let header = video_header(target.codec, p.kind);
+                wire.write(6, 9, id, time, &header, &p.data)?;
+                started |= p.kind == Kind::Key;
             }
-            Kind::Video if started => wire.write(6, 9, id, time, &[0x27, 1, 0, 0, 0], &p.data)?,
             Kind::Audio if started => wire.write(4, 8, id, time, &[0xaf, 1], &p.data)?,
             _ => continue,
         }
@@ -576,6 +607,7 @@ pub fn routes(
         bytes.fill(0);
         let mut target = target.ok_or_else(bad)?;
         target.legacy_commands = d.site == 3;
+        target.codec = d.video_codec();
         if result.iter().flatten().any(|other| {
             other.host.eq_ignore_ascii_case(&target.host)
                 && other.app == target.app

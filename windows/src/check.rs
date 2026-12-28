@@ -73,7 +73,7 @@ pub fn prepare_outputs<C, E, V>(
         }
     }
     Err(setup_error.unwrap_or_else(|| {
-        "No compatible hardware H.264 encoder. Try PC check or use fewer output formats.".into()
+        "No compatible hardware encoder for these formats. Try H.264 or fewer outputs in PC check.".into()
     }))
 }
 
@@ -91,7 +91,7 @@ pub fn check(
     };
     if report.hardware.encoder.is_empty() {
         report.reason =
-            "Windows found no hardware H.264 encoder. Check the graphics driver.".into();
+            "Windows found no hardware video encoder. Check the graphics driver.".into();
         return report;
     }
     let current = doc.groups();
@@ -114,7 +114,10 @@ pub fn check(
                     continue;
                 }
                 let vertical = d.profile.vertical;
-                let site = if shared && twitch[vertical as usize] {
+                let site = if shared
+                    && twitch[vertical as usize]
+                    && d.video_codec() == crate::codec::Codec::H264
+                {
                     1
                 } else {
                     d.site
@@ -128,7 +131,10 @@ pub fn check(
             if shared && (doc.full || doc.replay != 0) {
                 let matching = out
                     .active()
-                    .find(|(_, d)| d.profile.vertical == record_vertical)
+                    .find(|(_, d)| {
+                        d.profile.vertical == record_vertical
+                            && d.video_codec() == crate::codec::Codec::H264
+                    })
                     .map(|(i, _)| i);
                 out.follow = matching;
             }
