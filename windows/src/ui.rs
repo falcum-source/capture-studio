@@ -1716,7 +1716,7 @@ impl View<'_> {
                                     false,
                                     MUTED,
                                 );
-                                self.c.text(x,y+311.,"Tests encoder startup only. Upload speed and game FPS can vary.",13.,false,MUTED);
+                                self.c.text(x,y+311.,"Tests GPU and encoder setup. Upload speed and game FPS can vary.",13.,false,MUTED);
                                 self.button(
                                     rect(right - 238., y + 337., 238., 40.),
                                     Some(Icon::Check),

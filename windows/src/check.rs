@@ -50,6 +50,33 @@ impl Report {
     }
 }
 
+/// Keep all outputs on one GPU. Release a partial set before trying the next
+/// adapter, and retain a specific setup error if later cards lack an encoder.
+pub fn prepare_outputs<C, E, V>(
+    cards: impl IntoIterator<Item = C>,
+    mut open_encoders: impl FnMut(&C) -> Option<Vec<E>>,
+    mut prepare: impl FnMut(&C, usize, E) -> Result<V, String>,
+) -> Result<(C, Vec<V>), String> {
+    let mut setup_error = None;
+    for card in cards {
+        let Some(encoders) = open_encoders(&card) else {
+            continue;
+        };
+        let videos = encoders
+            .into_iter()
+            .enumerate()
+            .map(|(i, enc)| prepare(&card, i, enc))
+            .collect::<Result<Vec<_>, _>>();
+        match videos {
+            Ok(videos) => return Ok((card, videos)),
+            Err(error) => setup_error = Some(error),
+        }
+    }
+    Err(setup_error.unwrap_or_else(|| {
+        "No compatible hardware H.264 encoder. Try PC check or use fewer output formats.".into()
+    }))
+}
+
 /// Keep each service and orientation. If the driver rejects multiple sessions,
 /// retry one profile per orientation before reducing the tier. Never deactivate
 /// a destination or silently turn portrait into landscape.
@@ -148,6 +175,42 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_the_full_set_when_a_second_output_fails_gpu_setup() {
+        use std::rc::Rc;
+        let slot = Rc::new(());
+        let mut attempts = Vec::new();
+        let (card, videos) = prepare_outputs(
+            [0, 1, 2],
+            |card| {
+                assert_eq!(Rc::strong_count(&slot), 1);
+                attempts.push(*card);
+                Some(vec!["wide", "vertical"])
+            },
+            |card, i, format| {
+                if *card == 0 && i == 1 {
+                    return Err("Scene setup failed".into());
+                }
+                Ok((*card, format, slot.clone()))
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, [0, 1]);
+        assert_eq!(card, 1);
+        assert_eq!(videos, [(1, "wide", slot.clone()), (1, "vertical", slot)]);
+    }
+
+    #[test]
+    fn setup_error_survives_a_later_missing_encoder() {
+        let error = prepare_outputs(
+            [0, 1],
+            |card| (*card == 0).then(|| vec![()]),
+            |_, _, _| Err::<(), _>("Scene setup failed".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error, "Scene setup failed");
+    }
+
     fn hardware() -> Hardware {
         Hardware {
             ram_mb: 16000,
