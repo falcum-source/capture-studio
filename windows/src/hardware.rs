@@ -1,7 +1,8 @@
 //! Shared Media Foundation setup for the interactive PC check and screen capture.
 //! Only worker threads touch MFTs. No screen access, files or network in the check.
+use crate::video::Video;
 use capture_studio::{
-    check::{check, Hardware, Report},
+    check::{check, prepare_outputs, Hardware, Report},
     outputs::Group,
     studio::{Quality, Studio},
 };
@@ -228,6 +229,23 @@ impl Card {
             })
             .collect()
     }
+
+    fn supports(&self, groups: &[Group]) -> bool {
+        prepare_outputs(
+            [self],
+            |card| card.start(groups).ok(),
+            |card, i, enc| {
+                Video::new(
+                    &card.device,
+                    enc,
+                    &groups[i],
+                    Default::default(),
+                    Default::default(),
+                )
+            },
+        )
+        .is_ok_and(|(_, mut videos)| videos.iter_mut().all(Video::check_frame))
+    }
 }
 
 pub struct Encoder {
@@ -373,7 +391,7 @@ pub fn probe(doc: &Studio) -> Report {
     let mut best = check(base, doc, |_| false);
     if let Ok(cards) = Card::available() {
         for card in cards {
-            let r = check(card.hardware(), doc, |g| card.start(g).is_ok());
+            let r = check(card.hardware(), doc, |g| card.supports(g));
             if r.suggestion.is_some() {
                 return r;
             }

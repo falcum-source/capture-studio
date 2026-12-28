@@ -372,11 +372,27 @@ fn run(
         .map(|g| g.quality.fps)
         .max()
         .ok_or("Choose a recording or stream output.")?;
-    let (card, encoders) = Card::available()
-        .map_err(|_| "Could not read the graphics adapters.")?
-        .into_iter()
-        .find_map(|card| card.start(&groups).ok().map(|e| (card, e)))
-        .ok_or("No compatible hardware H.264 encoder. Try PC check or use fewer output formats.")?;
+    // Drop video senders before joining sinks, including on early returns.
+    let mut workers = Workers {
+        state: state.clone(),
+        threads: Vec::new(),
+    };
+    // Check every format before opening exclusive sources, files or streams.
+    let cards = Card::available().map_err(|_| "Could not read the graphics adapters.")?;
+    let (card, mut videos) = capture_studio::check::prepare_outputs(
+        cards,
+        |card| card.start(&groups).ok(),
+        |card, i, enc| {
+            Video::new(
+                &card.device,
+                enc,
+                &groups[i],
+                initial[i].clone(),
+                state.stats.clone(),
+            )
+        },
+    )?;
+    drop(initial);
     let _ = state.encoder.set(card.name.clone());
     let cursor = if doc.cursor {
         crate::screen::CursorMode::Record
@@ -435,19 +451,9 @@ fn run(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    // Declared before videos so all media senders close before joining sinks.
-    let mut workers = Workers {
-        state: state.clone(),
-        threads: Vec::new(),
-    };
     let writers = Recorder::prepare(&dir, doc, &groups, &state.files, &state.notes)
         .map_err(|e| format!("Can’t record. {e}"))?;
-    let mut videos = Vec::with_capacity(groups.len());
-    for (((g, enc), layer), writer) in groups.iter().zip(encoders).zip(initial).zip(writers) {
-        let mut video =
-            Video::new(&card.device, enc, g, layer, state.stats.clone()).map_err(|_| {
-                "The GPU could not prepare this layout. Try a smaller format or remove an overlay."
-            })?;
+    for ((g, video), writer) in groups.iter().zip(&mut videos).zip(writers) {
         if let (Some(i), Some(recorder)) = (g.recording, writer) {
             let stats = state.files[i].clone();
             stats.live.store(true, Relaxed);
@@ -472,7 +478,6 @@ fn run(
                 }
             })?;
         }
-        videos.push(video);
     }
     for (g, v) in groups.iter().zip(&mut videos) {
         for &slot in &g.slots {

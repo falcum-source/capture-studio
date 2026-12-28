@@ -23,6 +23,10 @@ use windows::{
 };
 
 const POOL: usize = 4;
+// Keep the black input large enough for a modest 4x scale on every profile.
+// It is also the only input when the last visible source disconnects.
+const BACKDROP_SCALE: u32 = 4;
+
 fn texture_desc(
     w: u32,
     h: u32,
@@ -43,6 +47,13 @@ fn texture_desc(
         BindFlags: bind.0 as u32,
         ..Default::default()
     }
+}
+
+// CreateVideoProcessorInputView accepts zero bind flags for a default-usage
+// texture. SHADER_RESOURCE on its own is invalid, even for the blank backdrop.
+// The pointer, artwork and live tiles all go straight to the video processor.
+pub(crate) fn bgra_input_desc(w: u32, h: u32) -> D3D11_TEXTURE2D_DESC {
+    texture_desc(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0))
 }
 
 #[derive(Clone)]
@@ -128,28 +139,33 @@ impl Processor {
             }
             let mut output = Vec::with_capacity(POOL);
             let mut buffers = Vec::with_capacity(POOL);
-            let mut td = texture_desc(
-                q.width,
-                q.height,
-                DXGI_FORMAT_NV12,
-                D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER,
-            );
             let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                 ..Default::default()
             };
-            for _ in 0..POOL {
+            let surface = |bind| -> Result<_> {
+                let td = texture_desc(q.width, q.height, DXGI_FORMAT_NV12, bind);
                 let mut tex = None;
-                if device.CreateTexture2D(&td, None, Some(&mut tex)).is_err() {
-                    td.BindFlags = D3D11_BIND_RENDER_TARGET.0 as u32;
-                    device.CreateTexture2D(&td, None, Some(&mut tex))?;
-                }
+                device.CreateTexture2D(&td, None, Some(&mut tex))?;
                 let tex = tex.ok_or(E_FAIL)?;
                 let mut view = None;
                 vd.CreateVideoProcessorOutputView(&tex, &enumerator, &view_desc, Some(&mut view))?;
-                output.push(view.ok_or(E_FAIL)?);
                 let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &tex, 0, false)?;
                 buf.SetCurrentLength(q.width * q.height * 3 / 2)?;
+                Ok((view.ok_or(E_FAIL)?, buf))
+            };
+            // Some drivers accept the texture but reject the combined flags
+            // when the video processor or Media Foundation opens the surface.
+            let mut bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;
+            for _ in 0..POOL {
+                let (view, buf) = match surface(bind) {
+                    Err(_) if bind != D3D11_BIND_RENDER_TARGET => {
+                        bind = D3D11_BIND_RENDER_TARGET;
+                        surface(bind)?
+                    }
+                    result => result?,
+                };
+                output.push(view);
                 buffers.push(buf);
             }
             Ok(Self {
@@ -193,7 +209,11 @@ impl Processor {
         self.layers.clear();
         self.cache.clear();
         if self.black.is_none() {
-            let mut black = Pixmap::new(16, 16).ok_or(E_FAIL)?;
+            let mut black = Pixmap::new(
+                self.q.width / BACKDROP_SCALE,
+                self.q.height / BACKDROP_SCALE,
+            )
+            .ok_or(E_FAIL)?;
             black.fill(tiny_skia::Color::BLACK);
             self.black = Some(self.upload(
                 &black,
@@ -266,12 +286,7 @@ impl Processor {
     }
     fn upload(&self, layer: &Pixmap, dest: RECT) -> Result<LayerView> {
         unsafe {
-            let td = texture_desc(
-                layer.width(),
-                layer.height(),
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                D3D11_BIND_SHADER_RESOURCE,
-            );
+            let td = bgra_input_desc(layer.width(), layer.height());
             // The overlay pixels arrive in straight BGRA for per-pixel alpha.
             let data = D3D11_SUBRESOURCE_DATA {
                 pSysMem: layer.data().as_ptr().cast(),
@@ -444,5 +459,18 @@ impl Processor {
         }
         self.frame = self.frame.wrapping_add(1);
         Ok(Some(sample))
+    }
+}
+
+#[test]
+fn backdrop_artwork_and_pointer_are_valid_video_processor_inputs() {
+    let cursor = capture_studio::cursor::EDGE as u32;
+    for (w, h) in [(320, 180), (1920, 1080), (1080, 1920), (cursor, cursor)] {
+        let desc = bgra_input_desc(w, h);
+        assert_eq!((desc.Width, desc.Height), (w, h));
+        assert_eq!(desc.Format, DXGI_FORMAT_B8G8R8A8_UNORM);
+        assert_eq!(desc.Usage, D3D11_USAGE_DEFAULT);
+        assert_eq!(desc.SampleDesc.Count, 1);
+        assert_eq!(desc.BindFlags, 0);
     }
 }

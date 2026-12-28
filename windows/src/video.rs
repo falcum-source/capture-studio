@@ -49,24 +49,34 @@ impl Video {
         group: &Group,
         layer: Arc<[Artwork]>,
         stats: Arc<Counters>,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, String> {
         let q = group.quality;
-        let mut gpu = Processor::new(device, q)?;
-        gpu.scene(&layer)?;
+        let failed = |stage: &str, err: windows::core::Error| {
+            format!(
+                "{stage} failed at {}×{} (0x{:08X}). Run PC check.",
+                q.width,
+                q.height,
+                err.code().0
+            )
+        };
+        let mut gpu = Processor::new(device, q).map_err(|e| failed("GPU setup", e))?;
+        gpu.scene(&layer).map_err(|e| failed("Scene setup", e))?;
         let events = unsafe {
             if enc
                 .mft
-                .GetAttributes()?
+                .GetAttributes()
+                .map_err(|e| failed("Encoder settings", e))?
                 .GetUINT32(&MF_TRANSFORM_ASYNC)
                 .unwrap_or(0)
                 != 0
             {
-                Some(enc.mft.cast()?)
+                Some(enc.mft.cast().map_err(|e| failed("Encoder events", e))?)
             } else {
                 None
             }
         };
-        let out = Output::new(&enc.mft, enc.output, 4 * 1024 * 1024)?;
+        let out = Output::new(&enc.mft, enc.output, 4 * 1024 * 1024)
+            .map_err(|e| failed("Encoder output", e))?;
         Ok(Self {
             enc,
             events,
@@ -96,6 +106,12 @@ impl Video {
             stats,
             drained: false,
         })
+    }
+
+    // Exercise the same BGRA input and NV12 output as capture, with no
+    // desktop, camera or sinks. Never submit the test frame to the encoder.
+    pub fn check_frame(&mut self) -> bool {
+        matches!(self.gpu.convert(&[], &[]), Ok(Some(_)))
     }
 
     pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
