@@ -19,6 +19,7 @@ use capture_studio::{
     live::Mode,
     obs::Pick,
     outputs::{Destination, SLOTS},
+    pacing::EditorClock,
     record::{Repair, Repaired},
     studio::{valid_server, Feed, Studio, VideoSource},
     transform::Handle,
@@ -167,6 +168,7 @@ thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
 const CHAT_FILE: u32 = WM_APP + 17;
 const CHAT_TIMER: usize = 30;
 const SOURCE_SCROLL_TIMER: usize = 31;
+const MODAL_FRAME_TIMER: usize = 32;
 const BROWSER_READY: u32 = WM_APP + 16;
 const SOURCES_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
@@ -206,6 +208,8 @@ struct Window {
     browser_queue: Option<windows::System::DispatcherQueueController>,
     source_picker: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
     capture: Option<Capture>,
+    frames: EditorClock,
+    modal_timer: bool,
     preview: Option<crate::preview::Preview>,
     preview_request: Option<PreviewConfig>,
     retries: usize,
@@ -268,11 +272,9 @@ impl Window {
         }
         Ok(fields)
     }
-    unsafe fn create(h: HWND) -> Result<Self> {
-        let saved = path().and_then(fs::read_to_string).unwrap_or_default();
-        let doc = Studio::read(&saved, || 0);
+    unsafe fn new(h: HWND, doc: Studio) -> Result<Self> {
         let fields = Self::create_fields(h)?;
-        let mut window = Self {
+        Ok(Self {
             h,
             settings: None,
             sessions: Default::default(),
@@ -282,6 +284,8 @@ impl Window {
             browser_queue: None,
             source_picker: None,
             capture: None,
+            frames: EditorClock::default(),
+            modal_timer: false,
             preview: None,
             preview_request: None,
             retries: 0,
@@ -308,7 +312,11 @@ impl Window {
             fields,
             font: HFONT::default(),
             field_bounds: [None; 3],
-        };
+        })
+    }
+    unsafe fn create(h: HWND) -> Result<Self> {
+        let saved = path().and_then(fs::read_to_string).unwrap_or_default();
+        let mut window = Self::new(h, Studio::read(&saved, || 0))?;
         window.ui.auto_updates = crate::upgrade::automatic();
         window.devices();
         if let Err(e) = window.hotkeys.sync(h, &window.ui.doc) {
@@ -698,8 +706,9 @@ impl Window {
             self.redraw();
         }
     }
-    unsafe fn timer(&mut self, on: bool) {
-        if IsIconic(self.h).as_bool() || (!on && self.ui.testing_audio) {
+    unsafe fn timer(&mut self, focused: bool) {
+        let minimized = IsIconic(self.h).as_bool();
+        if minimized || (!focused && self.ui.testing_audio) {
             self.stop_meter();
         } else if let Some(c) = &self.capture {
             // Discard any peaks accumulated while the window was minimized.
@@ -708,20 +717,20 @@ impl Window {
             }
             self.meters_active = true;
         }
-        if (self.capture.is_some()
-            || self.ui.audience.testing
+        let foreground_status = self.ui.audience.testing
             || (self.repair_worker.is_some() && self.ui.page == Page::Replay)
-            || (self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty()))
-            && on
-            && !IsIconic(self.h).as_bool()
-        {
+            || (self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty());
+        // Elapsed time and bitrate belong to the visible preview even after Alt+Tab.
+        if !minimized && (self.capture.is_some() || (focused && foreground_status)) {
             SetTimer(self.h, STATUS, 1000, None);
         } else {
             let _ = KillTimer(self.h, STATUS);
         }
     }
     unsafe fn tick(&mut self) {
-        if GetForegroundWindow() != self.input_window() || IsIconic(self.h).as_bool() {
+        if IsIconic(self.h).as_bool()
+            || (self.capture.is_none() && GetForegroundWindow() != self.input_window())
+        {
             self.timer(false);
             return;
         }
@@ -976,6 +985,32 @@ impl Window {
             let _ = InvalidateRect(self.h, None, false);
         }
     }
+    unsafe fn editor_frame(&mut self, nested: bool) {
+        let preview = self.preview.is_some() || self.ui.preview == Preview::Starting;
+        // Windows pumps messages inside moves, resizes, menus and common dialogs.
+        // A window timer wakes that loop even when the pointer stops. Retire it
+        // as soon as our high-resolution loop takes over, including on cancel.
+        if nested && (preview || self.meters_active) {
+            if !self.modal_timer {
+                self.modal_timer =
+                    SetTimer(self.h, MODAL_FRAME_TIMER, USER_TIMER_MINIMUM, None) != 0;
+            }
+        } else if std::mem::take(&mut self.modal_timer) {
+            let _ = KillTimer(self.h, MODAL_FRAME_TIMER);
+        }
+        // Both loops and continuous drag messages share the same deadline.
+        if let Some(missed) =
+            self.frames
+                .take(std::time::Instant::now(), preview, self.meters_active)
+        {
+            if self.meters_active {
+                self.meters(missed);
+            }
+            if preview {
+                self.preview_tick(missed);
+            }
+        }
+    }
     unsafe fn preview_tick(&mut self, missed: u64) {
         if self.preview_config().is_none() {
             self.close_preview();
@@ -984,7 +1019,7 @@ impl Window {
         if let Some(capture) = &self.capture {
             if self.preview.as_ref().is_none_or(|p| !p.is_live()) {
                 if capture.state.preview.device.get().is_some() {
-                    self.redraw();
+                    let _ = InvalidateRect(self.h, None, false);
                 }
                 return;
             }
@@ -1933,6 +1968,23 @@ fn with_window(f: impl FnOnce(&mut Window)) {
     });
 }
 
+// The editor, Settings, Chat and Events all share the same UI thread.
+unsafe fn default_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(
+        msg,
+        WM_NCLBUTTONDOWN
+            | WM_ENTERSIZEMOVE
+            | WM_MOVING
+            | WM_SIZING
+            | WM_ENTERMENULOOP
+            | WM_ENTERIDLE
+    ) {
+        // WM_TIMER has low priority. Also poll during uninterrupted mouse input.
+        with_window(|window| window.editor_frame(true));
+    }
+    DefWindowProcW(h, msg, w, l)
+}
+
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND=>return LRESULT(1),
@@ -1958,7 +2010,19 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             window.redraw();
         }),
         WM_SIZE=>{
-            with_window(|window|if w.0==SIZE_MINIMIZED as usize{window.close_preview();window.canvas=None;window.timer(false);}else{window.timer(GetForegroundWindow()==h);window.redraw();});
+            with_window(|window| {
+                if w.0 == SIZE_MINIMIZED as usize {
+                    window.close_preview();
+                    window.canvas = None;
+                    window.timer(false);
+                } else {
+                    // Restart on restore, without resetting STATUS on every resize.
+                    if window.canvas.is_none() {
+                        window.timer(GetForegroundWindow() == h);
+                    }
+                    window.redraw();
+                }
+            });
         }
         WM_DPICHANGED=>{
             let r=&*(l.0 as *const RECT);
@@ -2017,6 +2081,12 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 let _ = InvalidateRect(h, None, false);
             }
         }
+        WM_TIMER if w.0==MODAL_FRAME_TIMER=>with_window(|window|{
+            // KillTimer does not remove a message that was already queued.
+            if window.modal_timer {
+                window.editor_frame(true);
+            }
+        }),
         WM_TIMER if w.0==SOURCE_SCROLL_TIMER=>with_window(|window|{
             if !matches!(window.ui.drag, Some(Drag::SourceRow { .. })) {
                 let _=KillTimer(h,SOURCE_SCROLL_TIMER);
@@ -2094,7 +2164,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_DESTROY=>{with_window(|window|{
             events::close();window.stop_meter();window.close_preview();window.stop();window.tray(false);window.hotkeys.clear(h);
         });PostQuitMessage(0)},
-        _=>return DefWindowProcW(h,msg,w,l),
+        _=>return default_proc(h,msg,w,l),
     }
     LRESULT(0)
 }
@@ -2167,25 +2237,14 @@ pub fn run() -> Result<()> {
         });
         let mut msg = MSG::default();
         let timer = FrameTimer::new();
-        let mut frames = capture_studio::pacing::EditorClock::default();
         loop {
             // Check the deadline even under continuous mouse input. Never
             // hold WINDOW across PeekMessage or the wait (both can re-enter).
-            with_window(|window| {
-                let now = std::time::Instant::now();
-                let preview = window.preview.is_some() || window.ui.preview == Preview::Starting;
-                if let Some(missed) = frames.take(now, preview, window.meters_active) {
-                    // Submit the bars before polling potentially slow video sources.
-                    if window.meters_active {
-                        window.meters(missed);
-                    }
-                    if preview {
-                        window.preview_tick(missed);
-                    }
-                }
-            });
+            with_window(|window| window.editor_frame(false));
             if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                timer.wait(frames.wait(std::time::Instant::now()));
+                let mut delay = None;
+                with_window(|window| delay = window.frames.wait(std::time::Instant::now()));
+                timer.wait(delay);
                 continue;
             }
             if msg.message == WM_QUIT {
@@ -2284,6 +2343,65 @@ impl Drop for FrameTimer {
                 let _ = CloseHandle(timer);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn held_window_drag_pumps_preview_without_the_outer_loop() -> Result<()> {
+    use std::time::{Duration, Instant};
+    unsafe {
+        // A message-only window needs no monitor, GPU, camera or saved settings.
+        let h = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!(""),
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            None,
+            None,
+        )?;
+        let mut window = Window::new(h, Studio::default())?;
+        window.ui.preview = Preview::Starting;
+        window.editor_frame(false);
+        WINDOW.with(|slot| slot.replace(Some(window)));
+        procedure(h, WM_ENTERSIZEMOVE, WPARAM(0), LPARAM(0));
+        with_window(|window| {
+            assert!(window.modal_timer);
+            // Only preview_tick can observe this change and close the preview.
+            window.ui.doc.preview = false;
+        });
+        // Model Windows holding the mouse still. Dispatch only the real timer
+        // messages, with no mouse moves or calls from the main frame loop.
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        let mut paused = false;
+        while !paused && start.elapsed() < Duration::from_secs(2) {
+            if PeekMessageW(&mut msg, h, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                procedure(h, msg.message, msg.wParam, msg.lParam);
+                with_window(|window| paused = window.ui.preview == Preview::Paused);
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(paused);
+        // Returning to the normal loop disarms the timer even on a cancelled drag.
+        with_window(|window| {
+            window.ui.doc.preview = true;
+            window.ui.preview = Preview::Starting;
+            window.editor_frame(false);
+            assert!(!window.modal_timer);
+            assert!(window.frames.wait(Instant::now()).is_some());
+        });
+        procedure(h, WM_TIMER, WPARAM(MODAL_FRAME_TIMER), LPARAM(0));
+        let window = WINDOW.with(|slot| slot.take()).unwrap();
+        assert!(!window.modal_timer);
+        DestroyWindow(h)
     }
 }
 

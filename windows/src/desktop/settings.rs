@@ -145,7 +145,7 @@ unsafe extern "system" fn settings_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
         WM_ERASEBKGND | WM_PAINT | WM_DPICHANGED | WM_CTLCOLOREDIT | WM_SETCURSOR
         | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CAPTURECHANGED
         | 0x02a3 /* WM_MOUSELEAVE */ | WM_ACTIVATE => return procedure(h, msg, w, l),
-        _ => return DefWindowProcW(h, msg, w, l),
+        _ => return default_proc(h, msg, w, l),
     }
     LRESULT(0)
 }
