@@ -1,4 +1,4 @@
-//! Glass is painted into the alert texture once. The capture surface stays
+//! Glass is painted once per alert or chat message. The capture surface stays
 //! on the GPU, so the frost is a tint with edge lighting, never a screen copy.
 use super::{Design, Line};
 use crate::draw::{mix, rect, Canvas, Icon, Rect};
@@ -91,32 +91,22 @@ fn badge(c: &mut Canvas, r: Rect, accent: u32) {
     c.icon(Icon::Heart, x, y, 32., 0xffffff);
 }
 
-pub(super) fn card(line: &Line, design: &Design, art: Option<&Pixmap>) -> Pixmap {
-    // Two pixels per layout unit for sharp type on large or portrait canvases.
-    let mut c = Canvas::new(1200, 160, 2.);
+pub(super) fn panel(c: &mut Canvas, r: Rect, radius: f32, back: u32, glow: u32) {
     c.style.rounded_controls = true;
-    let [accent, title_ink, message_ink, back, glow] = design.colours;
-    let title = line.title(design);
-    let width = c
-        .measure(&title, 23., true)
-        .max(c.measure(&line.text, 18., false));
-    let w = (width.ceil() + 104.).clamp(224., 590.);
-    let r = rect((600. - w) * 0.5, 3., w, 72.);
-    let icon = rect(r.x + 12., r.y + 11., 50., 50.);
     for spread in 1..=4 {
         let d = spread as f32;
         c.round_alpha(
             rect(r.x, r.y + 1., r.w, r.h).inset(-d),
             0x040714,
-            23. + d,
+            radius + d,
             25 / spread,
             false,
         );
     }
     surface(
-        &mut c,
+        c,
         r,
-        23.,
+        radius,
         gradient(
             (r.x, r.y),
             (r.x, r.b()),
@@ -129,7 +119,7 @@ pub(super) fn card(line: &Line, design: &Design, art: Option<&Pixmap>) -> Pixmap
         ),
         None,
     );
-    let centre = Point::from_xy(icon.cx(), r.y);
+    let centre = Point::from_xy(r.x + 37., r.y);
     let halo = RadialGradient::new(
         centre,
         centre,
@@ -139,7 +129,7 @@ pub(super) fn card(line: &Line, design: &Design, art: Option<&Pixmap>) -> Pixmap
         Transform::identity(),
     )
     .unwrap();
-    surface(&mut c, r, 23., halo, None);
+    surface(c, r, radius, halo, None);
     let shine = gradient(
         (r.r() - 112., r.y),
         (r.r(), r.b()),
@@ -150,8 +140,22 @@ pub(super) fn card(line: &Line, design: &Design, art: Option<&Pixmap>) -> Pixmap
             stop(1., 0xd7e6ff, 11),
         ],
     );
-    surface(&mut c, r, 23., shine, Some(reflection(r)));
+    surface(c, r, radius, shine, Some(reflection(r)));
+}
 
+pub(super) fn card(line: &Line, design: &Design, art: Option<&Pixmap>) -> Pixmap {
+    // Two pixels per layout unit for sharp type on large or portrait canvases.
+    let mut c = Canvas::new(1200, 160, 2.);
+    c.style.rounded_controls = true;
+    let [accent, title_ink, message_ink, back, glow] = design.colours;
+    let title = line.title(design);
+    let width = c
+        .measure(&title, 23., true)
+        .max(c.measure(&line.text, 18., false));
+    let w = (width.ceil() + 104.).clamp(224., 590.);
+    let r = rect((600. - w) * 0.5, 3., w, 72.);
+    let icon = rect(r.x + 12., r.y + 11., 50., 50.);
+    panel(&mut c, r, 23., back, glow);
     if let Some(img) = art {
         c.image(img, icon.fit(img.width() as f32 / img.height() as f32));
     } else {

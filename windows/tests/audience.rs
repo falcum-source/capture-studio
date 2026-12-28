@@ -600,6 +600,7 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         Command::ChatColour(3),
         Command::ChatPaint(0),
         Command::ChatAdjust(chat::Control::Animate, 1),
+        Command::ChatAdjust(chat::Control::Glass, 1),
         Command::SaveFilters,
         Command::ChatImport,
     ]

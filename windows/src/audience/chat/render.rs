@@ -1,11 +1,14 @@
 mod lights;
-use super::{ease, ChatStyle, Line, LineRef, Motion, Paint, ENTRY_DURATION, PAINTS, SIZES};
+use super::{
+    ease, ChatStyle, Direction, Line, LineRef, MessageEffect, Motion, Paint, ENTRY_DURATION,
+    PAINTS, SIZES,
+};
 use crate::draw::{rect, Canvas, Icon};
 use ab_glyph::{point, Font, FontArc, FontRef, FontVec, ScaleFont, VariableFont};
 use lights::Lights;
 use std::time::Duration;
 use std::{collections::HashMap, io::Read, path::Path, sync::OnceLock};
-use tiny_skia::Pixmap;
+use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 // Logical browser-source pixels, independent of canvas resolution.
 pub const WIDTH: u32 = 1200;
@@ -144,7 +147,7 @@ impl<'a> Layout<'a> {
         (Item::Glyph(font, id, scale, ink), width)
     }
 
-    fn rows(&self, l: &Line) -> Vec<Row<'a>> {
+    fn rows(&self, l: &Line, width_limit: f32) -> Vec<Row<'a>> {
         let s = self.style;
         let fresh = || Row {
             items: Vec::new(),
@@ -183,13 +186,13 @@ impl<'a> Layout<'a> {
         let mut word = Vec::new();
         let mut place = |row: &mut Row<'a>, word: &mut Vec<(Item<'a>, f32)>, gap: f32| {
             let width = word.iter().map(|(_, w)| *w).sum::<f32>();
-            if row.width + gap + width > RIGHT - PAD && !row.items.is_empty() {
+            if row.width + gap + width > width_limit && !row.items.is_empty() {
                 rows.push(std::mem::replace(row, fresh()));
             } else if !row.items.is_empty() {
                 row.width += gap;
             }
             for (item, advance) in word.drain(..) {
-                if row.width + advance > RIGHT - PAD && !row.items.is_empty() {
+                if row.width + advance > width_limit && !row.items.is_empty() {
                     rows.push(std::mem::replace(row, fresh()));
                 }
                 if matches!(item, Item::Emote(_)) {
@@ -254,8 +257,18 @@ impl<'a> Layout<'a> {
     }
 
     fn compose(&self, line: &Line, space: f32, newest: bool) -> Option<Layer> {
-        let mut rows = self.rows(line);
-        let mut height = rows.iter().map(|r| r.height).sum::<f32>();
+        let s = self.style;
+        let (inset, padding, gap) = if s.glass {
+            (
+                (self.size * 0.55).max(10.),
+                (self.size * 0.2).max(4.),
+                (self.size * 0.14).max(5.),
+            )
+        } else {
+            (0., 0., 0.)
+        };
+        let mut rows = self.rows(line, RIGHT - PAD - 2. * inset);
+        let mut height = rows.iter().map(|r| r.height).sum::<f32>() + 2. * (padding + gap);
         let required = height;
         if !newest && height > space {
             return None;
@@ -267,12 +280,19 @@ impl<'a> Layout<'a> {
         let mut c = Canvas::new(WIDTH, h, 1.);
         let mut animated = Vec::new();
         let mut lights = Vec::new();
-        let mut top = PAD;
+        let width = rows.iter().map(|r| r.width).fold(0., f32::max) + 2. * inset;
+        let left = if s.centre {
+            (WIDTH as f32 - width) / 2.
+        } else {
+            PAD
+        };
+        let mut top = PAD + padding + gap;
+        c.style.rounded_controls = s.glass;
         for row in rows {
             let left = if self.style.centre {
                 (WIDTH as f32 - row.width) / 2.
             } else {
-                PAD
+                PAD + inset
             };
             let y = top + row.height * 0.5;
             let mut start = None;
@@ -282,7 +302,11 @@ impl<'a> Layout<'a> {
                 match item {
                     Item::Badge(colour, Some(icon)) => {
                         let d = self.size * 0.83;
-                        c.round(rect(x, y - d / 2., d, d), colour, d * 0.12);
+                        c.round(
+                            rect(x, y - d / 2., d, d),
+                            colour,
+                            d * if s.glass { 0.28 } else { 0.12 },
+                        );
                         c.icon(icon, x + d / 2., y, d * 0.82, 0xffffff);
                     }
                     Item::Badge(colour, None) => {
@@ -362,8 +386,29 @@ impl<'a> Layout<'a> {
             top += row.height;
         }
         effects(&mut c.pixels, self.style);
+        // Keep glass out of the text stroke, shadow and animated name masks.
+        // Static rows only need a single cached, composited bitmap.
+        let mut glass = None;
+        if s.glass && s.glass_opacity > 0 {
+            let mut card = Canvas::new(WIDTH, h, 1.);
+            let area = rect(left, PAD + gap, width, height - 2. * gap);
+            crate::audience::glass::panel(
+                &mut card,
+                area,
+                (self.size * 0.62).max(9.),
+                s.colours[4],
+                s.name_colour(line),
+            );
+            if animated.is_empty() {
+                under(c.pixels.data_mut(), &card.pixels, s.glass_opacity);
+            } else {
+                glass = Some(card.pixels);
+            }
+        }
         Some(Layer {
             pixels: c.pixels,
+            glass,
+            centre: left + width * 0.5,
             animated,
             lights,
             height,
@@ -372,6 +417,23 @@ impl<'a> Layout<'a> {
             slide: Slide::default(),
         })
     }
+}
+
+fn under(data: &mut [u8], card: &Pixmap, opacity: u8) {
+    PixmapMut::from_bytes(data, WIDTH, card.height())
+        .unwrap()
+        .draw_pixmap(
+            0,
+            0,
+            card.as_ref(),
+            &PixmapPaint {
+                opacity: f32::from(opacity) * 0.01,
+                blend_mode: BlendMode::DestinationOver,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
 }
 
 // Blurred, offset alpha only. Stroke is a separate, explicitly enabled option.
@@ -555,7 +617,7 @@ impl Slide {
         }
     }
 
-    fn sample(&self, now: Duration) -> (f32, f32) {
+    fn sample(&self, now: Duration) -> (f32, f32, f32) {
         let progress = |start| ease(now.saturating_sub(start));
         let y = self
             .moves
@@ -563,13 +625,64 @@ impl Slide {
             .fold(self.target.unwrap() as f32, |y, &(t, delta)| {
                 y + delta as f32 * (1. - progress(t))
             });
-        let opacity = self.entered.map_or(1., progress) * (1. - self.leaving.map_or(0., progress));
-        (y, opacity)
+        (
+            y,
+            1. - self.entered.map_or(1., progress),
+            self.leaving.map_or(0., progress),
+        )
+    }
+}
+
+// The stack owns the automatic slide + fade displacement, including the
+// unfinished portion of any earlier scroll. Other effects move just this row.
+fn follows_stack(effect: MessageEffect, direction: Direction) -> bool {
+    effect == MessageEffect::SlideFade && direction == Direction::Auto
+}
+
+struct Pose {
+    x: f32,
+    y: f32,
+    scale: f32,
+    opacity: f32,
+}
+
+impl Pose {
+    fn apply(&mut self, effect: MessageEffect, direction: Direction, hidden: f32, layer: &Layer) {
+        if hidden == 0. || effect == MessageEffect::Off {
+            return;
+        }
+        if effect != MessageEffect::Slide {
+            self.opacity *= 1. - hidden;
+        }
+        if effect == MessageEffect::Pop {
+            self.scale *= 1. - 0.18 * hidden;
+        }
+        if !effect.slides() {
+            return;
+        }
+        let (left, right, vertical) = if effect == MessageEffect::Slide {
+            (
+                2. * layer.centre + PAD,
+                WIDTH as f32,
+                layer.pixels.height() as f32,
+            )
+        } else {
+            (120., 120., layer.height.min(100.) * 0.65)
+        };
+        match direction {
+            Direction::Left => self.x -= left * hidden,
+            Direction::Right => self.x += right * hidden,
+            Direction::Top => self.y -= vertical * hidden,
+            Direction::Bottom => self.y += vertical * hidden,
+            Direction::Auto => {} // Already moving with the stack.
+        }
     }
 }
 
 struct Layer {
     pixels: Pixmap,
+    glass: Option<Pixmap>,
+    centre: f32,
     animated: Vec<AnimatedPixel>,
     lights: Vec<Lights>,
     height: f32,
@@ -584,11 +697,51 @@ impl Layer {
         for light in &self.lights {
             light.draw(data, style, time);
         }
+        if let Some(card) = &self.glass {
+            under(data, card, style.glass_opacity);
+        }
     }
 
-    fn draw(&self, bitmap: &mut Pixmap, style: &ChatStyle, time: f32, now: Duration) {
-        let (y, opacity) = self.slide.sample(now);
-        let y = bitmap.height() as f32 + y;
+    fn draw(&self, bitmap: &mut Pixmap, style: &ChatStyle, motion: Motion, line: &Line) {
+        let (top, entering, scrolling) = motion.entry.map_or_else(
+            || (self.slide.target.unwrap() as f32, 0., 0.),
+            |(now, _)| self.slide.sample(now),
+        );
+        let top = bitmap.height() as f32 + top;
+        let mut pose = Pose {
+            x: 0.,
+            y: top,
+            scale: 1.,
+            opacity: 1.,
+        };
+        let direction = |selected, upwards| match selected {
+            Direction::Auto if upwards => Direction::Top,
+            Direction::Auto => Direction::Bottom,
+            other => other,
+        };
+        let from = if follows_stack(style.entrance, style.from) {
+            Direction::Auto
+        } else {
+            direction(style.from, style.reverse)
+        };
+        let to = if self.slide.leaving.is_some() && follows_stack(style.exit, style.to) {
+            Direction::Auto
+        } else {
+            direction(style.to, !style.reverse)
+        };
+        pose.apply(style.entrance, from, entering, self);
+        pose.apply(
+            style.exit,
+            to,
+            scrolling.max(motion.leaving(style, line)),
+            self,
+        );
+        let Pose {
+            x,
+            y,
+            scale,
+            opacity,
+        } = pose;
         if opacity <= 0. || y >= bitmap.height() as f32 || y + self.pixels.height() as f32 <= 0. {
             return;
         }
@@ -597,14 +750,41 @@ impl Layer {
             &self.pixels
         } else {
             coloured = self.pixels.clone();
-            self.colour(coloured.data_mut(), style, time);
+            self.colour(coloured.data_mut(), style, motion.fraction());
             &coloured
         };
+        if scale != 1. {
+            let tx = x + self.centre * (1. - scale);
+            let ty = y + source.height() as f32 * 0.5 * (1. - scale);
+            bitmap.draw_pixmap(
+                0,
+                0,
+                source.as_ref(),
+                &PixmapPaint {
+                    opacity,
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                Transform::from_row(scale, 0., 0., scale, tx, ty),
+                None,
+            );
+            return;
+        }
         // A translation-only tiny-skia transform uses nearest-neighbour
         // sampling. Interpolate the two adjacent premultiplied rows directly
         // so even the slow ends of the curve move by fractions of a pixel.
         const STRIDE: usize = WIDTH as usize * 4;
         let base = y.floor() as i32;
+        let dx = x.floor() as i32;
+        let horizontal = ((x - x.floor()) * 256.).round() as u16;
+        // A vertical slide enters through the edge of its own row. Never
+        // draw the message over a neighbour when it comes from the far side.
+        let clip = (entering > 0.
+            && style.entrance.slides()
+            && matches!(from, Direction::Top | Direction::Bottom))
+            || ((scrolling > 0. || motion.leaving(style, line) > 0.)
+                && style.exit.slides()
+                && matches!(to, Direction::Top | Direction::Bottom));
         let fraction = ((y - y.floor()) * 256.).round() as u16;
         let gain = (opacity * 256.).round() as u16;
         let zero = [0u8; STRIDE];
@@ -613,14 +793,35 @@ impl Layer {
         let rows = source.data().as_chunks::<STRIDE>().0;
         let output = bitmap.data_mut().as_chunks_mut::<STRIDE>().0;
         for (i, row) in rows.iter().chain([&zero]).enumerate() {
-            if let Some(dst) = output.get_mut((base + i as i32) as usize) {
+            let dest_y = base + i as i32;
+            if clip
+                && !(top.floor()..(top + source.height() as f32).ceil()).contains(&(dest_y as f32))
+            {
+                above = row;
+                continue;
+            }
+            if let Some(dst) = output.get_mut(dest_y as usize) {
                 for j in 0..STRIDE {
                     let a = u16::from(above[j]);
                     let b = u16::from(row[j]);
                     let value = (a * fraction + b * (256 - fraction) + 128) >> 8;
                     mixed[j] = ((value * gain + 128) >> 8) as u8;
                 }
-                over(dst, &mixed);
+                if horizontal != 0 {
+                    for j in (0..STRIDE).rev() {
+                        let prev = if j >= 4 { mixed[j - 4] } else { 0 };
+                        mixed[j] = ((u16::from(prev) * horizontal
+                            + u16::from(mixed[j]) * (256 - horizontal)
+                            + 128)
+                            >> 8) as u8;
+                    }
+                }
+                let skip = (dx.unsigned_abs().min(WIDTH) * 4) as usize;
+                if dx < 0 {
+                    over(dst, &mixed[skip..]);
+                } else {
+                    over(&mut dst[skip..], &mixed);
+                }
             }
             above = row;
         }
@@ -722,7 +923,8 @@ impl Page {
         };
         // A second arrival starts behind the moving stack. Inherit any
         // outstanding displacement so the two rows cannot pass through each other.
-        if let Some(start) = start {
+        let auto_entry = follows_stack(layout.style.entrance, layout.style.from);
+        if let Some(start) = start.filter(|_| auto_entry) {
             if let Some((_, first)) = layers.get(count) {
                 let pending: Vec<_> = first
                     .slide
@@ -749,7 +951,13 @@ impl Page {
         } else {
             travel
         };
-        let shift = if layout.style.reverse { -inset } else { inset };
+        let shift = if !auto_entry {
+            0
+        } else if layout.style.reverse {
+            -inset
+        } else {
+            inset
+        };
         background.place(-(height as i32), 0, start);
         let mut pixels = Pixmap::new(WIDTH, height).unwrap();
         let mut top = 0.;
@@ -781,10 +989,11 @@ impl Page {
             dst[overlap..].copy_from_slice(&src[overlap..]);
             top += layer.height;
         }
-        if let Some(start) = start {
-            // The outgoing rows are clipped at the far edge and fade out.
+        if let Some(start) = start.filter(|_| layout.style.exit != MessageEffect::Off) {
             // Only keep rows from the last visible page, never a backlog.
-            let distance = if layout.style.reverse {
+            let distance = if !follows_stack(layout.style.exit, layout.style.to) {
+                0
+            } else if layout.style.reverse {
                 travel + previous_height as i32 - height as i32
             } else {
                 -travel
@@ -825,11 +1034,14 @@ impl Page {
                         .any(|other| std::sync::Arc::ptr_eq(line, other))
             });
             let mut bitmap = Pixmap::new(WIDTH, self.slide_height).unwrap();
-            for (_, layer) in &self.exiting {
-                layer.draw(&mut bitmap, style, time, now);
+            for (line, layer) in self.exiting.iter().chain(&self.layers) {
+                layer.draw(&mut bitmap, style, motion, line);
             }
-            for (_, layer) in &self.layers {
-                layer.draw(&mut bitmap, style, time, now);
+            bitmap
+        } else if motion.expiry.is_some() {
+            let mut bitmap = Pixmap::new(WIDTH, self.pixels.height()).unwrap();
+            for (line, layer) in &self.layers {
+                layer.draw(&mut bitmap, style, motion, line);
             }
             bitmap
         } else {
@@ -842,10 +1054,14 @@ impl Page {
             }
             bitmap
         };
-        if style.opacity > 0 {
+        if !style.glass && style.opacity > 0 {
             let mut c = Canvas::new(WIDTH, bitmap.height(), 1.);
             let mut area = c.bounds();
-            let alpha = (style.opacity as u32 * 255 / 100) as u8;
+            let remaining = self
+                .lines
+                .first()
+                .map_or(1., |line| 1. - motion.leaving(style, line));
+            let alpha = ((style.opacity as u32 * 255 / 100) as f32 * remaining).round() as u8;
             if let Some((now, _)) = motion.entry {
                 let top = (area.h + self.background.sample(now).0).clamp(0., area.h);
                 area.y = top.ceil();

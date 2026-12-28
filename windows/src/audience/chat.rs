@@ -38,6 +38,31 @@ pub struct Author {
     pub prime: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageEffect {
+    #[default]
+    SlideFade,
+    Slide,
+    Fade,
+    Pop,
+    Off,
+}
+impl MessageEffect {
+    pub fn slides(self) -> bool {
+        matches!(self, Self::SlideFade | Self::Slide)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 // V2 appearance preset. Channel names and the command voice in a browser URL
 // are independent of appearance. Studio always uses its connected accounts.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,10 +89,16 @@ pub struct ChatStyle {
     pub uniform: bool,
     pub colours: [u32; 5],
     pub opacity: u8,
+    pub glass: bool,
+    pub glass_opacity: u8,
     pub badges: bool,
     pub names: bool,
     pub colon: bool,
     pub animate: bool,
+    pub entrance: MessageEffect,
+    pub exit: MessageEffect,
+    pub from: Direction,
+    pub to: Direction,
     pub centre: bool,
     pub reverse: bool,
     pub messages: usize,
@@ -104,10 +135,16 @@ impl Default for ChatStyle {
             uniform: false,
             colours: [0xffffff, 0x86c8ff, 0x826bff, 0xffffff, 0x16161b],
             opacity: 0,
+            glass: false,
+            glass_opacity: 100,
             badges: true,
             names: true,
             colon: true,
             animate: true,
+            entrance: MessageEffect::default(),
+            exit: MessageEffect::default(),
+            from: Direction::default(),
+            to: Direction::default(),
             centre: false,
             reverse: false,
             messages: 10,
@@ -152,6 +189,7 @@ impl ChatStyle {
         self.glow = self.glow.min(GLOWS.len() - 1);
         self.speed = self.speed.clamp(1, 4);
         self.opacity = self.opacity.min(100);
+        self.glass_opacity = self.glass_opacity.min(100);
         self.messages = self.messages.clamp(1, MAX_MESSAGES);
         self.lifetime = self.lifetime.min(LIFETIMES.len() - 1);
         self.platform = self.platform.min(2);
@@ -172,6 +210,18 @@ impl ChatStyle {
                 4 => true,
                 _ => false,
             }
+    }
+
+    // Expiry is for public messages only. The private chat retains its history.
+    pub(super) fn exit_delay(&self, lines: &[LineRef], now: Instant) -> Option<Duration> {
+        if !self.animate || self.exit == MessageEffect::Off || self.lifetime == 0 {
+            return None;
+        }
+        let start = Duration::from_secs(LIFETIMES[self.lifetime]) - ENTRY_DURATION;
+        lines
+            .iter()
+            .map(|line| start.saturating_sub(now.saturating_duration_since(line.received)))
+            .min()
     }
 
     pub fn visible(&self, line: &Line, now: Instant) -> bool {
@@ -256,6 +306,8 @@ pub struct Motion {
     pub phase: u32,
     // Only keep the clock in the comparison while the stack is moving.
     entry: Option<(Duration, Duration)>,
+    // Only track wall time during the last third of a second of a timed row.
+    expiry: Option<Instant>,
 }
 
 impl Motion {
@@ -275,15 +327,35 @@ impl Motion {
             } else {
                 0
             },
-            entry: (style.animate && !lines.is_empty() && entering < ENTRY_DURATION)
+            entry: (style.animate
+                && (style.entrance != MessageEffect::Off || style.exit != MessageEffect::Off)
+                && !lines.is_empty()
+                && entering < ENTRY_DURATION)
                 .then_some((elapsed, elapsed.saturating_sub(entering))),
+            expiry: None,
         }
+    }
+    pub(super) fn with_expiry(
+        mut self,
+        style: &ChatStyle,
+        lines: &[LineRef],
+        now: Instant,
+    ) -> Self {
+        self.expiry = (style.exit_delay(lines, now) == Some(Duration::ZERO)).then_some(now);
+        self
+    }
+    fn leaving(self, style: &ChatStyle, line: &Line) -> f32 {
+        self.expiry.map_or(0., |now| {
+            let remaining = Duration::from_secs(LIFETIMES[style.lifetime])
+                .saturating_sub(now.saturating_duration_since(line.received));
+            1. - ease(remaining)
+        })
     }
     pub fn entering(self) -> bool {
         self.entry.is_some()
     }
     pub fn active(self, style: &ChatStyle, lines: &[LineRef]) -> bool {
-        self.entering() || lines.iter().any(|l| style.animated_name(l))
+        self.entering() || self.expiry.is_some() || lines.iter().any(|l| style.animated_name(l))
     }
 }
 
@@ -342,6 +414,12 @@ pub enum Control {
     Names,
     Colon,
     Animate,
+    Glass,
+    GlassOpacity,
+    Entrance(MessageEffect),
+    Exit(MessageEffect),
+    From(Direction),
+    To(Direction),
     Centre,
     Reverse,
     Messages,
@@ -378,6 +456,14 @@ impl ChatStyle {
             Names => self.names = !self.names,
             Colon => self.colon = !self.colon,
             Animate => self.animate = !self.animate,
+            Glass => self.glass = !self.glass,
+            GlassOpacity => {
+                self.glass_opacity = self.glass_opacity.saturating_add_signed(delta * 10)
+            }
+            Entrance(effect) => self.entrance = effect,
+            Exit(effect) => self.exit = effect,
+            From(direction) => self.from = direction,
+            To(direction) => self.to = direction,
             Centre => self.centre = !self.centre,
             Reverse => self.reverse = !self.reverse,
             Messages => self.messages = self.messages.saturating_add_signed(delta as isize),
@@ -486,8 +572,27 @@ pub struct Preview {
     gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
+    replay: Option<(Instant, Vec<LineRef>)>,
 }
 impl Preview {
+    // Post one more sample to the existing stack. Keep the previous rows
+    // eligible for the same exit animation as a full live overlay.
+    pub(super) fn replay(&mut self, style: &ChatStyle) {
+        let Some(start) = self.started else { return };
+        let Some(index) = self
+            .lines
+            .iter()
+            .rposition(|line| style.visible(line, start))
+        else {
+            return;
+        };
+        let now = Instant::now();
+        self.replay = Some((now, self.lines.clone()));
+        let mut next = (*self.lines.remove(index)).clone();
+        next.received = now;
+        self.lines.insert(0, std::sync::Arc::new(next));
+    }
+
     pub(crate) fn paint(&mut self, c: &mut Canvas, area: Rect, style: &ChatStyle, gallery: bool) {
         let bounds @ [l, t, r, b] = c.bounds_px(area.inset(-1.));
         self.underlay = tiny_skia::IntRect::from_ltrb(l as i32, t as i32, r as i32, b as i32)
@@ -522,7 +627,9 @@ impl Preview {
             c.pixels.data_mut()[at..at + width].copy_from_slice(src);
         }
         let bounds = layer.bounds;
-        self.overlay(c, layer.area, style, layer.gallery);
+        if !self.overlay(c, layer.area, style, layer.gallery) {
+            self.underlay = None;
+        }
         Some(bounds)
     }
 
@@ -577,9 +684,21 @@ impl Preview {
             .take(style.messages)
             .cloned()
             .collect();
-        let motion = Motion::at(style, &lines, start.elapsed(), Duration::from_secs(1));
+        let now = Instant::now();
+        let age = self
+            .replay
+            .as_ref()
+            .map_or(ENTRY_DURATION, |(t, _)| now.duration_since(*t));
+        let motion = Motion::at(style, &lines, now.duration_since(start), age);
+        if !motion.entering() {
+            self.replay = None;
+        }
+        let tail = self
+            .replay
+            .as_ref()
+            .map_or(&[][..], |(_, lines)| lines.as_slice());
         (
-            self.renderer.paint(style, &lines, motion),
+            self.renderer.paint_with_tail(style, &lines, tail, motion),
             motion.active(style, &lines),
         )
     }
