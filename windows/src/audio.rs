@@ -229,6 +229,11 @@ impl Source {
         }
     }
     fn next(&mut self, out: &mut [i16; SAMPLES]) -> Result<()> {
+        self.poll()?;
+        self.queue.pop(out);
+        Ok(())
+    }
+    fn poll(&mut self) -> Result<()> {
         unsafe {
             for _ in 0..16 {
                 if self.reader.GetNextPacketSize()? == 0 {
@@ -255,7 +260,6 @@ impl Source {
                 self.reader.ReleaseBuffer(frames)?;
             }
         }
-        self.queue.pop(out);
         Ok(())
     }
 }
@@ -524,7 +528,6 @@ impl Meter {
                         mixer.configure(settings, &model);
                         last = Some(settings);
                     }
-                    let mut blocks = [[0; SAMPLES]; 2];
                     for (i, enabled) in [settings.device, settings.mic].into_iter().enumerate() {
                         if !enabled {
                             inputs[i] = None;
@@ -542,31 +545,25 @@ impl Meter {
                             }
                             inputs[i] = Source::open(i == 1, &route).ok();
                         }
-                        if inputs[i]
-                            .as_mut()
-                            .is_none_or(|s| s.next(&mut blocks[i]).is_err())
-                        {
-                            if test {
-                                return false;
+                        if let Some(input) = &mut inputs[i] {
+                            if input.poll().is_ok() {
+                                mixer.meter_input(i, &mut input.queue, settings, &state.peaks);
+                                continue;
                             }
-                            // A missing endpoint must not disable the other meter.
-                            inputs[i] = None;
-                            retry[i] = Instant::now() + Duration::from_secs(3);
                         }
+                        if test {
+                            return false;
+                        }
+                        // A missing endpoint must not disable the other meter.
+                        inputs[i] = None;
+                        retry[i] = Instant::now() + Duration::from_secs(3);
                     }
                     if test && deadline.is_none() {
                         deadline = Some(Instant::now() + Duration::from_secs(10));
                     }
-                    let [desktop, mic] = blocks;
-                    mixer.mix(desktop, mic, settings);
-                    state.peaks.add(mixer.peaks);
-                    // Keep up with 10 ms PCM blocks even when filtering takes
-                    // time, without replaying a long backlog after device open.
-                    next += Duration::from_millis(10);
+                    // The queues are drained. Skip missed polls after a stall.
                     let now = Instant::now();
-                    if now > next + Duration::from_millis(60) {
-                        next = now;
-                    }
+                    next = (next + Duration::from_millis(10)).max(now);
                     thread::sleep(next.saturating_duration_since(now));
                 }
                 true

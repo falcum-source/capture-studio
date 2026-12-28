@@ -46,7 +46,9 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 
 ## Audio mixer
 
-Play audio or speak into an enabled microphone to see the bars and dB readings above the volume sliders. The meters show peaks after filtering and gain. Silence reads −∞ dB. The mixer keeps updating when you switch to another app, even with the video preview off.
+The percentage and dB number both show the volume slider setting. At 100% the gain is 0 dB, at 50% it’s −6.0 dB, and at 0% it’s −∞ dB. Muting a track keeps its slider setting.
+
+Play audio or speak into an enabled microphone to see the bars move. They show live peaks after filtering and gain. Silence clears the bars. The mixer keeps updating when you switch to another app, even with the video preview off.
 
 Before capture, the studio opens only enabled inputs for metering. Windows may show its microphone indicator. Muting the mic, leaving the studio page or minimizing the window releases the idle mic. Metering alone never saves audio, plays it back or starts a broadcast.
 
