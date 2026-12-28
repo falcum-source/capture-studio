@@ -197,7 +197,15 @@ In **Settings → Multistream**, click **Edit** beside YouTube or choose **Add o
 
 Use **Settings → PC check** before going live. If the driver rejects the chosen codec, try H.264. Twitch and custom RTMP outputs still use H.264. Add up the bitrate of every destination and allow room for audio and network overhead. A higher bitrate cannot restore detail missing from the source.
 
-To minimize GPU load, set **Recording → Main file** to a matching H.264 stream. **Custom** lets you choose different settings. The studio shares the original sources. Each active audio track has its own mix. Different codecs, dimensions, frame rates or bitrates require separate hardware encoding sessions on the same GPU. Local MP4 and replay use H.264 even when following the resolution and rate of a YouTube AV1 or HEVC stream. Opening another hardware session can briefly interrupt frame delivery. If the GPU cannot open the new format, the existing capture continues.
+### Share one encoder with YouTube, recording and replay
+
+1. In **Settings → Multistream**, edit the YouTube output and select **AV1**, **HEVC** or **H.264**.
+2. Open **Recording → Main file**. Choose the numbered YouTube output, for example **1 · YouTube**, and keep **Main only**. Look for **Main file shares an encoder with Output 1**.
+3. In **Replay**, choose a buffer length if you want clips. Choose **Save settings**. Streaming and recording still start and stop independently. You can start recording or buffering first without going live.
+
+Recording and replay use the main file’s codec, canvas, resolution, frame rate and bitrate. When those settings match, all three outputs use the same encoded video packets. A drop in stream bitrate also affects the shared recording. Writing files and running separate audio mixes still use resources. Check that your player or editor can open the selected codec before a long session.
+
+Choose **Custom** for independent recording and replay settings, including AV1 or HEVC with no streams configured. A different video format needs another hardware encoding session when live. Opening another session can briefly interrupt frame delivery. If the GPU cannot open the new format, the existing capture continues.
 
 ## Windows outputs and PC check
 
@@ -220,13 +228,13 @@ In **Settings → Recording**, choose a stream profile for the main file or use 
 | --- | --- |
 | Main only | One file, the default for new and existing setups. |
 | Wide + vertical | One 16:9 and one 9:16 file. The second uses the first configured stream on the other canvas if available. Otherwise it uses the main quality with the dimensions swapped. |
-| Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. |
+| Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. Different codecs count as separate formats. |
 
 Each file uses the same scene and the **Audio → Outputs → Recording & replay** track. Replay always uses the main profile. The recording shortcut starts and stops the entire file set independently of streaming. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
 
 To reduce GPU work, open **Settings → Multistream**. If outputs with the same codec and canvas use different quality settings, **Share encoders · match lowest** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count and upload estimate in Multistream, then review the number of files in Recording before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Settings → PC check** before a live session. Potato mode allows one format.
 
-The size estimate covers the full MP4 files. Allow extra room for replay, file indexes and long sessions. With several files, the filename includes the file number, dimensions, frame rate and bitrate. File 1 is the main recording. All files start and stop together. If one writer fails, check the recording folder for the files that finished.
+The size estimate covers the full MP4 files. Allow extra room for replay, file indexes and long sessions. With several files, the filename includes the file number, dimensions, frame rate, bitrate and codec. File 1 is the main recording. All files start and stop together. If one writer fails, check the recording folder for the files that finished.
 
 ## Shortcuts and scene icons
 
@@ -243,13 +251,15 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 
 ## Record and save replays on Windows
 
-1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check **Audio → Sound** before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
+1. On a PC with Windows 10 version 1903 or later and a hardware encoder for the selected codec, click the three dots beside the display under **Sources**. Check **Audio → Sound** before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
 2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
 4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
 5. The app checks available space first. It writes recoverable pieces while recording, finishes the MP4 timeline at stop, and removes temporary replay pieces when their last handle closes. Saving a clip copies encoded samples without encoding them again. If Windows reports a thermal zone at 85 °C, the app caps the session at 30 fps, lowers the target rate by 30% and pauses filters until the reading falls to 75 °C. Many Windows PCs expose no usable temperature counter.
 
 For a reproducible file check with FFmpeg and ffprobe installed, run `cargo test --locked --test record -- --include-ignored --nocapture` from the Windows source folder. The test generates a synthetic video and tone on the test machine, then decodes and checks a full file and two overlapping clips. It also checks three local RTMP receivers, two simultaneous MP4 recordings and a replay. This test never reads the desktop or microphone.
+
+For AV1 and HEVC, run `cargo test --locked --test local_codecs -- --ignored` with FFprobe and a recent FFmpeg build that includes libaom-av1 and libx265. This checks encoded packets, decoded frames, audio and seeking in full recordings, replays and repaired files.
 
 On Windows with Media Foundation installed, run `cargo test --locked --test player -- --ignored --nocapture`. This asks the Windows MP4 reader to report the length of an eight-second recording, replay and repaired copy. It seeks to the middle, near the end and back to the beginning, checking that the playback clock advances after each jump. It uses a generated black frame and silence. No screen access, account or FFmpeg installation is needed.
 
@@ -264,7 +274,7 @@ For a file made with an earlier Capture Studio build, open **Settings → Replay
 ## Stream to multiple destinations
 
 1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube or Custom RTMP and enter a stream key. Under **Video settings**, set the resolution, frame rate and bitrate. YouTube also offers a codec choice. Click **Outputs** to return, then add another destination on either canvas. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
-2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set Recording to follow one H.264 output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
+2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set **Recording → Main file** to the matching output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
 3. Save settings, check the scene on each canvas, then click **Start streaming** when ready to publish. The live screen shows the combined upload rate of connected outputs. If the count drops to zero, upload reads zero even while recording or replay continues. **Performance** shows the local encoder rate separately. Windows checks for missing keys, changed custom endpoints and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
 4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to disconnect the streams. A local recording continues until you choose **Stop recording**.
 
