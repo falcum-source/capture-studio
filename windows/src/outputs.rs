@@ -216,6 +216,34 @@ impl Default for Outputs {
 }
 
 impl Outputs {
+    /// An older automatic Twitch profile may already share its encoder
+    /// with a manually matched stream or custom recording. Keep that pair
+    /// together on upgrade until the owner selects a new preset.
+    pub(crate) fn keep_shared_twitch_format(&mut self) {
+        let mut matched = [false; 2];
+        let mut check = |p: Profile, codec: Codec| {
+            if codec == Codec::H264 && !p.automatic && (p.lines, p.fps, p.kbps) == (1080, 60, 6000)
+            {
+                matched[p.vertical as usize] = true;
+            }
+        };
+        for (_, d) in self.active() {
+            check(d.profile, d.video_codec());
+        }
+        if self.followed().is_none() {
+            check(self.record, self.record_codec);
+        }
+        for d in &mut self.streams {
+            let p = &mut d.profile;
+            if d.site == 1
+                && matched[p.vertical as usize]
+                && (p.lines, p.fps, p.kbps) == (1080, 60, 6000)
+            {
+                p.automatic = false;
+            }
+        }
+    }
+
     pub fn active(&self) -> impl Iterator<Item = (usize, &Destination)> {
         self.streams.iter().enumerate().filter(|(_, d)| d.enabled())
     }

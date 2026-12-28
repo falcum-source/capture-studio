@@ -245,7 +245,7 @@ If games look blocky during quick turns, open **Settings → Multistream → Edi
 | Normal | 1280 × 720 at 60 fps | 6 Mbps |
 | Potato | 1280 × 720 at 30 fps | 4 Mbps |
 
-Strong PCs also use 936p60 on automatic Twitch settings. It gives the encoder about a third more bits per pixel than 1080p60 at the same upload rate. For mostly static text, you can still choose **1080p** and **30 fps**. Existing manual settings stay in place until you change them.
+Strong PCs also use 936p60 on automatic Twitch settings. It gives the encoder about a third more bits per pixel than 1080p60 at the same upload rate. For mostly static text, you can still choose **1080p** and **30 fps**. Existing manual settings stay in place. On upgrade, Twitch also keeps 1080p60 if a manually matched stream or custom recording shares its encoder.
 
 Check the combined upload estimate in **Multistream**. Leave room for audio, other destinations and network overhead. If the Twitch dropped frame count keeps rising in **Performance**, try **720p**, **30 fps** and **3,000 kbps**. If the encoder is busy, disable preview or reduce the number of different video formats. A recording that follows Twitch uses the same video settings.
 

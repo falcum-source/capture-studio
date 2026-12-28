@@ -333,6 +333,47 @@ fn twitch_automatic_and_manual_profiles_stay_independent() {
 }
 
 #[test]
+fn upgrading_a_shared_twitch_encoder_does_not_open_an_extra_session() {
+    let mut doc = Studio::read("", || 2);
+    doc.outputs.streams[0].site = 1;
+    let old = Profile {
+        lines: 1080,
+        fps: 60,
+        kbps: 6000,
+        vertical: false,
+        automatic: true,
+    };
+    doc.outputs.streams[0].profile = old;
+    let upgrade = |doc: &Studio| Studio::read(&serde_json::to_string(doc).unwrap(), || panic!());
+    assert_eq!(upgrade(&doc).quality().height, 936);
+    doc.outputs.streams[1].site = 2;
+    doc.outputs.streams[1].profile = Profile {
+        automatic: false,
+        ..old
+    };
+    let shared = upgrade(&doc);
+    assert_eq!(shared.groups().len(), 1);
+    assert_eq!(shared.quality().height, 1080);
+    doc.outputs.streams[1].codec = Codec::Hevc;
+    assert_eq!(upgrade(&doc).quality().height, 936);
+    doc.outputs.streams[1].paused = true;
+    doc.outputs.follow = None;
+    doc.outputs.record = Profile {
+        automatic: false,
+        ..old
+    };
+    assert_eq!(
+        Mode::outputs(&upgrade(&doc), true, true)
+            .unwrap()
+            .groups()
+            .len(),
+        1
+    );
+    doc.outputs.record.vertical = true;
+    assert_eq!(upgrade(&doc).quality().height, 936);
+}
+
+#[test]
 fn destination_form_scales_without_obscuring_video_or_credentials() {
     use capture_studio::{
         draw::Canvas,
