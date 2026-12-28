@@ -35,7 +35,7 @@ impl Window {
     pub(super) unsafe fn sync_audience(&mut self) {
         if self.ui.sync_chat_preview(watch::listen) {
             self.view_audience();
-            self.timer(GetForegroundWindow() == self.input_window());
+            self.timer(self.focused());
         }
     }
     unsafe fn set_test(&mut self, testing: bool) {
@@ -245,7 +245,7 @@ impl Window {
                     self.ui.doc.audience.streamerbot = None;
                     self.ui.audience.bot_password = false;
                     self.ui.audience.reset_listener();
-                    self.timer(GetForegroundWindow() == self.input_window());
+                    self.timer(self.focused());
                     self.view_audience();
                     self.set(Field::Key, "");
                     self.set(Field::Name, &self.ui.edit_value(Field::Name));

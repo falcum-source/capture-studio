@@ -7,6 +7,7 @@ use capture_studio::{
     editor::{Action, Editor, Effect, Field, Page},
     live::{Live, Mode},
     studio::{Feed, Studio},
+    transition::{Snapshot, Switch, Transition},
 };
 use serde_json::{json, Value};
 use std::{
@@ -234,6 +235,13 @@ fn streamerbot_updates_both_canvases_before_during_and_after_a_test() {
         assert_eq!(draw(&ui, 0).data(), real.data());
         assert!(ui.overlay_at(640, 360).unwrap().is_none());
     }
+    let mut transition = Switch {
+        mode: Transition::Fade,
+        scenes: [Snapshot::new(&ui), Snapshot::new(&ui)],
+    };
+    assert!(transition.scenes[0].planes[0].art.is_some());
+    transition.prepare_capture();
+    assert!(transition.scenes.iter().all(|s| s.planes[0].art.is_none()));
     ui.live = None;
     ui.doc.audience.chat_style.blocked = "Host".into();
     assert!(ui.chat_preview_tick(Instant::now()));
@@ -245,6 +253,26 @@ fn streamerbot_updates_both_canvases_before_during_and_after_a_test() {
     wait_for_board(&ui.audience.board, |b| b.chat.is_empty());
     assert!(ui.chat_preview_tick(Instant::now()));
     assert_eq!(draw(&ui, 0).data(), empty[0].data());
+
+    ui.doc.audience.chat_style.animate = true;
+    ui.doc.audience.chat_style.lifetime = 1;
+    emit(
+        &mut ws,
+        "YouTube",
+        "Message",
+        json!({"user":{"name":"Sky"},"text":"hello"}),
+    );
+    wait_for_board(&ui.audience.board, |b| b.chat.len() == 1);
+    let now = Instant::now();
+    assert!(ui.chat_preview_tick(now));
+    assert!(ui.chat_preview_tick(now + Duration::from_millis(100)));
+    let moving = draw(&ui, 1);
+    assert_ne!(moving.data(), empty[1].data());
+    assert!(ui.chat_preview_tick(now + Duration::from_millis(400)));
+    assert_ne!(draw(&ui, 1).data(), moving.data());
+    assert!(ui.chat_preview_tick(now + Duration::from_secs(6)));
+    assert_eq!(draw(&ui, 1).data(), empty[1].data());
+    assert_eq!(ui.audience.board.lock().unwrap().chat.len(), 1);
 }
 
 #[test]
