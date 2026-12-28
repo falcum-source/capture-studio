@@ -1,4 +1,5 @@
 mod history;
+mod selection;
 use crate::{
     draw::*,
     studio::*,
@@ -117,6 +118,8 @@ pub enum StyleSlider {
 pub enum Action {
     Undo,
     Redo,
+    Group,
+    Ungroup,
     Accent(usize),
     Typeface(usize),
     Rounded,
@@ -227,15 +230,15 @@ pub struct Hit {
     pub area: Rect,
     pub action: Action,
 }
-#[derive(Clone, Copy)]
 pub enum Drag {
     Control {
         action: Action,
         from: Rect,
     },
     Source {
-        drag: SourceDrag,
-        original: Option<Placement>,
+        items: Vec<(SourceDrag, Placement)>,
+        clicked: Option<SourceId>,
+        bounds: Rect,
         x: f32,
         y: f32,
         alt: bool,
@@ -349,6 +352,7 @@ pub struct Editor {
     pub doc: Studio,
     pub page: Page,
     pub selected: Option<SourceId>,
+    others: u16,
     pub scene_offset: usize,
     pub source_offset: usize,
     pub rows: usize,
@@ -434,6 +438,7 @@ impl Editor {
             doc,
             page: Page::Studio,
             selected: None,
+            others: 0,
             source_offset: 0,
             rows: 4,
             hits: Vec::with_capacity(64),
@@ -742,7 +747,7 @@ impl Editor {
         self.finish_drag();
         self.simulation = None;
         self.doc.active = i;
-        self.selected = None;
+        self.clear_selection();
         self.source_offset = 0;
         self.scene_offset = self
             .scene_offset
@@ -769,7 +774,7 @@ impl Editor {
         }
         self.record_edit(before);
         self.source_offset = 0;
-        self.selected = Some(SourceId::Layer(0));
+        self.select_source(SourceId::Layer(0));
         self.open(Page::Studio);
         Effect::Persist
     }
@@ -838,6 +843,7 @@ impl Editor {
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
             Undo | Redo => return self.restore_edit(action == Redo),
+            Group | Ungroup => return self.group_sources(action == Group),
             Obs(cmd) => {
                 return self.obs_command(cmd).unwrap_or_else(|e| {
                     self.notice(&e, true);
@@ -1051,7 +1057,7 @@ impl Editor {
                             return Effect::None;
                         }
                         doc.add_layer(Source::Text(name.to_string()));
-                        self.selected = Some(SourceId::Layer(0));
+                        self.select_source(SourceId::Layer(0));
                         self.source_offset = 0;
                     }
                     Page::EditText(i) => {
@@ -1294,7 +1300,8 @@ impl Editor {
                     }
                     Page::RemoveLayer(i) => {
                         doc.scene_mut().layers.remove(i);
-                        self.selected = None;
+                        doc.scene_mut().prune_groups();
+                        self.clear_selection();
                         self.load_images();
                     }
                     _ => return Effect::None,
@@ -1320,11 +1327,8 @@ impl Editor {
                     (i + 1).min(doc.scene().layers.len() - 1)
                 };
                 doc.scene_mut().layers.swap(i, other);
-                self.selected = Some(doc.scene().layers[other].id(other));
-                self.source_offset = self
-                    .source_offset
-                    .min(other)
-                    .max((other + 1).saturating_sub(self.rows));
+                let id = doc.scene().layers[other].id(other);
+                self.select_source(id);
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
@@ -1334,7 +1338,7 @@ impl Editor {
                     return Effect::None;
                 }
                 self.source_offset = 0;
-                self.selected = Some(SourceId::Layer(0));
+                self.select_source(SourceId::Layer(0));
                 self.open(Page::Studio);
                 if !self.doc.audience.configured() {
                     self.notice("Open Chat → Accounts to connect your channels.", false);
@@ -1369,17 +1373,6 @@ impl Editor {
             Effect::Persist
         }
     }
-    pub fn select_source(&mut self, id: SourceId) {
-        let row = match id {
-            SourceId::Video(i) | SourceId::Layer(i) => i,
-        };
-        self.selected = Some(id);
-        self.source_offset = self
-            .source_offset
-            .min(row)
-            .max((row + 1).saturating_sub(self.rows));
-    }
-
     pub fn editable(&self, id: SourceId, side: usize) -> Option<(Frame, Option<Placement>)> {
         let scene = self.doc.scene();
         match id {
@@ -1408,46 +1401,66 @@ impl Editor {
         if self.page != Page::Studio || self.live.is_some() || !self.doc.preview {
             return false;
         }
-        let (id, handle) = match a {
+        let handle = match a {
             Action::Select(id) => {
-                // A Sources row selects without starting a drag. A canvas hit
-                // also chooses the layout before we read its source bounds.
                 let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) else {
-                    return false;
+                    return false; // A Sources row selects without dragging.
                 };
                 self.side = side;
-                self.select_source(id);
-                (id, None)
-            }
-            Action::Resize(h) => {
-                let Some(id) = self.selected else {
+                if !self.is_selected(id.index()) {
+                    self.select_source(id);
+                }
+                let Some((frame, _)) = self.editable(id, side) else {
                     return false;
                 };
-                (id, Some(h))
+                if !frame.visible.inset(-9.).contains(x, y) {
+                    return false;
+                }
+                None
             }
+            Action::Resize(h) => Some(h),
             _ => return false,
         };
         let side = self.side;
         let stage = self.stages[side];
-        let Some((frame, original)) = self.editable(id, side) else {
+        let Some(bounds) = self.selection_bounds(side) else {
             return false;
         };
-        if stage.w <= 0. || stage.h <= 0. || !frame.visible.inset(-9.).contains(x, y) {
+        if stage.w <= 0. || stage.h <= 0. || !bounds.inset(-9.).contains(x, y) {
             return false;
         }
-        let crop = original.map(|p| p.crop).unwrap_or_default();
-        let drag = SourceDrag {
-            id,
-            side,
-            stage,
-            frame,
-            crop,
-            handle,
-        };
-        self.history.dragging = Some(self.snapshot());
+        let items = self
+            .doc
+            .scene()
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.is_selected(*i))
+            .filter_map(|(i, layer)| {
+                let id = layer.id(i);
+                let (frame, _) = self.editable(id, side)?;
+                let original = layer.positions[side];
+                Some((
+                    SourceDrag {
+                        id,
+                        side,
+                        stage,
+                        frame,
+                        crop: original.crop,
+                        handle,
+                    },
+                    original,
+                ))
+            })
+            .collect();
         self.drag = Some(Drag::Source {
-            drag,
-            original,
+            items,
+            clicked: if let Action::Select(id) = a {
+                Some(id)
+            } else {
+                None
+            },
+            bounds,
             x,
             y,
             alt: false,
@@ -1462,7 +1475,7 @@ impl Editor {
     }
 
     pub fn motion(&mut self, x: f32, y: f32) {
-        match self.drag {
+        match &self.drag {
             Some(Drag::Control {
                 action: Action::Style(slider),
                 from,
@@ -1482,31 +1495,25 @@ impl Editor {
                 action: Action::Gain(i),
                 from,
             }) => {
-                self.draft.as_mut().unwrap_or(&mut self.doc).gains[i] =
+                self.draft.as_mut().unwrap_or(&mut self.doc).gains[*i] =
                     (((x - from.x) / from.w).clamp(0., 1.) * 100.).round() as u8;
             }
             Some(Drag::Source {
-                drag,
-                original,
+                items,
+                bounds,
                 x: start_x,
                 y: start_y,
                 alt,
+                ..
             }) => {
-                let placement = if x == start_x && y == start_y {
-                    original // A click must leave auto-fit intact.
-                } else {
-                    Some(drag.placement(x - start_x, y - start_y, alt))
-                };
-                let scene = self.doc.scene_mut();
-                match drag.id {
-                    SourceId::Video(i) | SourceId::Layer(i) => {
-                        if let (Some(layer), Some(pos)) = (scene.layers.get_mut(i), placement) {
-                            if !layer.locked && layer.visible {
-                                layer.positions[drag.side] = pos;
-                            }
-                        }
-                    }
-                }
+                crate::transform::transform_selection(
+                    items,
+                    *bounds,
+                    &mut self.doc.scene_mut().layers,
+                    x - start_x,
+                    y - start_y,
+                    *alt,
+                );
             }
             _ => {}
         }

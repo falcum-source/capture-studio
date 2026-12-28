@@ -124,3 +124,176 @@ fn histories_follow_their_scenes_and_restore_sources_in_order() {
     ui.action(Lock(0), "");
     assert!(!ui.history_uses_session(7));
 }
+
+fn with_titles() -> Editor {
+    let mut doc = Studio::default();
+    doc.vertical = true;
+    doc.add_layer(Source::Text("One".into()));
+    doc.add_layer(Source::Text("Two".into()));
+    for side in 0..2 {
+        let first = &mut doc.scene_mut().layers[0].positions[side];
+        first.x = 0.1;
+        first.y = 0.15;
+        first.width = 0.22;
+        first.crop.left = 0.1;
+        let second = &mut doc.scene_mut().layers[1].positions[side];
+        second.x = 0.5;
+        second.y = 0.5;
+        second.width = 0.25;
+    }
+    let mut ui = Editor::new(doc);
+    ui.preview = Preview::Visible;
+    ui
+}
+
+#[test]
+fn shift_click_toggles_rows_and_canvas_sources_and_groups_survive_reload() {
+    let mut ui = with_titles();
+    let mut c = Canvas::new(850, 520, 1.);
+    let first = SourceId::Layer(0);
+    let second = SourceId::Layer(1);
+    ui.action(Select(first), "");
+    ui.render(&mut c);
+    let row = ui
+        .hits
+        .iter()
+        .rev()
+        .find(|h| h.action == Select(second))
+        .unwrap()
+        .area;
+    assert_eq!(ui.hit(row.cx(), row.cy()), Some(Select(second)));
+    ui.shift_select(second, row.cx(), row.cy());
+    assert_eq!(ui.selection(), 3);
+    ui.shift_select(second, row.cx(), row.cy());
+    assert_eq!(ui.selection(), 1);
+    let r = ui.layer_frames[1][1].visible;
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(Select(second)));
+    ui.shift_select(second, r.cx(), r.cy());
+    assert_eq!(ui.side, 1);
+    assert_eq!(ui.selection(), 3);
+    assert_eq!(ui.action(Undo, ""), Effect::None);
+    ui.render(&mut c);
+    let button = ui.area(Group).unwrap();
+    assert_eq!(ui.hit(button.cx(), button.cy()), Some(Group));
+    assert_eq!(Binding { key: 0x47, mods: 2 }.canvas_action(), Some(Group));
+    assert_eq!(
+        Binding { key: 0x47, mods: 6 }.canvas_action(),
+        Some(Ungroup)
+    );
+    assert_eq!(ui.action(Group, ""), Effect::Persist);
+    ui.render(&mut c);
+    assert!(ui.area(Ungroup).is_some());
+    ui.action(Undo, "");
+    assert!(ui.can_group());
+    assert!(!ui.can_ungroup());
+    ui.action(Redo, "");
+    ui.action(Move(1, false), "");
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    let mut ui = Editor::new(Studio::read(&saved, || panic!()));
+    assert_eq!(ui.selection(), 0);
+    ui.action(Select(first), "");
+    assert_eq!(ui.selection(), 5);
+    ui.shift_select(SourceId::Video(1), row.cx(), row.cy());
+    assert_eq!(ui.selection(), 7);
+    ui.shift_select(first, row.cx(), row.cy());
+    assert_eq!(ui.selection(), 2);
+    ui.action(Select(first), "");
+    ui.open(Page::RemoveLayer(0));
+    ui.action(Delete, "");
+    assert!(ui.doc.scene().layers.iter().all(|l| l.group.is_none()));
+    ui.action(Undo, "");
+    assert_eq!(ui.selection(), 5);
+    assert!(ui.can_ungroup());
+    ui.action(Ungroup, "");
+    ui.action(Select(first), "");
+    assert_eq!(ui.selection(), 1);
+    ui.action(Undo, "");
+    assert_eq!(ui.selection(), 5);
+}
+
+#[test]
+fn one_drag_moves_or_resizes_multiple_sources_without_distorting_their_spacing() {
+    for side in [0, 1] {
+        let mut ui = with_titles();
+        let mut c = Canvas::new(1400, 900, 1.);
+        ui.side = side;
+        let a = SourceId::Layer(0);
+        ui.select_source(a);
+        ui.shift_select(SourceId::Layer(1), -1., -1.);
+        ui.render(&mut c);
+        let before = ui.doc.scene().layers.clone();
+        let r = ui.layer_frames[side][0].visible;
+        assert!(ui.press(Select(a), r.cx(), r.cy()));
+        ui.motion(r.cx() + 10., r.cy() + 20.);
+        ui.render(&mut c);
+        ui.motion(r.cx() + 2000., r.cy() + 15.);
+        ui.finish_drag();
+        let moved = ui.doc.scene().layers.clone();
+        for i in 0..2 {
+            let pos = moved[i].positions[side];
+            let old = before[i].positions[side];
+            assert!((pos.x - old.x - 0.25).abs() < 0.0001);
+            assert!((pos.y - old.y - 15. / ui.stages[side].h).abs() < 0.0001);
+            assert_eq!(pos.crop, old.crop);
+            assert_eq!(moved[i].positions[1 - side], before[i].positions[1 - side]);
+        }
+        assert_eq!(ui.action(Undo, ""), Effect::Persist);
+        assert_eq!(ui.doc.scene().layers, before);
+        assert_eq!(ui.selection(), 3);
+        ui.action(Redo, "");
+        assert_eq!(ui.doc.scene().layers, moved);
+        ui.action(Undo, "");
+        ui.action(Group, "");
+        ui.clear_selection();
+        ui.render(&mut c);
+        assert!(ui.press(Select(a), r.cx(), r.cy()));
+        ui.finish_drag();
+        assert_eq!(ui.selection(), 3);
+        ui.render(&mut c);
+        let action = Resize(Handle::BottomRight);
+        let handle = ui.area(action).unwrap();
+        let (x, y) = (handle.cx(), handle.cy());
+        assert_eq!(ui.hit(x, y), Some(action));
+        assert!(ui.press(action, x, y));
+        ui.motion(x + (x - r.x) * 0.2, y + (y - r.y) * 0.2);
+        ui.finish_drag();
+        ui.render(&mut c);
+        let scaled = ui.layer_frames[side][0].visible;
+        assert!((r.x - scaled.x).abs() < 0.001 && (r.y - scaled.y).abs() < 0.001);
+        for (i, old) in before.iter().take(2).enumerate() {
+            let pos = ui.doc.scene().layers[i].positions[side];
+            assert!((pos.width - old.positions[side].width * 1.2).abs() < 0.001);
+            assert_eq!(pos.crop, old.positions[side].crop);
+        }
+        ui.action(Undo, "");
+        for (i, old) in before.iter().take(2).enumerate() {
+            assert_eq!(ui.doc.scene().layers[i].positions, old.positions);
+        }
+    }
+}
+
+#[test]
+fn hidden_and_locked_members_stay_put_and_live_capture_blocks_grouping() {
+    let mut ui = with_titles();
+    let mut c = Canvas::new(1280, 800, 1.);
+    let id = SourceId::Layer(0);
+    ui.select_source(id);
+    ui.shift_select(SourceId::Layer(1), -1., -1.);
+    ui.shift_select(SourceId::Video(2), -1., -1.);
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    assert_eq!(ui.action(Group, ""), Effect::None);
+    ui.live = None;
+    ui.action(Group, "");
+    ui.action(Lock(1), "");
+    ui.action(Visible(2), "");
+    ui.render(&mut c);
+    let before = ui.doc.scene().layers.clone();
+    let r = ui.layer_frames[0][0].visible;
+    assert!(ui.press(Select(id), r.cx(), r.cy()));
+    ui.motion(r.cx() + 20., r.cy() + 10.);
+    ui.finish_drag();
+    assert_ne!(before[0], ui.doc.scene().layers[0]);
+    assert_eq!(before[1..], ui.doc.scene().layers[1..]);
+    ui.action(Undo, "");
+    assert_eq!(before, ui.doc.scene().layers);
+}

@@ -333,36 +333,53 @@ impl View<'_> {
         if side != ui.side {
             return;
         }
-        let Some(id) = ui.selected else { return };
-        let Some((frame, pos)) = ui.editable(id, side) else {
+        let Some(r) = ui.selection_bounds(side) else {
             return;
         };
-        let r = frame.visible;
-        let clip = frame.clip(stage);
-        let crop = pos.map(|p| p.crop).unwrap_or_default();
-        let (x, y, u, v) = (clip.x, clip.y, clip.r(), clip.b());
-        for (a, b, trimmed) in [
-            ((x, y), (u, y), crop.top),
-            ((u, y), (u, v), crop.right),
-            ((u, v), (x, v), crop.bottom),
-            ((x, v), (x, y), crop.left),
-        ] {
-            self.c
-                .line(&[a, b], 1.5, if trimmed > 0. { 0xffb358 } else { ACCENT });
+        for (i, layer) in ui.doc.scene().layers.iter().enumerate().rev() {
+            if !ui.is_selected(i) {
+                continue;
+            }
+            let id = layer.id(i);
+            let Some((frame, _)) = ui.editable(id, side) else {
+                continue;
+            };
+            let clip = frame.clip(stage);
+            let crop = layer.positions[side].crop;
+            let (x, y, u, v) = (clip.x, clip.y, clip.r(), clip.b());
+            for (a, b, trimmed) in [
+                ((x, y), (u, y), crop.top),
+                ((u, y), (u, v), crop.right),
+                ((u, v), (x, v), crop.bottom),
+                ((x, v), (x, y), crop.left),
+            ] {
+                self.c
+                    .line(&[a, b], 1.5, if trimmed > 0. { 0xffb358 } else { ACCENT });
+            }
+            // A source selected in the list may be covered by another.
+            // Its outline stays draggable without taking over the interior.
+            let d = 4_f32.min(clip.w).min(clip.h);
+            for area in [
+                rect(x, y, clip.w, d),
+                rect(x, v - d, clip.w, d),
+                rect(x, y, d, clip.h),
+                rect(u - d, y, d, clip.h),
+            ] {
+                self.hits.push(Hit {
+                    area,
+                    action: Action::Select(id),
+                });
+            }
         }
-        // A source selected in the list may be covered by another.
-        // Its outline stays draggable without taking over the interior.
-        let d = 4_f32.min(clip.w).min(clip.h);
-        for area in [
-            rect(x, y, clip.w, d),
-            rect(x, v - d, clip.w, d),
-            rect(x, y, d, clip.h),
-            rect(u - d, y, d, clip.h),
-        ] {
-            self.hits.push(Hit {
-                area,
-                action: Action::Select(id),
-            });
+        if ui.selection().count_ones() > 1 {
+            let frame = crate::transform::Frame {
+                full: r,
+                visible: r,
+            };
+            let clip = frame.clip(stage);
+            let (x, y, u, v) = (clip.x, clip.y, clip.r(), clip.b());
+            self.c
+                .line(&[(x, y), (u, y), (u, v), (x, v), (x, y)], 1., ACCENT);
         }
         // Leave a move target in the centre of small captions.
         let hx = (r.w * 0.22).min(8.);
@@ -395,6 +412,7 @@ impl View<'_> {
         };
         let max = n.saturating_sub(ui.rows);
         *offset = (*offset).min(max);
+        let offset = *offset;
         if ui.live.is_some() {
             self.dock(r, if scenes { "Scenes" } else { "Sources" });
         } else {
@@ -408,9 +426,23 @@ impl View<'_> {
                 },
                 Icon::Plus,
             );
+            if !scenes && ui.selection().count_ones() > 1 {
+                let (action, label) = if ui.can_group() {
+                    (Action::Group, "Group")
+                } else {
+                    (Action::Ungroup, "Ungroup")
+                };
+                self.button(
+                    rect(r.x + 65., r.y + 3., 72., 24.),
+                    None,
+                    label,
+                    action,
+                    false,
+                );
+            }
         }
         if max > 0 {
-            if *offset > 0 {
+            if offset > 0 {
                 self.small(
                     r.r() - 73.,
                     r.y + 15.,
@@ -419,7 +451,7 @@ impl View<'_> {
                     MUTED,
                 );
             }
-            if *offset < max {
+            if offset < max {
                 self.small(
                     r.r() - 45.,
                     r.y + 15.,
@@ -429,7 +461,7 @@ impl View<'_> {
                 );
             }
         }
-        for (k, i) in (*offset..n).take(ui.rows).enumerate() {
+        for (k, i) in (offset..n).take(ui.rows).enumerate() {
             let row = rect(
                 r.x + 3.,
                 r.y + LIST_TOP + k as f32 * LIST_ROW,
@@ -444,7 +476,7 @@ impl View<'_> {
             let selected = if scenes {
                 i == doc.active
             } else {
-                ui.selected == Some(id)
+                ui.is_selected(i)
             };
             let action = if scenes {
                 Action::SelectScene(i)
@@ -494,8 +526,16 @@ impl View<'_> {
             } else {
                 95.
             };
+            let mut start = row.x + 37.;
+            if let Some(group) = layers.get(i).and_then(|l| l.group).filter(|_| !scenes) {
+                let badge = rect(start - 3., row.cy() - 9., 25., 18.);
+                self.c.round(badge, RAIL, 4.);
+                self.c
+                    .centre(badge, &format!("G{group}"), 11., true, ACCENT);
+                start += 27.;
+            }
             self.c.fit_text(
-                rect(row.x + 37., row.y, row.w - 37. - reserve, row.h),
+                rect(start, row.y, row.r() - start - reserve, row.h),
                 label,
                 13.5,
                 selected,
@@ -832,6 +872,20 @@ impl View<'_> {
                     MINT
                 },
             );
+        } else if ui.page == Page::Studio && ui.live.is_none() && ui.selection().count_ones() > 1 {
+            let count = ui.selection().count_ones();
+            let hint = if ui.can_group() {
+                "Ctrl+G to group"
+            } else {
+                "Ctrl+Shift+G to ungroup"
+            };
+            self.c.fit_text(
+                rect(369., y - 12., b.w - 528., 24.),
+                &format!("{count} selected  ·  {hint}"),
+                12.5,
+                false,
+                MUTED,
+            );
         } else if ui.page == Page::Studio
             && ui.live.is_none()
             && ui.doc.preview
@@ -852,7 +906,7 @@ impl View<'_> {
             }
             self.c.fit_text(
                 rect(369., y - 12., b.w - if reset { 646. } else { 528. }, 24.),
-                "Alt-drag a handle to crop",
+                "Alt-drag to crop  ·  Shift-click to select more",
                 12.5,
                 false,
                 MUTED,

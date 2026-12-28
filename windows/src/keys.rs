@@ -12,6 +12,8 @@ impl Binding {
     pub fn canvas_action(self) -> Option<crate::editor::Action> {
         use crate::editor::Action;
         match (self.key, self.mods) {
+            (0x47, 2) => Some(Action::Group),
+            (0x47, 6) => Some(Action::Ungroup),
             (0x5a, 2) => Some(Action::Undo),
             (0x5a, 4 | 6) => Some(Action::Redo),
             _ => None,

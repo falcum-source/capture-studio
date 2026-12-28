@@ -1791,6 +1791,13 @@ impl Window {
                     if self.ui.testing_audio && matches!(a, Action::Gain(_)) {
                         self.stop_meter();
                     }
+                    if let Action::Select(id) = a {
+                        if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                            self.ui.shift_select(id, x, y);
+                            self.redraw();
+                            return;
+                        }
+                    }
                     self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
                         self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
@@ -1800,7 +1807,7 @@ impl Window {
                         self.act(a);
                     }
                 } else if self.ui.page == Page::Studio {
-                    self.ui.selected = None;
+                    self.ui.clear_selection();
                     self.redraw();
                 }
             }

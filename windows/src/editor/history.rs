@@ -8,6 +8,7 @@ pub(super) struct Snapshot {
     scene: usize,
     layers: Vec<Layer>,
     selected: Option<SourceId>,
+    others: u16,
     side: usize,
 }
 
@@ -15,7 +16,6 @@ pub(super) struct Snapshot {
 pub(super) struct History {
     undo: VecDeque<Snapshot>,
     redo: VecDeque<Snapshot>,
-    pub(super) dragging: Option<Snapshot>,
 }
 
 impl History {
@@ -40,6 +40,7 @@ impl Editor {
             scene: self.doc.active,
             layers: self.doc.scene().layers.clone(),
             selected: self.selected,
+            others: self.others,
             side: self.side,
         }
     }
@@ -60,11 +61,26 @@ impl Editor {
     }
 
     pub fn finish_drag(&mut self) -> bool {
-        let drag = self.drag.take();
-        if let (Some(Drag::Source { .. }), Some(before)) = (drag, self.history.dragging.take()) {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        if let Drag::Source { items, clicked, .. } = drag {
+            if items.iter().all(|(item, original)| {
+                self.doc.scene().layers[item.id.index()].positions[item.side] == *original
+            }) {
+                // Keep a multi-selection for dragging, but a plain click selects only that source or group.
+                if let Some(id) = clicked {
+                    self.select_source(id);
+                }
+                return true;
+            }
+            let mut before = self.snapshot();
+            for (item, original) in items {
+                before.layers[item.id.index()].positions[item.side] = original;
+            }
             self.record_edit(before);
         }
-        drag.is_some()
+        true
     }
 
     pub fn action(&mut self, action: Action, input: &str) -> Effect {
@@ -72,7 +88,7 @@ impl Editor {
         let edit = match action {
             Apply => matches!(self.page, Page::AddText | Page::EditText(_)),
             Delete => matches!(self.page, Page::RemoveLayer(_)),
-            ResetCapture | Visible(_) | Lock(_) | Move(..) | AddFeed(_) => true,
+            Group | Ungroup | ResetCapture | Visible(_) | Lock(_) | Move(..) | AddFeed(_) => true,
             _ => false,
         };
         let before = (edit && self.draft.is_none()).then(|| self.snapshot());
@@ -127,14 +143,13 @@ impl Editor {
             .ne(entry.layers.iter().filter_map(picture));
         std::mem::swap(layers, &mut entry.layers);
         std::mem::swap(&mut self.selected, &mut entry.selected);
+        std::mem::swap(&mut self.others, &mut entry.others);
         std::mem::swap(&mut self.side, &mut entry.side);
         to.push_back(entry);
         if !self.doc.vertical {
             self.side = 0;
         }
-        if let Some(id) = self.selected {
-            self.select_source(id);
-        }
+        self.reveal_selection();
         if reload {
             self.load_images();
         }
