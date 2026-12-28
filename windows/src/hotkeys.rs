@@ -8,7 +8,9 @@ pub struct Hotkeys {
 impl Hotkeys {
     fn requested(doc: &Studio) -> Vec<Option<Binding>> {
         if doc.shortcuts.enabled {
-            doc.bindings().collect()
+            doc.bindings()
+                .map(|b| b.filter(|key| key.canvas_action().is_none()))
+                .collect()
         } else {
             Vec::new()
         }
