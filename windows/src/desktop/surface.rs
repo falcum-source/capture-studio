@@ -87,10 +87,88 @@ pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
     }
 }
 
+/// Draw only changed strips. Reuse the window's rasterized background and a
+/// single packed upload buffer for both channels, without touching video.
+pub(super) unsafe fn meters(
+    hwnd: HWND,
+    canvas: &mut Canvas,
+    peaks: [u16; 2],
+    pixels: &mut Vec<u8>,
+    composed: bool,
+) -> bool {
+    let dc = GetDC(hwnd);
+    if dc.is_invalid() {
+        return false;
+    }
+    let mut ok = true;
+    for (i, peak) in peaks.into_iter().enumerate() {
+        let Some([l, t, r, b]) = canvas.repaint_meter(i, peak) else {
+            continue;
+        };
+        let bounds = RECT {
+            left: l as i32,
+            top: t as i32,
+            right: r as i32,
+            bottom: b as i32,
+        };
+        let stride = canvas.pixels.width() as usize * 4;
+        let width = (r - l) as usize * 4;
+        pixels.clear();
+        pixels.reserve(width * (b - t) as usize);
+        for y in t..b {
+            let pos = y as usize * stride + l as usize * 4;
+            pixels.extend_from_slice(&canvas.pixels.data()[pos..pos + width]);
+        }
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        ok &= if composed {
+            present(dc, &bounds, pixels)
+        } else {
+            opaque(dc, &bounds, pixels)
+        };
+    }
+    ReleaseDC(hwnd, dc);
+    ok
+}
+
+pub(super) unsafe fn opaque(dc: HDC, bounds: &RECT, pixels: &[u8]) -> bool {
+    let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    if w <= 0 || h <= 0 || pixels.len() != 4 * w as usize * h as usize {
+        return false;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    SetDIBitsToDevice(
+        dc,
+        bounds.left,
+        bounds.top,
+        w as _,
+        h as _,
+        0,
+        0,
+        0,
+        h as _,
+        pixels.as_ptr().cast(),
+        &bmi,
+        DIB_RGB_COLORS,
+    ) > 0
+}
+
 /// Write premultiplied BGRA directly into the top-down paint buffer. Ordinary
 /// GDI colour operations can clear the high byte. Respect row padding.
 pub(super) unsafe fn present(dc: HDC, bounds: &RECT, pixels: &[u8]) -> bool {
-    let (width, height) = (bounds.right, bounds.bottom);
+    let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
     if width <= 0 || height <= 0 || pixels.len() != 4 * width as usize * height as usize {
         return false;
     }
@@ -154,9 +232,21 @@ fn buffered_paint_preserves_alpha_in_a_private_bitmap() {
         assert!(present(dc, &bounds, &pixels));
         assert!(GdiFlush().as_bool());
         let written = std::slice::from_raw_parts(dest.cast::<u8>(), pixels.len()).to_owned();
+        assert_eq!(written, pixels);
+        let patch = RECT {
+            left: 1,
+            top: 1,
+            right: 3,
+            bottom: 2,
+        };
+        let replacement = [3u8, 4, 5, 96, 7, 8, 9, 255];
+        assert!(present(dc, &patch, &replacement));
+        assert!(GdiFlush().as_bool());
+        let written = std::slice::from_raw_parts(dest.cast::<u8>(), pixels.len()).to_owned();
         SelectObject(dc, previous);
         let _ = DeleteObject(image);
         let _ = DeleteDC(dc);
-        assert_eq!(written, pixels);
+        assert_eq!(&written[..16], &pixels[..16]);
+        assert_eq!(&written[16..], &replacement);
     }
 }

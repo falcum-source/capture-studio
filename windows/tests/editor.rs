@@ -657,7 +657,6 @@ fn preview_uses_saved_options_and_yields_to_capture() {
         .fill(capture_studio::editor::VideoStatus::Ready(16. / 9.));
     ui.open(Page::View);
     for action in [
-        Action::PreviewRate(60),
         Action::PreviewSize(720),
         Action::ToggleCursor,
         Action::TogglePreview,
@@ -678,7 +677,6 @@ fn preview_uses_saved_options_and_yields_to_capture() {
     };
     save(&mut ui, Action::Layout(true));
     assert_eq!(ui.preview_config(), Some(initial));
-    save(&mut ui, Action::PreviewRate(60));
     assert_eq!(ui.preview_config().unwrap().fps, 60);
     save(&mut ui, Action::PreviewSize(720));
     assert_eq!(ui.preview_config().unwrap().lines, 720);
@@ -834,11 +832,7 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
     }
     ui.open(Page::View);
     ui.render(&mut c);
-    for a in [
-        Action::PreviewRate(60),
-        Action::PreviewSize(720),
-        Action::Open(Page::Audio),
-    ] {
+    for a in [Action::PreviewSize(720), Action::Open(Page::Audio)] {
         let r = ui.area(a).unwrap();
         assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
         ui.action(a, "");
@@ -849,14 +843,14 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
     );
     ui.action(Action::AudioPick(2), "");
     let draft = ui.draft.as_ref().unwrap();
-    assert_eq!(draft.editor_fps(), 60);
+    assert_eq!(ui.preview_config().unwrap().fps, 60);
     assert_eq!(ui.microphone_label(draft), "Studio USB");
     let saved = Studio::read(&serde_json::to_string(draft).unwrap(), || 0);
     assert_eq!(saved.microphone, "mic-1");
     assert_eq!(saved.preview_lines, 720);
     assert_eq!(saved.outputs.local(), before);
     ui.action(Action::Close, "");
-    assert_eq!(ui.doc.editor_fps(), 30);
+    assert_eq!(ui.preview_config().unwrap().fps, 60);
     assert!(ui.doc.microphone.is_empty());
 }
 
@@ -1167,6 +1161,87 @@ fn studio_meters_follow_enabled_inputs_without_video_or_recording() {
 }
 
 #[test]
+fn meter_strip_updates_match_full_paints() {
+    use capture_studio::{editor::Preview, studio::Backdrop};
+    for (w, h, scale, preview, backdrop) in [
+        (1268, 787, 1., true, Backdrop::Acrylic),
+        (920, 560, 1., false, Backdrop::Opaque),
+        (1520, 964, 1.25, true, Backdrop::Clear),
+        (1392, 840, 1.5, true, Backdrop::Opaque),
+    ] {
+        let mut ui = Editor::new(Studio::default());
+        ui.doc.mic = true;
+        ui.doc.preview = preview;
+        ui.preview = Preview::Visible;
+        ui.doc.appearance.transparency = 38;
+        ui.doc.appearance.rounded_controls = scale > 1.;
+        let mut partial = Canvas::new(w, h, scale);
+        let mut full = Canvas::new(w, h, scale);
+        partial.backdrop = backdrop;
+        full.backdrop = backdrop;
+        ui.render_workspace(&mut partial);
+        for peaks in [[32767, 16384], [1, 127], [0, 0]] {
+            ui.peaks = peaks;
+            for (i, peak) in peaks.into_iter().enumerate() {
+                let [l, t, r, b] = partial.repaint_meter(i, peak).unwrap();
+                assert!((r - l) * (b - t) < w * h / 20);
+                assert_eq!(partial.repaint_meter(i, peak), None);
+            }
+            ui.render_workspace(&mut full);
+            if let Some(pos) = partial
+                .pixels
+                .data()
+                .iter()
+                .zip(full.pixels.data())
+                .position(|(a, b)| a != b)
+            {
+                let p = pos as u32 / 4;
+                panic!("{w} × {h}, {peaks:?} mismatch at {}, {}", p % w, p / w);
+            }
+        }
+        ui.open(Page::Menu(4));
+        ui.render_workspace(&mut partial);
+        assert_eq!(partial.repaint_meter(0, 100), None);
+    }
+}
+
+#[test]
+fn meter_updates_follow_the_visible_audio_tab_and_leave_other_controls_alone() {
+    use capture_studio::live::{Live, Mode};
+    for live in [false, true] {
+        let mut ui = Editor::new(Studio::default());
+        ui.doc.mic = true;
+        if live {
+            ui.live = Some(Live::new(Mode::Record, &ui.doc));
+            ui.open(Page::LiveAudio);
+        } else {
+            ui.open(Page::Audio);
+            ui.testing_audio = true;
+        }
+        let (w, h) = if live { (1200, 720) } else { (756, 512) };
+        let mut partial = Canvas::new(w, h, 1.);
+        let mut full = Canvas::new(w, h, 1.);
+        for i in [1, 0] {
+            ui.audio_tab = i;
+            ui.peaks = [0; 2];
+            ui.render(&mut partial);
+            assert_eq!(partial.repaint_meter(1 - i, 4567), None);
+            ui.peaks[i] = 12345;
+            let [l, t, r, b] = partial.repaint_meter(i, ui.peaks[i]).unwrap();
+            ui.render(&mut full);
+            for y in t..b {
+                for x in l..r {
+                    assert_eq!(partial.pixels.pixel(x, y), full.pixels.pixel(x, y));
+                }
+            }
+            if !live {
+                assert!(partial.pixels.data() == full.pixels.data());
+            }
+        }
+    }
+}
+
+#[test]
 fn idle_meters_yield_to_settings_tests_and_capture() {
     use capture_studio::live::{Live, Mode};
     let mut ui = Editor::new(Studio::default());
@@ -1431,32 +1506,31 @@ fn wave_link_routes_survive_reordering_missing_endpoints_and_default_changes() {
 }
 
 #[test]
-fn preview_caps_survive_restart_independently_of_recording_and_auto_tier() {
+fn every_tier_uses_sixty_for_preview_regardless_of_legacy_settings() {
     for tier in 0..=2 {
-        let mut ui = Editor::new(Studio::default());
-        ui.doc.tier = tier;
-        ui.doc.normalise();
-        let recording = ui.doc.quality();
-        ui.open(Page::View);
+        let doc = Studio::read("{}", || tier);
+        let mut data = serde_json::to_value(&doc).unwrap();
+        data["tier"] = tier.into();
+        let recording = Studio::read(&data.to_string(), || tier).quality();
         for fps in [0, 15, 30, 60] {
             for lines in [0, 540, 720, 1080] {
-                ui.action(Action::PreviewRate(fps), "");
-                ui.action(Action::PreviewSize(lines), "");
-                let doc = Studio::read(
-                    &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),
-                    || panic!(),
-                );
-                let expected = match (fps, tier) {
-                    (0, 0) => 15,
-                    (0, _) => 30,
-                    _ => fps,
-                };
-                assert_eq!((doc.editor_fps(), doc.preview_lines), (expected, lines));
-                assert_eq!(doc.quality(), recording);
+                data["preview_fps"] = fps.into();
+                data["preview_lines"] = lines.into();
+                let mut ui = Editor::new(Studio::read(&data.to_string(), || tier));
+                assert_eq!(ui.doc.tier, tier);
+                assert_eq!(ui.preview_config().unwrap().fps, 60);
+                assert_eq!(ui.doc.preview_lines, lines);
+                assert_eq!(ui.doc.quality(), recording);
+                ui.open(Page::View);
+                ui.action(Action::PreviewSize(720), "");
+                let saved = serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap();
+                assert!(!saved.contains("preview_fps"));
+                let restored = Editor::new(Studio::read(&saved, || tier));
+                assert_eq!(restored.preview_config().unwrap().fps, 60);
+                assert_eq!(restored.doc.preview_lines, 720);
+                assert_eq!(restored.doc.quality(), recording);
             }
         }
-        ui.action(Action::Close, "");
-        assert_eq!(ui.doc.preview_fps, 0);
     }
 }
 
@@ -1631,7 +1705,6 @@ fn settings_and_editor_render_independently_and_cancel_restores_the_preview() {
     assert_eq!(settings.ink(DIALOG), DIALOG);
     let apply = ui.area(Action::Apply).unwrap();
     ui.action(Action::Layout(true), "");
-    ui.action(Action::PreviewRate(60), "");
     ui.action(Action::PreviewSize(540), "");
     ui.action(Action::ToggleCursor, "");
     assert_eq!(ui.preview_config(), original);

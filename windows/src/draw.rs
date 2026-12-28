@@ -1,5 +1,6 @@
-//! CPU rasterisation is only for the settings window and editing a static overlay.
+//! CPU rasterisation for editor controls, level meters and static artwork.
 //! Capture textures never enter this module. No render loop or GPU context.
+mod meters;
 use crate::studio::{Appearance, ACCENTS};
 use ab_glyph::{point, Font, FontArc, ScaleFont};
 use tiny_skia::{
@@ -81,6 +82,7 @@ fn system_fonts() -> Option<&'static [ab_glyph::FontArc; 2]> {
 }
 
 pub struct Canvas {
+    meters: [meters::Strip; 2],
     pub pixels: Pixmap,
     pub scale: f32,
     fonts: [FontArc; 2],
@@ -90,6 +92,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
         Self {
+            meters: Default::default(),
             pixels: Pixmap::new(w, h).unwrap(),
             scale,
             style: Appearance::default(),
@@ -159,6 +162,9 @@ impl Canvas {
         ((255 * (100 - self.style.transparency.min(100) as u32) + 50) / 100) as u8
     }
     pub fn clear(&mut self, c: Ink) {
+        for strip in &mut self.meters {
+            strip.background.clear();
+        }
         let mut bg = colour(self.ink(c));
         bg.set_alpha(self.opacity(c) as f32 / 255.);
         self.pixels.fill(bg);

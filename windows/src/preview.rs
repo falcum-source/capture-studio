@@ -61,7 +61,6 @@ pub struct Preview {
     cursor: CursorMode,
     layout: Option<Layout>,
     overlays: [Option<IDCompositionSurface>; 2],
-    pub clock: capture_studio::pacing::Clock,
     last: Option<Instant>,
 }
 
@@ -138,7 +137,6 @@ impl Preview {
                 lines,
                 layout: None,
                 overlays: [None, None],
-                clock: capture_studio::pacing::Clock::new(Instant::now(), fps),
                 last: None,
             })
         }

@@ -1,22 +1,6 @@
 use super::*;
 
 impl View<'_> {
-    pub(super) fn level(&mut self, r: Rect, peak: u16) -> f32 {
-        let db = 20. * (peak.max(1) as f32 / 32768.).log10();
-        let value = ((db + 60.) / 60.).clamp(0., 1.);
-        self.c.round(r, 0x35373d, 2.);
-        for (start, end, ink) in [(0., 0.8, MINT), (0.8, 0.95, 0xffc478), (0.95, 1., RED)] {
-            if value > start {
-                self.c.round(
-                    rect(r.x + r.w * start, r.y, r.w * (value.min(end) - start), r.h),
-                    ink,
-                    1.,
-                );
-            }
-        }
-        db
-    }
-
     fn dropdown(&mut self, ui: &Editor, doc: &Studio, r: Rect, kind: AudioEndpoint) {
         let a = Action::AudioList(kind);
         if ui.live.is_none() {
@@ -270,9 +254,12 @@ impl View<'_> {
                 MUTED,
             );
         }
-        self.level(
+        self.c.meter(
+            i,
             rect(x + 8., y + 296., w - 16., 6.),
+            None,
             if on { ui.peaks[i] } else { 0 },
+            on,
         );
         self.c.text(
             x + 8.,

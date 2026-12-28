@@ -625,22 +625,15 @@ impl View<'_> {
             );
             let peak = if on { ui.peaks[i] } else { 0 };
             let meter = rect(r.x + 12., y + 15., r.w - 67., 7.);
-            let db = self.level(meter, peak);
-            let reading = if peak == 0 {
-                "−∞ dB".to_owned()
-            } else {
-                format!("{} dB", db.round() as i32)
-            };
-            self.c.right(
-                r.r() - 8.,
-                meter.cy(),
-                &reading,
-                11.,
-                false,
-                if peak >= 32767 { RED } else { MUTED },
-            );
             let track = rect(r.x + 12., y + 33., r.w - 24., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
+            self.c.meter(
+                i,
+                meter,
+                Some(r.r() - 8.),
+                peak,
+                on && ui.page == Page::Studio,
+            );
             if i == 0 {
                 self.c
                     .fill(rect(r.x + 6., r.y + 32. + h, r.w - 12., 1.), BORDER);
@@ -1422,17 +1415,24 @@ impl View<'_> {
                                 .unwrap_or(0),
                             |i| Action::PreviewSize([0, 1080, 720, 540][i]),
                         );
-                        self.c.text(x, y + 179., "Frame rate", 14., true, WHITE);
-                        self.segments(
-                            rect(x + 152., y + 160., width - 152., 38.),
-                            &["Auto", "15 fps", "30 fps", "60 fps"],
-                            [0, 15, 30, 60]
-                                .iter()
-                                .position(|v| *v == doc.preview_fps)
-                                .unwrap_or(0),
-                            |i| Action::PreviewRate([0, 15, 30, 60][i]),
+                        self.c
+                            .text(x, y + 179., "Preview and mixer", 14., true, WHITE);
+                        self.c.right(
+                            right,
+                            y + 179.,
+                            &format!("{} fps", crate::pacing::EDITOR_FPS),
+                            14.,
+                            true,
+                            ACCENT,
                         );
-                        self.c.text(x,y+222.,&format!("Up to {} fps in the editor. Set saved video quality under Recording.",doc.editor_fps()),13.,false,MUTED);
+                        self.c.text(
+                            x,
+                            y + 218.,
+                            "Set recording and streaming frame rates separately.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
                         self.c.fill(mid(246., 1.), BORDER);
                         self.switch(
                             small(256.),

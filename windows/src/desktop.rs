@@ -182,7 +182,6 @@ const STATUS: usize = 22;
 const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
-const LEVEL_TIMER: usize = 27;
 const BROWSER_TIMER: usize = 28;
 const SIMULATION_TIMER: usize = 29;
 const PICK: u32 = WM_APP + 1;
@@ -210,6 +209,9 @@ struct Window {
     monitor: capture_studio::performance::Monitor,
     downloading: bool,
     meter: Option<crate::audio::Meter>,
+    meters_active: bool,
+    previous_peaks: [u16; 2],
+    meter_pixels: Vec<u8>,
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
@@ -278,6 +280,9 @@ impl Window {
             monitor: Default::default(),
             downloading: false,
             meter: None,
+            meters_active: false,
+            previous_peaks: [0; 2],
+            meter_pixels: Vec::new(),
             pending: Default::default(),
             hotkeys: Default::default(),
             probe: None,
@@ -593,14 +598,8 @@ impl Window {
         self.meter = None;
         self.ui.testing_audio = false;
         self.ui.peaks = [0, 0];
-        let _ = KillTimer(self.h, LEVEL_TIMER);
-    }
-    fn level_interval(&self) -> u32 {
-        if self.ui.doc.tier == 0 && !self.ui.testing_audio {
-            250
-        } else {
-            100
-        }
+        self.previous_peaks = [0; 2];
+        self.meters_active = false;
     }
     // Like the picture preview, meters stay active when another app has focus.
     // They also work with the picture preview disabled.
@@ -629,7 +628,8 @@ impl Window {
                 )
             })
             .ok();
-        if self.meter.is_none() || SetTimer(self.h, LEVEL_TIMER, self.level_interval(), None) == 0 {
+        self.meters_active = self.meter.is_some();
+        if !self.meters_active {
             self.stop_meter();
             self.ui.notice("Could not start the audio meters.", true);
         }
@@ -642,7 +642,7 @@ impl Window {
                 } else {
                     // Keep the failed handle until the mixer closes so a
                     // failed media startup cannot trigger a repaint loop.
-                    let _ = KillTimer(self.h, LEVEL_TIMER);
+                    self.meters_active = false;
                     self.ui.peaks = [0; 2];
                 }
                 self.ui.notice(
@@ -656,17 +656,32 @@ impl Window {
                 self.redraw();
                 return;
             }
-            meter.control.peaks.read()
+            meter.control.peaks.read_display(&mut self.previous_peaks)
         } else if let Some(c) = &self.capture {
-            c.state.control.peaks.read()
+            c.state.control.peaks.read_display(&mut self.previous_peaks)
         } else {
             return;
         };
-        if peaks != self.ui.peaks {
-            self.ui.peaks = peaks;
-            if matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
-                self.redraw();
-            }
+        if peaks == self.ui.peaks {
+            return;
+        }
+        self.ui.peaks = peaks;
+        if !matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
+            return;
+        }
+        let hwnd = self.input_window();
+        // Pending paints own layout changes and will use the latest peaks.
+        if GetUpdateRect(hwnd, None, false).as_bool() {
+            return;
+        }
+        let canvas = match &mut self.settings {
+            Some(dialog) => dialog.canvas.as_mut(),
+            None => self.canvas.as_mut(),
+        };
+        let Some(c) = canvas else { return };
+        let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
+        if !surface::meters(hwnd, c, peaks, &mut self.meter_pixels, composed) {
+            self.redraw();
         }
     }
     unsafe fn timer(&mut self, on: bool) {
@@ -677,7 +692,7 @@ impl Window {
             if self.canvas.is_none() {
                 c.state.control.peaks.read();
             }
-            SetTimer(self.h, LEVEL_TIMER, self.level_interval(), None);
+            self.meters_active = true;
         }
         if (self.capture.is_some()
             || self.ui.audience.testing
@@ -1088,18 +1103,6 @@ impl Window {
         } else {
             self.ui.render_workspace(c);
         }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
         for pixel in c.pixels.data_mut().as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
@@ -1116,20 +1119,7 @@ impl Window {
                 self.backdrop = surface::configure(self.h, Backdrop::Opaque);
                 let _ = InvalidateRect(self.h, None, false);
             }
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                w as _,
-                h as _,
-                0,
-                0,
-                0,
-                h as _,
-                c.pixels.data().as_ptr().cast(),
-                &bmi,
-                DIB_RGB_COLORS,
-            );
+            surface::opaque(dc, &client, c.pixels.data());
         }
         if failed {
             self.failed_preview();
@@ -1932,7 +1922,6 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 let _ = InvalidateRect(h, None, false);
             }
         }
-        WM_TIMER if w.0==LEVEL_TIMER=>with_window(|window|window.meters()),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
         WM_TIMER if w.0==SIMULATION_TIMER=>with_window(|window|{
             if window.ui.simulation.is_none() || window.capture.is_some() {
@@ -2065,24 +2054,25 @@ pub fn run() -> Result<()> {
         });
         let mut msg = MSG::default();
         let timer = FrameTimer::new();
+        let mut frames = capture_studio::pacing::EditorClock::default();
         loop {
             // Check the deadline even under continuous mouse input. Never
             // hold WINDOW across PeekMessage or the wait (both can re-enter).
             with_window(|window| {
                 let now = std::time::Instant::now();
-                if let Some(missed) = window.preview.as_mut().and_then(|p| p.clock.take(now)) {
-                    window.preview_tick(missed);
+                if let Some(missed) =
+                    frames.take(now, window.preview.is_some(), window.meters_active)
+                {
+                    if window.preview.is_some() {
+                        window.preview_tick(missed);
+                    }
+                    if window.meters_active {
+                        window.meters();
+                    }
                 }
             });
             if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let mut wait = None;
-                with_window(|window| {
-                    wait = window
-                        .preview
-                        .as_ref()
-                        .map(|p| p.clock.wait(std::time::Instant::now()))
-                });
-                timer.wait(wait);
+                timer.wait(frames.wait(std::time::Instant::now()));
                 continue;
             }
             if msg.message == WM_QUIT {
