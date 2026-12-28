@@ -29,11 +29,11 @@ pub(super) struct Frame {
 }
 
 impl Feed {
-    pub(super) fn subscribe(&self, tracks: &[Track<Picture>]) {
+    pub(super) fn subscribe(&self, targets: impl Iterator<Item = Target>) {
         let mut frames = self.frames.lock().unwrap();
         frames.clear();
-        frames.extend(tracks.iter().map(|t| Frame {
-            target: t.target.clone(),
+        frames.extend(targets.map(|target| Frame {
+            target,
             texture: None,
             size: SizeInt32::default(),
             camera: false,
@@ -45,6 +45,9 @@ impl Feed {
     }
 
     pub fn publish(&self, tracks: &[Track<Option<Screen>>]) {
+        if !self.enabled.load(Relaxed) {
+            return;
+        }
         // Never block encoding on a slow paint. If the last change was missed,
         // refresh even a completely still window on the next poll.
         let Ok(mut frames) = self.frames.try_lock() else {
@@ -69,10 +72,13 @@ impl Frame {
         let Some(src) = &screen.texture else {
             return Ok(());
         };
-        if refresh || screen.presented() || self.texture.is_none() {
+        if refresh || screen.presented() || self.texture.is_none() || self.failed {
             unsafe {
                 let dev = src.GetDevice()?;
-                if self.texture.is_none() || self.size != screen.size {
+                if self.texture.is_none()
+                    || self.size != screen.size
+                    || self.camera != screen.video_device()
+                {
                     let mut desc = D3D11_TEXTURE2D_DESC::default();
                     src.GetDesc(&mut desc);
                     let mut td = crate::gpu::bgra_input_desc(desc.Width, desc.Height);
@@ -104,6 +110,75 @@ impl Frame {
             sprite.premultiply();
         }
         self.pointer = Some(next);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+    #[test]
+    fn capture_keeps_its_gpu_input_when_preview_skips_frames_and_reopens() -> Result<()> {
+        // Use the Windows software D3D device so CI needs no monitor or camera.
+        let mut dev = None;
+        let mut texture = None;
+        let dev = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                None,
+            )?;
+            let dev = dev.ok_or(E_FAIL)?;
+            dev.CreateTexture2D(
+                &crate::gpu::bgra_input_desc(64, 32),
+                None,
+                Some(&mut texture),
+            )?;
+            dev
+        };
+        let src = texture.ok_or(E_FAIL)?;
+        let feed = Feed::default();
+        let tracks = [Track {
+            target: Target::default(),
+            value: Some(Screen::still_frame(dev, src.clone())),
+            layers: vec![0, 1],
+        }];
+        for _ in 0..2 {
+            feed.subscribe(std::iter::once(Target::default()));
+            feed.enabled.store(true, Relaxed);
+            feed.publish(&tracks);
+            let mut frames = feed.frames.lock().unwrap();
+            let copy = frames[0].texture.clone().unwrap();
+            assert_ne!(copy, src);
+            assert!(std::mem::take(&mut frames[0].updated));
+            drop(frames);
+            feed.publish(&tracks);
+            let frames = feed.frames.lock().unwrap();
+            assert!(!frames[0].updated);
+            feed.publish(&tracks); // Editor busy, producer must not wait.
+            drop(frames);
+            feed.publish(&tracks);
+            let frames = feed.frames.lock().unwrap();
+            assert!(frames[0].updated);
+            assert_eq!(frames[0].texture.as_ref(), Some(&copy));
+            drop(frames);
+            feed.enabled.store(false, Relaxed);
+            feed.subscribe(std::iter::empty());
+            feed.publish(&tracks);
+            assert!(feed.frames.lock().unwrap().is_empty());
+            assert_eq!(
+                tracks[0].value.as_ref().unwrap().texture.as_ref(),
+                Some(&src)
+            );
+        }
         Ok(())
     }
 }

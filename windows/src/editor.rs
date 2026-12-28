@@ -503,7 +503,7 @@ impl Editor {
             return None;
         }
         let settings = match self.page {
-            Page::Studio => Settings::from_studio(&self.doc),
+            Page::Studio | Page::PreviewMenu(..) => Settings::from_studio(&self.doc),
             Page::Audio if self.testing_audio => {
                 let mut s = Settings::from_studio(self.draft.as_ref()?);
                 s.device &= self.audio_tab == 0;
@@ -1151,6 +1151,7 @@ impl Editor {
                 self.hits.clear();
                 self.hover = None;
                 self.focus = None;
+                return Effect::Persist;
             }
             Layout(vertical) => {
                 if !vertical {
@@ -1691,6 +1692,7 @@ impl Editor {
                         let label = rect(area.x, area.cy() - h / 2., area.w, h);
                         c.tint(label, 0x101212, 218);
                         let message = match other {
+                            VideoStatus::Failed(_) if self.live.is_some() => "Source unavailable",
                             VideoStatus::Failed(code)
                                 if input.kind.video_device() && code == 0x80070005u32 as i32 =>
                             {

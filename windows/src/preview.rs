@@ -190,7 +190,9 @@ impl Preview {
     }
 
     pub fn retry_failed(&mut self) {
-        self.tracks.retain(|t| t.value.screen.is_some());
+        if !self.is_live() {
+            self.tracks.retain(|t| t.value.screen.is_some());
+        }
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
@@ -220,7 +222,7 @@ impl Preview {
             picture
         });
         if let Some(feed) = &self.feed {
-            feed.subscribe(&self.tracks);
+            feed.subscribe(self.tracks.iter().map(|t| t.target.clone()));
         }
         for track in &self.tracks {
             for &i in &track.layers {
@@ -759,7 +761,7 @@ impl Drop for Preview {
     fn drop(&mut self) {
         if let Some(feed) = &self.feed {
             feed.enabled.store(false, Relaxed);
-            feed.subscribe(&[]);
+            feed.subscribe(std::iter::empty());
         }
         unsafe {
             let _ = self.target.SetRoot(None);

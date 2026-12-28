@@ -251,7 +251,7 @@ impl View<'_> {
         } else {
             Rect::default()
         };
-        if x - r.x > 142. {
+        if ui.live.is_none() && x - r.x > 142. {
             self.c.icon(Icon::Layers, r.x + 20., r.y + 29., 17., MUTED);
             self.c.fit_text(
                 rect(r.x + 36., r.y + 16., x - r.x - 50., 26.),
@@ -292,9 +292,8 @@ impl View<'_> {
         } else {
             c.fill(stage, 0x0d0e10);
             let name = match ui.preview {
-                Preview::Starting => "Opening preview…",
                 Preview::Failed => "Preview unavailable",
-                _ => "Preview paused",
+                _ => "Opening preview…",
             };
             c.icon(Icon::Layers, stage.cx(), stage.cy() - 28., 34., DIM);
             c.centre(
@@ -697,7 +696,12 @@ impl View<'_> {
             let meter = rect(r.x + 12., y + 15., r.w - 78., 7.);
             let track = rect(r.x + 12., y + 33., r.w - 24., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
-            self.c.meter(i, meter, peak, on && ui.page == Page::Studio);
+            self.c.meter(
+                i,
+                meter,
+                peak,
+                on && matches!(ui.page, Page::Studio | Page::PreviewMenu(..)),
+            );
             self.c.right(
                 r.r() - 8.,
                 meter.cy(),

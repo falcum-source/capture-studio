@@ -677,7 +677,10 @@ impl Window {
         if !self.ui.update_meters(peaks, missed) {
             return;
         }
-        if !matches!(self.ui.page, Page::Studio | Page::LiveAudio | Page::Audio) {
+        if !matches!(
+            self.ui.page,
+            Page::Studio | Page::PreviewMenu(..) | Page::LiveAudio | Page::Audio
+        ) {
             return;
         }
         let hwnd = self.input_window();
@@ -959,6 +962,7 @@ impl Window {
         let attempts = self.retries;
         let _ = KillTimer(self.h, REOPEN);
         self.preview = None;
+        self.ui.live_tiles = None;
         self.ui.preview = Preview::Failed;
         self.retries = attempts + 1;
         if let Some(&delay) = [400, 1200, 3000].get(attempts) {
@@ -1612,7 +1616,7 @@ impl Window {
             self.ui.audience.chat_preview.take();
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
         }
-        if old_page != self.ui.page {
+        if old_page != self.ui.page && !matches!(old_page, Page::PreviewMenu(..)) {
             if self.meter.is_some() {
                 self.stop_meter();
             }
