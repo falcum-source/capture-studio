@@ -1,51 +1,66 @@
-name: YouTube RTMPS connection check
+name: Windows RTMPS connection check
 on:
   push:
     branches: [fix/youtube-connection-check]
-permissions: {}
+permissions:
+  contents: read
 jobs:
   connect:
     runs-on: windows-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
-      - name: Check TLS, RTMP and connect only (no keys or media)
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the actual Rust client without publishing
+        working-directory: windows
         shell: python
         run: |
-          import os, socket, ssl, struct
-          host = 'a.rtmps.youtube.com'
-          with socket.create_connection((host,443), timeout=10) as tcp:
-              with ssl.create_default_context().wrap_socket(tcp, server_hostname=host) as s:
-                  print('Verified TLS', s.version())
-                  def read(n):
-                      b = b''
-                      while len(b) < n:
-                          chunk = s.recv(n-len(b))
-                          if not chunk: raise EOFError
-                          b += chunk
-                      return b
-                  c1 = bytes(8)+os.urandom(1528)
-                  s.sendall(b'\x03'+c1)
-                  assert read(1) == b'\x03'
-                  s1 = read(1536)
-                  s.sendall(s1[:4]+bytes(4)+s1[8:])
-                  s2 = read(1536)
-                  print('S2 echoes C1 random field:', s2[8:] == c1[8:])
-                  def raw(t): return struct.pack('>H', len(t))+t.encode()
-                  def string(t): return b'\x02'+raw(t)
-                  def number(n): return b'\x00'+struct.pack('>d', n)
-                  def send(ch,kind,payload):
-                      s.sendall(bytes([ch,0,0,0])+len(payload).to_bytes(3,'big')+bytes([kind])+bytes(4)+payload)
-                  send(2,1,struct.pack('>I',4096))
-                  body = string('connect')+number(1)+b'\x03'
-                  for k,v in [('app','live2'),('type','nonprivate'),('flashVer','FMLE/3.0 (compatible; Capture Studio)'),('tcUrl','rtmps://a.rtmps.youtube.com:443/live2')]:
-                      body += raw(k)+string(v)
-                  for k,v in [('capabilities',15),('audioCodecs',1024),('videoCodecs',128),('objectEncoding',0)]:
-                      body += raw(k)+number(v)
-                  send(3,20,body+b'\x00\x00\x09')
-                  response = b''
-                  while len(response)<32768 and b'_result' not in response and b'_error' not in response:
-                      data = s.recv(4096)
-                      if not data: break
-                      response += data
-                  print('control headers',response[:64].hex(), 'connected',b'_result' in response)
-                  assert b'_result' in response
+          from pathlib import Path
+          p = Path('src/rtmp/mod.rs')
+          src = p.read_text(encoding="utf-8")
+          connect = src[src.index("    wire.enlarge()?;"):src.index("    for (name, id)")]
+          create = src[src.index('    let mut a = Amf::command("createStream"'):src.index('    let mut a = Amf::command("publish"')]
+          assert 'target.key' not in connect+create
+          code = """
+          #[cfg(test)]
+          fn negotiate(wire: &mut Wire<impl Socket>, target: &Endpoint) -> io::Result<()> {
+              eprintln!("RTMP handshake complete");
+          """+connect+"""
+              eprintln!("connect accepted");
+          """+create+"""
+              eprintln!("created {id}");
+              Ok(())
+          }
+          #[test]
+          fn native_rtmps_check() {
+              let mut failed = false;
+              for server in ["rtmps://a.rtmps.youtube.com:443/live2", "rtmps://live.twitch.tv:443/app", "rtmps://ingest.global-contribute.live-video.net/app"] {
+                  eprintln!("Testing {server}");
+                  let target = Endpoint::new(server,"unused").unwrap();
+                  let stop = AtomicBool::new(false);
+                  let result = (|| -> io::Result<()> {
+                      let sock = Transport {
+                          tcp: target.socket(&stop)?, stop: &stop, published: &stop,
+                          deadline: Instant::now()+Duration::from_secs(12)
+                      };
+                      eprintln!("TCP connected");
+                      let mut tls = native_tls::TlsConnector::new().unwrap().connect(&target.host,sock)
+                          .map_err(|e| io::Error::other(e.to_string()))?;
+                      eprintln!("Verified TLS");
+                      wire::handshake(&mut tls)?;
+                      negotiate(&mut Wire::new(tls), &target)
+                  })();
+                  eprintln!("result {result:?}");
+                  failed |= result.is_err();
+              }
+              assert!(!failed);
+          }
+          """
+          p.write_text(src+code,encoding="utf-8")
+          q=Path('src/rtmp/wire.rs')
+          text=q.read_text(encoding="utf-8").replace('let name = data.get(3..3 + n)', 'eprintln!("command prefix {:02x?}", &data[..data.len().min(36)]); let name = data.get(3..3 + n)').replace('let fmt = tag >> 6;', 'let fmt = tag >> 6; eprintln!("chunk fmt={fmt} channel={id}");')
+          q.write_text(text,encoding="utf-8")
+      - name: Connect only
+        working-directory: windows
+        run: cargo test --locked --lib native_rtmps_check -- --nocapture
