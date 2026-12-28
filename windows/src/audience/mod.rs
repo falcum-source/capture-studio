@@ -428,7 +428,8 @@ impl Board {
             self.newest = None;
             Duration::ZERO
         };
-        let motion = Motion::at(style, &messages, elapsed, entering);
+        let motion =
+            Motion::at(style, &messages, elapsed, entering).with_expiry(style, &messages, now);
         let mut trailing = Vec::new();
         if motion.entering() {
             trailing.extend(visible.take(style.messages).cloned());

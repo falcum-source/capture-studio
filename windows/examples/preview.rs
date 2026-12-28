@@ -60,6 +60,12 @@ fn main() {
             Page::Audience(capture_studio::audience::Tab::ChatDesign),
         ),
         (
+            "chat-motion",
+            920,
+            560,
+            Page::Audience(capture_studio::audience::Tab::ChatDesign),
+        ),
+        (
             "chat",
             1180,
             720,
@@ -192,6 +198,10 @@ fn main() {
             );
         }
         ui.open(page);
+        if name == "chat-motion" {
+            ui.audience.chat_section = 5;
+            ui.doc.audience.chat_style.glass = true;
+        }
         if name == "webcam" {
             ui.source_list = capture_studio::editor::SourceList::Webcams;
             ui.targets = vec!["Integrated camera".into(), "USB camera".into()];
@@ -336,6 +346,10 @@ fn main() {
             c = Canvas::new(756, 512, 1.);
         }
         ui.render(&mut c);
+        if name == "chat-motion" {
+            ui.audience.chat_section = 0;
+            ui.doc.audience.chat_style.glass = false;
+        }
         if name == "simulation" {
             use capture_studio::panels::{Command, Panel};
             for p in [Panel::Chat, Panel::Events] {

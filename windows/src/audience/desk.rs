@@ -26,6 +26,7 @@ pub enum Command {
     ChatShuffle,
     ChatFont,
     ChatReset,
+    ChatReplay,
     ChatImport,
     SaveFilters,
     Newer,
@@ -173,7 +174,14 @@ impl Editor {
         let rule = &mut self.doc.audience.rules[n];
         match cmd {
             ChatSection(i) => {
-                self.audience.chat_section = i.min(6);
+                self.audience.chat_section = i.min(7);
+                return Effect::Redraw;
+            }
+            ChatReplay => {
+                self.audience
+                    .chat_preview
+                    .borrow_mut()
+                    .replay(&self.doc.audience.chat_style);
                 return Effect::Redraw;
             }
             ChatAdjust(field, delta) => self.doc.audience.chat_style.adjust(field, delta.signum()),

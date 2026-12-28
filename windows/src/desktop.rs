@@ -1994,7 +1994,7 @@ impl Window {
                     Action::Audience(Command::ChatSection(_) | Command::ChatReset)
                 )
             {
-                let filters = self.ui.audience.chat_section == 5;
+                let filters = self.ui.audience.chat_section == 6;
                 SendMessageW(
                     self.fields[Field::Name as usize],
                     EM_SETLIMITTEXT,

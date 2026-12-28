@@ -1005,6 +1005,7 @@ impl View<'_> {
                 "Names",
                 "Effects",
                 "Messages",
+                "Motion",
                 "Filtering",
                 "Import link",
             ],
@@ -1106,13 +1107,22 @@ impl View<'_> {
                 choice(self, 3, "Message limit", &s.messages.to_string(), Messages);
                 toggle(self, 4, "Centre lines", s.centre, Centre);
                 toggle(self, 5, "Newest message first", s.reverse, Reverse);
-                colour(self, 6, "Background", 4);
+                colour(
+                    self,
+                    6,
+                    if s.glass { "Glass tint" } else { "Background" },
+                    4,
+                );
                 choice(
                     self,
                     7,
-                    "Background opacity",
-                    &format!("{}%", s.opacity),
-                    Opacity,
+                    if s.glass {
+                        "Glass strength"
+                    } else {
+                        "Background opacity"
+                    },
+                    &format!("{}%", if s.glass { s.glass_opacity } else { s.opacity }),
+                    if s.glass { GlassOpacity } else { Opacity },
                 );
             }
             2 => {
@@ -1141,7 +1151,7 @@ impl View<'_> {
                 }
             }
             4 => {
-                toggle(self, 0, "Animate incoming messages", s.animate, Animate);
+                toggle(self, 0, "Animate messages", s.animate, Animate);
                 let timeout = chat::LIFETIMES[s.lifetime];
                 choice(
                     self,
@@ -1168,6 +1178,67 @@ impl View<'_> {
                 toggle(self, 7, "Show common chat bots", s.bots, Bots);
             }
             5 => {
+                use chat::{Direction as D, MessageEffect as M};
+                toggle(self, 0, "Animate messages", s.animate, Animate);
+                if s.animate {
+                    let effects = [M::SlideFade, M::Slide, M::Fade, M::Pop, M::Off];
+                    let directions = [D::Auto, D::Left, D::Right, D::Top, D::Bottom];
+                    for (i, label, side, effect, direction) in [
+                        (1, "Entrance", "From", s.entrance, s.from),
+                        (4, "Exit", "To", s.exit, s.to),
+                    ] {
+                        self.c.text(x + 6., row(i).cy(), label, 14., true, WHITE);
+                        self.segments(
+                            row(i + 1),
+                            &["Slide + fade", "Slide", "Fade", "Pop", "Off"],
+                            effects.iter().position(|&e| e == effect).unwrap(),
+                            |n| {
+                                cmd(Cmd::ChatAdjust(
+                                    if i == 1 {
+                                        Entrance(effects[n])
+                                    } else {
+                                        Exit(effects[n])
+                                    },
+                                    1,
+                                ))
+                            },
+                        );
+                        if effect.slides() {
+                            let b = row(i + 2);
+                            self.c.text(x + 6., b.cy(), side, 13., false, MUTED);
+                            self.segments(
+                                rect(x + 54., b.y, b.w - 54., b.h),
+                                &["Auto", "Left", "Right", "Top", "Bottom"],
+                                directions.iter().position(|&d| d == direction).unwrap(),
+                                |n| {
+                                    cmd(Cmd::ChatAdjust(
+                                        if i == 1 {
+                                            From(directions[n])
+                                        } else {
+                                            To(directions[n])
+                                        },
+                                        1,
+                                    ))
+                                },
+                            );
+                        }
+                    }
+                    self.button(
+                        row(7),
+                        Some(Icon::Replay),
+                        "Replay animation",
+                        cmd(Cmd::ChatReplay),
+                        true,
+                    );
+                } else {
+                    hint(
+                        self,
+                        1,
+                        "Turn on motion to choose entrance and exit styles.",
+                    );
+                }
+            }
+            6 => {
                 choice(self, 0, "Platform", chat::PLATFORMS[s.platform], Platform);
                 toggle(
                     self,
@@ -1226,9 +1297,14 @@ impl View<'_> {
         }
         let left = x + 428.;
         let w = r.r() - left;
-        self.c.text(left, y + 62., "Preview", 15., true, WHITE);
-        self.c
-            .right(r.r(), y + 62., "Sample chat", 12.5, false, MUTED);
+        self.c.text(left, y + 62., "Sample chat", 15., true, WHITE);
+        self.switch(
+            rect(r.r() - 112., y + 44., 112., 36.),
+            "Glass",
+            s.glass,
+            cmd(Cmd::ChatAdjust(Glass, 1)),
+            true,
+        );
         let stage = rect(
             left,
             y + 84.,
@@ -1269,6 +1345,8 @@ impl View<'_> {
             ui.message.as_str()
         } else if section == 2 {
             "Glow follows the colours of animated names. Choose your favourites under Effects."
+        } else if section == 5 {
+            "Auto follows the message order. Exit applies when a message times out or leaves a full overlay."
         } else if !ui.doc.audience_options().chat {
             "Add or show a Chat overlay under Sources to use this style."
         } else if audience::simulcast(&ui.doc) && !ui.doc.audience.overlay.simulcast {

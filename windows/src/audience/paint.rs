@@ -184,6 +184,10 @@ impl Display {
         if self.motion.active(&self.chat_style, &self.messages) {
             return Duration::ZERO;
         }
+        let idle = self
+            .chat_style
+            .exit_delay(&self.messages, now)
+            .map_or(idle, |delay| idle.min(delay));
         match self.alert_motion {
             AlertMotion::Enter(_) | AlertMotion::Exit(_) => Duration::ZERO,
             AlertMotion::Hold(until) => idle.min(until.saturating_duration_since(now)),
