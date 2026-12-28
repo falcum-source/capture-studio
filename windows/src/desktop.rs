@@ -1,6 +1,7 @@
 mod audience;
 mod browser;
 mod events;
+mod panels;
 mod settings;
 mod surface;
 use crate::{
@@ -20,9 +21,11 @@ use capture_studio::{
     obs::Pick,
     outputs::{Destination, SLOTS},
     pacing::EditorClock,
+    panels::{Command as PanelCommand, Panel, COUNT},
     record::{Repair, Repaired},
     studio::{valid_server, Feed, Studio, VideoSource},
     transform::Handle,
+    transition::{Snapshot, Switch, Transition},
     updates::{Command as Update, State as UpdateState},
 };
 use std::{cell::RefCell, fs, mem::size_of, path::PathBuf};
@@ -199,6 +202,8 @@ struct RepairJob {
 struct Window {
     h: HWND,
     settings: Option<settings::Dialog>,
+    panels: [Option<panels::Floating>; COUNT],
+    panel_drag: Option<panels::Dragging>,
     sessions: std::collections::HashMap<usize, (Target, Option<browser::Browser>)>,
     preview_sources: Vec<(usize, VideoSource)>,
     targets: Vec<Target>,
@@ -276,6 +281,8 @@ impl Window {
         Ok(Self {
             h,
             settings: None,
+            panels: Default::default(),
+            panel_drag: None,
             sessions: Default::default(),
             preview_sources: vec![],
             targets: vec![],
@@ -505,7 +512,7 @@ impl Window {
                 self.ui.repairing = Some(0);
                 self.ui
                     .notice("Creating a new MP4 beside the original…", false);
-                self.timer(GetForegroundWindow() == self.input_window());
+                self.timer(self.focused());
             }
         }
         self.redraw();
@@ -515,7 +522,7 @@ impl Window {
             return;
         };
         self.ui.repairing = None;
-        self.timer(GetForegroundWindow() == self.input_window());
+        self.timer(self.focused());
         use std::io::ErrorKind;
         match job
             .thread
@@ -599,7 +606,7 @@ impl Window {
                 self.sync_audience();
                 self.ui.open(Page::Studio);
                 self.tray(true);
-                self.timer(GetForegroundWindow() == self.input_window());
+                self.timer(self.focused());
                 if self.ui.doc.strong {
                     self.model();
                 }
@@ -729,14 +736,21 @@ impl Window {
         ) {
             return;
         }
-        let hwnd = self.input_window();
+        let detached = self.panels[Panel::Mixer as usize].as_mut().filter(|f| {
+            matches!(self.ui.page, Page::Studio | Page::PreviewMenu(..))
+                && IsWindowVisible(f.h).as_bool()
+        });
+        let hwnd = detached
+            .as_ref()
+            .map_or_else(|| self.settings.as_ref().map_or(self.h, |s| s.h), |f| f.h);
         // Pending paints own layout changes and will use the latest peaks.
         if GetUpdateRect(hwnd, None, false).as_bool() {
             return;
         }
-        let canvas = match &mut self.settings {
-            Some(dialog) => dialog.canvas.as_mut(),
-            None => self.canvas.as_mut(),
+        let canvas = match (&mut self.settings, detached) {
+            (Some(dialog), _) => dialog.canvas.as_mut(),
+            (_, Some(f)) => f.canvas.as_mut(),
+            _ => self.canvas.as_mut(),
         };
         let Some(c) = canvas else { return };
         let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
@@ -769,9 +783,7 @@ impl Window {
         }
     }
     unsafe fn tick(&mut self) {
-        if IsIconic(self.h).as_bool()
-            || (!self.background_status() && GetForegroundWindow() != self.input_window())
-        {
+        if IsIconic(self.h).as_bool() || (!self.background_status() && !self.focused()) {
             self.timer(false);
             return;
         }
@@ -923,6 +935,11 @@ impl Window {
             return;
         }
         let _ = InvalidateRect(self.input_window(), None, false);
+        for f in self.panels.iter().flatten() {
+            if IsWindowVisible(f.h).as_bool() {
+                let _ = InvalidateRect(f.h, None, false);
+            }
+        }
         if self.settings.is_some() && self.ui.page == Page::Appearance {
             let _ = InvalidateRect(self.h, None, false);
         }
@@ -977,6 +994,7 @@ impl Window {
             let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
             !main.is_invalid() && MonitorFromWindow(self.h, MONITOR_DEFAULTTONEAREST) == main
         };
+        self.sync_panel_visibility(force);
         let previous = self.ui.visibility;
         self.ui
             .visibility
@@ -1085,7 +1103,7 @@ impl Window {
                 return;
             }
         }
-        let focused = GetForegroundWindow() == self.input_window();
+        let focused = self.focused();
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -1129,7 +1147,7 @@ impl Window {
             self.preview = None;
             self.ui.preview = Preview::Paused;
         }
-        if changed {
+        if changed || self.preview.as_ref().is_some_and(|p| p.pending()) {
             self.preview_sources = self
                 .ui
                 .doc
@@ -1172,7 +1190,14 @@ impl Window {
         }
     }
     unsafe fn paint(&mut self, hwnd: HWND, dc: HDC) {
+        if let Some(panel) = self.panel_for(hwnd) {
+            self.paint_panel(panel, dc);
+            return;
+        }
         let settings = hwnd != self.h;
+        if settings && self.input_window() != hwnd {
+            return;
+        }
         let mut client = RECT::default();
         if GetClientRect(hwnd, &mut client).is_err() || IsIconic(self.h).as_bool() {
             return;
@@ -1266,6 +1291,9 @@ impl Window {
             let _ = InvalidateRect(self.h, None, false);
         } else if !settings && self.ui.preview == Preview::Visible {
             self.retries = 0;
+        }
+        if !settings {
+            self.sync_panels();
         }
         if hwnd == self.input_window() {
             self.sync_fields();
@@ -1522,6 +1550,11 @@ impl Window {
             String::new()
         };
         let simulating = self.ui.simulation.is_some();
+        // Preserve the outgoing artwork before select_scene replaces its image cache.
+        let before = (matches!(a, Action::SelectScene(i) if i != old_scene)
+            && self.ui.doc.transition != Transition::Cut
+            && (self.capture.is_some() || self.preview.is_some()))
+        .then(|| Snapshot::new(&self.ui));
         let effect = self.ui.action(a, &input);
         if simulating && self.ui.simulation.is_none() {
             self.end_simulation();
@@ -1585,6 +1618,10 @@ impl Window {
             }
             Effect::None => return,
             Effect::Persist => {
+                if matches!(a, Action::PanelCommand(_)) {
+                    self.sync_panels();
+                    self.timer(self.focused());
+                }
                 if self.meter.is_some()
                     && (old_scene != self.ui.doc.active
                         || matches!(
@@ -1599,8 +1636,20 @@ impl Window {
                     self.stop_meter();
                 }
                 if old_scene != self.ui.doc.active || matches!(a, Action::Visible(_)) {
+                    let mut switch = before.map(|previous| Switch {
+                        mode: self.ui.doc.transition,
+                        scenes: [previous, Snapshot::new(&self.ui)],
+                    });
                     if let Some(c) = &self.capture {
-                        if let Err(msg) = c.scene(&self.ui, self.plan()) {
+                        // Preview surfaces use premultiplied colours. Capture gets
+                        // its own straight-alpha artwork only when both are on.
+                        let capture_switch = if self.preview.is_some() {
+                            switch.clone()
+                        } else {
+                            switch.take()
+                        };
+                        if let Err(msg) = c.scene(&self.ui, self.plan(), capture_switch) {
+                            switch = None;
                             if matches!(a, Action::Visible(_)) {
                                 self.ui.reject_visibility();
                             } else {
@@ -1608,6 +1657,9 @@ impl Window {
                             }
                             self.ui.notice(&msg, true);
                         }
+                    }
+                    if let Some(preview) = &mut self.preview {
+                        preview.select(switch);
                     }
                 }
                 self.persist();
@@ -1640,13 +1692,16 @@ impl Window {
             Effect::Redraw => {}
         }
         self.sync_settings();
+        if self.ui.page != old_page {
+            self.sync_panels();
+        }
         if self.ui.preview_doc().vertical != old_vertical {
             let _ = InvalidateRect(self.h, None, false);
         }
         if old_page != self.ui.page
             && self.ui.draft.is_some()
             && self.ui.doc.tier > 0
-            && GetForegroundWindow() == self.input_window()
+            && self.focused()
             && SetTimer(self.h, NAV_TIMER, 24, None) != 0
         {
             self.ui.marker_started = Some(std::time::Instant::now());
@@ -1723,7 +1778,7 @@ impl Window {
                 || old_page == Page::Performance
                 || self.ui.page == Page::Performance
             {
-                self.timer(GetForegroundWindow() == self.input_window());
+                self.timer(self.focused());
                 if self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty() {
                     self.monitor.sample(&mut self.ui.performance);
                 }
@@ -1780,7 +1835,7 @@ impl Window {
             return;
         };
         if self.ui.listening.is_some() {
-            if GetForegroundWindow() == self.input_window() {
+            if self.focused() {
                 self.ui.assign(binding);
                 self.redraw();
             }
@@ -1826,9 +1881,15 @@ impl Window {
             self.persist();
         }
     }
-    unsafe fn key(&mut self, key: VIRTUAL_KEY) -> bool {
+    unsafe fn key(&mut self, panel: Option<Panel>, key: VIRTUAL_KEY) -> bool {
         if self.nudge_key != Some(key) {
             self.finish_nudge();
+        }
+        if self.panel_drag.is_some() {
+            if key == VK_ESCAPE {
+                self.cancel_panel_drag();
+            }
+            return true;
         }
         if self.ui.listening.is_some() {
             if key == VK_ESCAPE {
@@ -1865,7 +1926,7 @@ impl Window {
         match key {
             VK_ESCAPE if matches!(self.ui.drag, Some(Drag::SourceRow { .. })) => {
                 self.cancel_drag();
-                if GetCapture() == self.h {
+                if GetCapture() == self.h || self.panel_for(GetCapture()).is_some() {
                     let _ = ReleaseCapture();
                 }
             }
@@ -1881,10 +1942,11 @@ impl Window {
                         .unwrap();
                     self.ui.focus = Some(Action::Field(FIELDS[i]));
                 }
-                self.ui.next_focus(GetKeyState(VK_SHIFT.0 as i32) < 0);
+                self.ui
+                    .next_focus_in(panel, GetKeyState(VK_SHIFT.0 as i32) < 0);
                 if let Some(Action::Field(f)) = self.ui.focus {
                     let _ = SetFocus(self.fields[f as usize]);
-                } else {
+                } else if panel.is_none() {
                     let _ = SetFocus(self.input_window());
                 }
                 self.redraw();
@@ -1894,7 +1956,11 @@ impl Window {
             }
             _ if in_edit => return false,
             VK_RETURN | VK_SPACE => {
-                if let Some(action) = self.ui.focus.filter(|a| self.ui.area(*a).is_some()) {
+                if let Some(action) = self
+                    .ui
+                    .focus
+                    .filter(|a| self.ui.area_in(panel, *a).is_some())
+                {
                     self.act(action);
                 }
             }
@@ -1914,8 +1980,10 @@ impl Window {
                     };
                     *value = value.saturating_add_signed(delta).clamp(min, max);
                     self.redraw();
-                } else if let Some(Action::Gain(i)) =
-                    self.ui.focus.filter(|a| self.ui.area(*a).is_some())
+                } else if let Some(Action::Gain(i)) = self
+                    .ui
+                    .focus
+                    .filter(|a| self.ui.area_in(panel, *a).is_some())
                 {
                     if self.ui.testing_audio {
                         self.stop_meter();
@@ -1933,6 +2001,7 @@ impl Window {
         true
     }
     unsafe fn cancel_drag(&mut self) {
+        self.cancel_panel_drag();
         self.ui.pressed = None;
         if matches!(self.ui.drag, Some(Drag::SourceRow { .. })) {
             self.ui.drag = None;
@@ -1943,10 +2012,32 @@ impl Window {
         }
     }
 
-    unsafe fn mouse(&mut self, msg: u32, l: LPARAM) {
-        let x = (l.0 as i16) as f32 / self.scale;
-        let y = ((l.0 >> 16) as i16) as f32 / self.scale;
-        let hit = self.ui.hit(x, y);
+    unsafe fn mouse(&mut self, hwnd: HWND, msg: u32, l: LPARAM) {
+        if self.panel_drag.is_some() {
+            match msg {
+                WM_MOUSEMOVE => self.drag_panel(false),
+                WM_LBUTTONUP => self.drag_panel(true),
+                _ => (),
+            }
+            return;
+        }
+        let panel = self.panel_for(hwnd);
+        if panel.is_some() {
+            if matches!(self.ui.page, Page::Menu(_) | Page::PreviewMenu(..))
+                && msg == WM_LBUTTONDOWN
+            {
+                self.act(Action::Close);
+            }
+            if self.ui.page != Page::Studio {
+                return;
+            }
+        } else if hwnd != self.input_window() {
+            return;
+        }
+        let scale = self.panel_scale(panel);
+        let x = (l.0 as i16) as f32 / scale;
+        let y = ((l.0 >> 16) as i16) as f32 / scale;
+        let hit = self.ui.hit_in(panel, x, y);
         match msg {
             WM_RBUTTONUP => {
                 self.finish_nudge();
@@ -1959,22 +2050,28 @@ impl Window {
             WM_LBUTTONDOWN => {
                 self.finish_nudge();
                 self.ui.focus = None;
-                let _ = SetFocus(self.input_window());
+                let _ = SetFocus(hwnd);
                 if let Some(a) = hit {
+                    if let Action::PanelCommand(PanelCommand::Drag(p)) = a {
+                        self.ui.pressed = Some(a);
+                        self.begin_panel_drag(hwnd, p);
+                        return;
+                    }
                     if self.ui.testing_audio && matches!(a, Action::Gain(_)) {
                         self.stop_meter();
                     }
                     if let Action::Select(id) = a {
                         if GetKeyState(VK_SHIFT.0 as i32) < 0 {
-                            self.ui.shift_select(id, x, y);
+                            self.ui
+                                .shift_select(id, if panel.is_some() { -1. } else { x }, y);
                             self.redraw();
                             return;
                         }
                     }
                     self.ui.pressed = Some(a);
-                    if self.ui.press(a, x, y) {
+                    if self.ui.press_in(panel, a, x, y) {
                         self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
-                        SetCapture(self.input_window());
+                        SetCapture(hwnd);
                         if matches!(self.ui.drag, Some(Drag::SourceRow { .. }))
                             && self.ui.doc.scene().layers.len() > self.ui.rows
                         {
@@ -1984,7 +2081,7 @@ impl Window {
                     } else {
                         self.act(a);
                     }
-                } else if self.ui.page == Page::Studio {
+                } else if panel.is_none() && self.ui.page == Page::Studio {
                     self.ui.clear_selection();
                     self.redraw();
                 }
@@ -2003,7 +2100,7 @@ impl Window {
                         self.persist();
                     }
                 }
-                if GetCapture() == self.input_window() {
+                if GetCapture() == hwnd {
                     let _ = ReleaseCapture();
                 }
                 self.redraw();
@@ -2020,7 +2117,7 @@ impl Window {
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
-                        hwndTrack: self.input_window(),
+                        hwndTrack: hwnd,
                         ..Default::default()
                     });
                 }
@@ -2040,7 +2137,7 @@ fn with_window(f: impl FnOnce(&mut Window)) {
     });
 }
 
-// The editor, Settings, Chat and Events all share the same UI thread.
+// The editor, floating panels, Settings, Chat and Events share the same UI thread.
 unsafe fn default_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if matches!(
         msg,
@@ -2113,14 +2210,17 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let mut cursor = IDC_ARROW;
             if GetCursorPos(&mut pt).is_ok() && ScreenToClient(h, &mut pt).as_bool() {
                 with_window(|window| {
-                    let x = pt.x as f32 / window.scale;
-                    let y = pt.y as f32 / window.scale;
-                    cursor = match window.ui.hit(x, y) {
+                    let panel = window.panel_for(h);
+                    let scale = window.panel_scale(panel);
+                    let x = pt.x as f32 / scale;
+                    let y = pt.y as f32 / scale;
+                    cursor = match window.ui.hit_in(panel,x, y) {
+                        Some(Action::PanelCommand(PanelCommand::Drag(_))) => IDC_SIZEALL,
                         Some(Action::Resize(Handle::TopLeft | Handle::BottomRight)) => IDC_SIZENWSE,
                         Some(Action::Resize(Handle::TopRight | Handle::BottomLeft)) => IDC_SIZENESW,
                         Some(Action::Resize(Handle::Left | Handle::Right)) => IDC_SIZEWE,
                         Some(Action::Resize(Handle::Top | Handle::Bottom)) => IDC_SIZENS,
-                        Some(Action::Select(id)) if window.ui.stages.iter().any(|r| r.contains(x,y))
+                        Some(Action::Select(id)) if panel.is_none() && window.ui.stages.iter().any(|r| r.contains(x,y))
                             && window.ui.editable(id, window.ui.side).is_some() => IDC_SIZEALL,
                         Some(_) => IDC_HAND,
                         None => IDC_ARROW,
@@ -2133,7 +2233,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             return DefWindowProcW(h,msg,w,l);
         }
-        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
+        WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(h,msg,l)),
         WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
         WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
             with_window(|window| {
@@ -2318,8 +2418,10 @@ pub fn run() -> Result<()> {
                 let mut handled = false;
                 with_window(|window| {
                     let target = window.input_window();
-                    if msg.hwnd == target || IsChild(target, msg.hwnd).as_bool() {
-                        handled = window.key(VIRTUAL_KEY(msg.wParam.0 as u16));
+                    let panel = window.panel_for(msg.hwnd);
+                    if msg.hwnd == target || IsChild(target, msg.hwnd).as_bool() || panel.is_some()
+                    {
+                        handled = window.key(panel, VIRTUAL_KEY(msg.wParam.0 as u16));
                     }
                 });
                 if handled {

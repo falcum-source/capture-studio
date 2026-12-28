@@ -1,4 +1,4 @@
-# Capture Studio 0.1.38 for Windows
+# Capture Studio 0.1.39 for Windows
 
 - A visible **Chat overlay** now shows new Streamer.bot messages in the editor before you go live. Keep Streamer.bot open. No connection test is needed.
 - Close Audience or choose **End test** and chat keeps updating on both canvases. Your placement, filters and style stay the same.
