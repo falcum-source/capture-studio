@@ -1,0 +1,51 @@
+name: YouTube RTMPS connection check
+on:
+  push:
+    branches: [fix/youtube-connection-check]
+permissions: {}
+jobs:
+  connect:
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check TLS, RTMP and connect only (no keys or media)
+        shell: python
+        run: |
+          import os, socket, ssl, struct
+          host = 'a.rtmps.youtube.com'
+          with socket.create_connection((host,443), timeout=10) as tcp:
+              with ssl.create_default_context().wrap_socket(tcp, server_hostname=host) as s:
+                  print('Verified TLS', s.version())
+                  def read(n):
+                      b = b''
+                      while len(b) < n:
+                          chunk = s.recv(n-len(b))
+                          if not chunk: raise EOFError
+                          b += chunk
+                      return b
+                  c1 = bytes(8)+os.urandom(1528)
+                  s.sendall(b'\x03'+c1)
+                  assert read(1) == b'\x03'
+                  s1 = read(1536)
+                  s.sendall(s1[:4]+bytes(4)+s1[8:])
+                  s2 = read(1536)
+                  print('S2 echoes C1 random field:', s2[8:] == c1[8:])
+                  def raw(t): return struct.pack('>H', len(t))+t.encode()
+                  def string(t): return b'\x02'+raw(t)
+                  def number(n): return b'\x00'+struct.pack('>d', n)
+                  def send(ch,kind,payload):
+                      s.sendall(bytes([ch,0,0,0])+len(payload).to_bytes(3,'big')+bytes([kind])+bytes(4)+payload)
+                  send(2,1,struct.pack('>I',4096))
+                  body = string('connect')+number(1)+b'\x03'
+                  for k,v in [('app','live2'),('type','nonprivate'),('flashVer','FMLE/3.0 (compatible; Capture Studio)'),('tcUrl','rtmps://a.rtmps.youtube.com:443/live2')]:
+                      body += raw(k)+string(v)
+                  for k,v in [('capabilities',15),('audioCodecs',1024),('videoCodecs',128),('objectEncoding',0)]:
+                      body += raw(k)+number(v)
+                  send(3,20,body+b'\x00\x00\x09')
+                  response = b''
+                  while len(response)<32768 and b'_result' not in response and b'_error' not in response:
+                      data = s.recv(4096)
+                      if not data: break
+                      response += data
+                  print('control headers',response[:64].hex(), 'connected',b'_result' in response)
+                  assert b'_result' in response
