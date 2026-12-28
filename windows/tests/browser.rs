@@ -10,6 +10,53 @@ use capture_studio::{
 const FILE: &str = "file:///C:/Users/Test/Documents/Overlay%20Kit/banner.html?theme=light#live";
 
 #[test]
+fn local_html_reopens_by_default_but_web_pages_still_require_opt_in() {
+    let mut ui = Editor::new(Studio::default());
+    for (address, remember) in [
+        (r"D:\Média\100% #1\scene.HTM", true),
+        (FILE, true),
+        ("https://example.org/overlay.html?token=private", false),
+        ("http://localhost:9000/", false),
+    ] {
+        ui.action(Action::Browse(SourceList::Browser), "");
+        assert_eq!(ui.action(Action::Apply, address), Effect::OpenBrowser);
+        assert_eq!(ui.browser.remember, remember, "{address}");
+        ui.action(Action::Close, "");
+    }
+}
+
+#[test]
+fn reopen_switch_tracks_the_address_and_respects_manual_choices() {
+    let mut ui = Editor::new(Studio::default());
+    ui.action(Action::Browse(SourceList::Browser), "");
+    let path = r"C:\Overlays\live.html";
+    ui.browser.local = true;
+    ui.browser_address_changed(path);
+    assert!(ui.browser.remember);
+    let toggle = Action::Browser(BrowserAction::Remember);
+    ui.action(toggle, "");
+    ui.browser_address_changed(r"C:\Overlays\live.");
+    ui.browser_address_changed(path);
+    assert_eq!(ui.action(Action::Apply, path), Effect::OpenBrowser);
+    assert!(!ui.browser.remember);
+    let options = ui.browser.clone();
+    ui.action(Action::Close, "");
+
+    ui.open(Page::Browser);
+    ui.edit_browser(path, options);
+    ui.browser_address_changed(FILE);
+    assert!(!ui.browser.remember);
+    ui.action(toggle, "");
+    ui.action(Action::Browser(BrowserAction::Local), "");
+    let web = "https://example.org/live?token=private";
+    ui.browser_address_changed(web);
+    assert!(!ui.browser.remember);
+    ui.action(toggle, "");
+    assert_eq!(ui.action(Action::Apply, web), Effect::OpenBrowser);
+    assert!(ui.browser.remember);
+}
+
+#[test]
 fn obs_file_urls_work_in_the_url_box_and_local_mode() {
     let mut options = BrowserDraft::default();
     let page = options.validate(FILE).unwrap();

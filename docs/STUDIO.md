@@ -124,7 +124,7 @@ On first launch and when upgrading an older scene, the primary display appears a
 3. **Custom CSS** starts with a transparent body, no margin and hidden overflow. Clear the box to keep the page’s own styling. A page can still draw an opaque background. Choose **Add browser**, then place the layer above the video that should show through it.
 4. Use **⋯ → Change source** to edit the page or **⋯ → Refresh browser** to reload it. **Refresh when shown** restarts an overlay when it becomes visible again, including after switching scenes. **Pause when hidden** mutes the page and asks WebView2 to suspend it. **Mute page audio** keeps it silent even when visible.
 
-**Reopen on startup** is off by default. Turn it on for trusted pages you want to load automatically. Windows protects the saved address, CSS and options for your Windows account. WebView2 maintains its own browsing data. If a file moves, choose **Change source** and browse to its new location.
+**Reopen on startup** is on by default for local HTML files and off for HTTP and HTTPS pages. Turn it off for a file you only want to use this session. Windows protects the saved address, CSS and options for your Windows account. WebView2 maintains its own browsing data. If a file moves or an older version forgot it, choose **⋯ → Change source**, select the file again and click **Apply**.
 
 Use files on a local drive. Network shares, URLs with embedded usernames or passwords, pop-ups, downloads, camera and microphone requests are blocked. A web page cannot switch the source to a local file. If an overlay needs a web server for modules or data requests, use the HTTP address supplied by its server. OBS plugins and the OBS scripting API are separate from web overlays.
 
