@@ -77,52 +77,62 @@ pub(in crate::desktop) fn read(device: &str) -> Option<(String, BrowserDraft)> {
 }
 
 #[test]
-fn local_html_survives_a_studio_restart_without_storing_the_path_in_plain_text() {
+fn browser_sources_survive_a_studio_restart_without_saving_plain_text() {
     use capture_studio::{
         editor::{Action, Editor, Effect, SourceList},
         studio::{Studio, VideoSource},
     };
 
-    let address = r"C:\Overlays\100% #1\Live banner.html";
-    let mut ui = Editor::new(Studio::default());
-    ui.action(Action::Browse(SourceList::Browser), "");
-    ui.browser.local = true;
-    ui.browser_address_changed(address);
-    ui.browser.css = "body { color: lime; }".into();
-    assert_eq!(ui.action(Action::Apply, address), Effect::OpenBrowser);
-    let device = save(address, &ui.browser).unwrap();
-    assert!(ui.select_target(VideoSource {
-        kind: SourceList::Browser,
-        device,
-        name: String::new(),
-        session: Some((1, "Browser · Live banner.html".into())),
-    }));
+    for (address, local) in [
+        (r"C:\Overlays\100% #1\Live banner.html", true),
+        ("https://example.org/overlay.html?token=private#live", false),
+        ("http://localhost:9000/widget", false),
+    ] {
+        let mut ui = Editor::new(Studio::default());
+        ui.action(Action::Browse(SourceList::Browser), "");
+        ui.browser.local = local;
+        ui.browser.mute = true;
+        ui.browser.width = "1920".into();
+        ui.browser.css = "body { color: lime; }".into();
+        assert_eq!(ui.action(Action::Apply, address), Effect::OpenBrowser);
+        let device = save(address, &ui.browser).unwrap();
+        assert!(ui.select_target(VideoSource {
+            kind: SourceList::Browser,
+            device,
+            name: String::new(),
+            session: Some((1, "Browser · session label".into())),
+        }));
 
-    let json = serde_json::to_string(&ui.doc).unwrap();
-    assert!(!json.contains("Live banner.html") && !json.contains("color: lime"));
-    let doc = Studio::read(&json, || 0);
-    let source = doc.scene().layers[0].video().unwrap();
-    assert!(source.session.is_none());
-    let (page, restored) = read(&source.device).unwrap();
-    assert_eq!(page, address);
-    assert!(restored.local && restored.remember);
-    assert_eq!(restored.css, "body { color: lime; }");
+        let json = serde_json::to_string(&ui.doc).unwrap();
+        for private in [
+            "Live banner.html",
+            "token=private",
+            "localhost:",
+            "color: lime",
+            "session label",
+        ] {
+            assert!(!json.contains(private));
+        }
+        let doc = Studio::read(&json, || 0);
+        let source = doc.scene().layers[0].video().unwrap();
+        assert!(source.session.is_none());
+        let (page, restored) = read(&source.device).unwrap();
+        assert_eq!(page, address);
+        assert_eq!(restored.local, local);
+        assert!(restored.mute && restored.remember);
+        assert_eq!(restored.width, "1920");
+        assert_eq!(restored.css, "body { color: lime; }");
+    }
 }
 
 #[test]
-fn web_pages_are_opt_in_and_windows_restores_the_original_settings() {
+fn session_only_pages_leave_no_saved_link() {
     let address = "https://example.org/overlay.html?token=private";
-    let mut options = BrowserDraft::default();
+    let options = BrowserDraft {
+        remember: false,
+        ..BrowserDraft::default()
+    };
     assert_eq!(save(address, &options).unwrap(), "");
+    assert!(read("").is_none());
     assert!(read(address).is_none());
-    options.remember = true;
-    options.mute = true;
-    options.width = "1920".into();
-    let protected = save(address, &options).unwrap();
-    assert!(!protected.contains("overlay.html") && !protected.contains("token="));
-    let (page, restored) = read(&protected).unwrap();
-    assert_eq!(page, address);
-    assert!(restored.mute && restored.remember);
-    assert_eq!(restored.width, "1920");
-    assert_eq!(restored.css, options.css);
 }
