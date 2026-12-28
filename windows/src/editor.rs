@@ -1924,16 +1924,18 @@ impl Editor {
                     c.style = style;
                     return frame;
                 }
-                let icon = if feed == Feed::Chat {
-                    Icon::Chat
-                } else {
-                    Icon::Heart
-                };
                 if feed == Feed::Alerts {
-                    c.tint(area, 0x101210, 225);
+                    c.oriented_image(
+                        crate::audience::glass::placeholder(),
+                        frame.full,
+                        area,
+                        pos.orientation,
+                    );
+                    c.style = style;
+                    return frame;
                 }
                 let size = (area.h * 0.52).min(18.).min(area.w / 4.);
-                c.icon(icon, area.x + size, area.cy(), size, ACCENT);
+                c.icon(Icon::Chat, area.x + size, area.cy(), size, ACCENT);
                 c.fit_text(
                     rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
                     feed.label(),

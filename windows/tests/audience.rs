@@ -306,7 +306,12 @@ fn live_chat_and_alerts_use_different_textures_and_canvas_positions() {
     let display = b.display(options, false, Instant::now()).unwrap();
     let tiles = Tiles::new(&display, None);
     assert_eq!(tiles.chat.as_ref().unwrap().bitmap.height(), 78);
-    assert_eq!(tiles.alerts.as_ref().unwrap().bitmap.height(), 80);
+    let alert = &tiles.alerts.as_ref().unwrap().bitmap;
+    assert_eq!((alert.width(), alert.height()), (1200, 160));
+    assert_eq!(
+        alert.width() as f32 / alert.height() as f32,
+        Feed::Alerts.aspect()
+    );
     for (w, h) in [(720, 1280), (1280, 720)] {
         let side = (w < h) as usize;
         let bounds = |feed: Feed, anchor| {
