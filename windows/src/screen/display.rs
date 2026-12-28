@@ -1,7 +1,7 @@
 //! Use the adapter driving the monitor for idle preview. During recording
 //! the encoder chooses the adapter, so a different one may own the monitor.
 use super::{CursorMode, Pointer, Target};
-use crate::display_access::{classify_update, Update};
+use crate::display_access::{classify_update, damage, direct_preview, Update};
 use windows::{
     core::{Interface, Result},
     Graphics::SizeInt32,
@@ -112,7 +112,11 @@ unsafe fn device(adapter: &IDXGIAdapter1, flags: D3D11_CREATE_DEVICE_FLAG) -> Re
 pub(super) struct Desktop {
     frames: IDXGIOutputDuplication,
     context: ID3D11DeviceContext,
-    pub image: ID3D11Texture2D,
+    // Direct previews borrow the acquired surface only until the compositor
+    // has submitted its copy. Other consumers own a reusable texture.
+    pub image: Option<ID3D11Texture2D>,
+    direct: bool,
+    pub dirty: Option<RECT>,
     pub size: SizeInt32,
     has_image: bool,
     bounds: RECT,
@@ -120,7 +124,12 @@ pub(super) struct Desktop {
     pub presented: bool,
 }
 impl Desktop {
-    pub fn new(device: &ID3D11Device, target: &Target, cursor: CursorMode) -> Result<Self> {
+    pub fn new(
+        device: &ID3D11Device,
+        target: &Target,
+        cursor: CursorMode,
+        preview_lines: Option<u32>,
+    ) -> Result<Self> {
         unsafe {
             let monitor = target.display().ok_or(E_INVALIDARG)?;
             let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
@@ -142,29 +151,27 @@ impl Desktop {
             {
                 return Err(E_NOTIMPL.into());
             }
+            let direct = direct_preview(preview_lines, mode.Height);
             let mut image = None;
-            device.CreateTexture2D(
-                &D3D11_TEXTURE2D_DESC {
-                    Width: mode.Width,
-                    Height: mode.Height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: mode.Format,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
+            if !direct {
+                device.CreateTexture2D(
+                    &D3D11_TEXTURE2D_DESC {
+                        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+                        ..crate::gpu::bgra_input_desc(mode.Width, mode.Height)
                     },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
-                    ..Default::default()
-                },
-                None,
-                Some(&mut image),
-            )?;
+                    None,
+                    Some(&mut image),
+                )?;
+                if image.is_none() {
+                    return Err(E_FAIL.into());
+                }
+            }
             Ok(Self {
                 frames,
                 context: device.GetImmediateContext()?,
-                image: image.ok_or(E_FAIL)?,
+                image,
+                direct,
+                dirty: None,
                 size: SizeInt32 {
                     Width: mode.Width as i32,
                     Height: mode.Height as i32,
@@ -176,8 +183,45 @@ impl Desktop {
             })
         }
     }
+    unsafe fn dirty_rect(&self, bytes: u32) -> Option<RECT> {
+        // The metadata total includes move rectangles. A mismatch means
+        // scrolling or incomplete data, so refresh the entire image.
+        let stride = std::mem::size_of::<RECT>() as u32;
+        if !self.has_image || bytes == 0 || bytes > 64 * stride || !bytes.is_multiple_of(stride) {
+            return None;
+        }
+        let mut rects = [RECT::default(); 64];
+        let mut written = 0;
+        self.frames
+            .GetFrameDirtyRects(bytes, rects.as_mut_ptr(), &mut written)
+            .ok()?;
+        if written != bytes {
+            return None;
+        }
+        let [left, top, right, bottom] = damage(
+            [self.size.Width, self.size.Height],
+            rects[..(bytes / stride) as usize]
+                .iter()
+                .map(|r| [r.left, r.top, r.right, r.bottom]),
+        )?;
+        Some(RECT {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+
+    pub fn release_preview(&mut self) -> Result<()> {
+        if self.direct && self.image.take().is_some() {
+            unsafe { self.frames.ReleaseFrame()? };
+        }
+        Ok(())
+    }
+
     pub fn acquire(&mut self) -> Result<bool> {
         self.presented = false;
+        self.dirty = None;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         unsafe {
@@ -192,8 +236,6 @@ impl Desktop {
                 }
                 return Err(e);
             }
-            // Duplication invalidates its surface on ReleaseFrame. Retain one
-            // GPU texture across idle ticks for keyframes and scene switches.
             let update = (|| -> Result<bool> {
                 let moved = self.pointer.as_mut().is_some_and(|p| {
                     p.update(&self.frames, &info, &self.context, self.bounds, self.size)
@@ -204,13 +246,27 @@ impl Desktop {
                     Update::Image => {}
                 }
                 let src: ID3D11Texture2D = resource.ok_or(E_FAIL)?.cast()?;
-                self.context.CopyResource(&self.image, &src);
+                if self.direct {
+                    self.dirty = self.dirty_rect(info.TotalMetadataBufferSize);
+                    self.image = Some(src);
+                } else {
+                    self.context
+                        .CopyResource(self.image.as_ref().ok_or(E_FAIL)?, &src);
+                }
                 self.has_image = true;
                 self.presented = true;
                 Ok(true)
             })();
-            self.frames.ReleaseFrame()?;
+            if !self.direct || !self.presented {
+                self.frames.ReleaseFrame()?;
+            }
             update
         }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // A failed surface update can tear down the reader mid-frame.
+        let _ = self.release_preview();
     }
 }

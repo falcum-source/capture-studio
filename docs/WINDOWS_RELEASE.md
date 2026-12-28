@@ -1,4 +1,10 @@
-# Capture Studio 0.1.54 for Windows
+# Capture Studio 0.1.55 for Windows
+
+- At source resolution, display preview on supported GPUs skips an extra full-frame copy and updates smaller areas when possible. The preview still targets 60 fps. Stream and recording quality settings stay the same.
+- The studio does less work when switching apps, updating multiple audio meters or showing a scene with only static artwork.
+- **Performance → Save text report** now separates current activity from past captures. It counts pauses of at least 50 ms and shows how long preview polling and window painting took.
+
+### Also included from 0.1.54
 
 - The editor stays frosted when you switch apps or open Settings. You can still see movement behind the blur. The Windows title bar changes shade to show which window has focus.
 - If you already use **Frosted**, keep your current settings. To turn it on, open **Settings → Appearance**, raise **Transparency** above 0% and choose **Frosted → Yes**. On supported Windows 11 systems, turn on **Transparency effects** and turn off energy saver to see the blur.
