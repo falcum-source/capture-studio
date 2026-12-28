@@ -1351,3 +1351,231 @@ fn designer_animation_is_confined_to_its_dirty_rectangle_and_sleeps_for_static_n
     ui.render(&mut canvas);
     assert!(!ui.audience.chat_preview.borrow().animated());
 }
+
+#[test]
+fn glass_and_motion_choices_survive_reload_and_replay_stays_local() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action::Audience, Editor, Effect, Page},
+        studio::Studio,
+    };
+    use chat::{Control::*, Direction::*, MessageEffect::*};
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.open(Page::Audience(Tab::ChatDesign));
+    ui.doc.audience.chat_style.effect = 0;
+    let click = |ui: &mut Editor, cmd| {
+        let a = Audience(cmd);
+        let b = ui.area(a).unwrap_or_else(|| panic!("{cmd:?}"));
+        assert_eq!(ui.hit(b.cx(), b.cy()), Some(a));
+        ui.action(a, "")
+    };
+    for (section, changes) in [
+        (1, vec![(Glass, 1), (GlassOpacity, -1)]),
+        (
+            5,
+            vec![
+                (Entrance(Slide), 1),
+                (From(Right), 1),
+                (To(Top), 1),
+                (Exit(Fade), 1),
+            ],
+        ),
+    ] {
+        ui.render(&mut c);
+        assert_eq!(
+            click(&mut ui, Command::ChatSection(section)),
+            Effect::Redraw
+        );
+        for (field, delta) in changes {
+            ui.render(&mut c);
+            assert_eq!(
+                click(&mut ui, Command::ChatAdjust(field, delta)),
+                Effect::Persist
+            );
+        }
+    }
+    ui.render(&mut c);
+    assert!(ui.area(Audience(Command::ChatAdjust(To(Top), 1))).is_none());
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    let s = Studio::read(&saved, || panic!()).audience.chat_style;
+    assert!(s.glass);
+    assert_eq!(s.glass_opacity, 90);
+    assert_eq!(
+        (s.entrance, s.from, s.exit, s.to),
+        (Slide, Right, Fade, Top)
+    );
+    assert!(!ui.audience.chat_preview.borrow().animated());
+    assert_eq!(click(&mut ui, Command::ChatReplay), Effect::Redraw);
+    ui.render(&mut c);
+    assert!(ui.audience.chat_preview.borrow().animated());
+    assert_eq!(serde_json::to_string(&ui.doc).unwrap(), saved);
+    assert!(ui.audience.board.lock().unwrap().chat.is_empty());
+
+    let old: chat::ChatStyle = serde_json::from_value(json!({"animate":false})).unwrap();
+    assert!(!old.glass && !old.animate);
+    assert_eq!(
+        (old.entrance, old.exit, old.from, old.to),
+        (SlideFade, SlideFade, Auto, Auto)
+    );
+}
+
+#[test]
+fn glass_wraps_the_message_without_tinting_the_canvas_or_painting_over_type() {
+    let mut s = chat::ChatStyle {
+        glass: true,
+        opacity: 100,
+        ..Default::default()
+    };
+    let lines = [entry_line("subscriber", "One more run!")];
+    let mut renderer = chat::ChatRenderer::default();
+    let mut render = |style: &chat::ChatStyle, lines: &[LineRef]| {
+        renderer.paint(style, lines, chat::Motion::default())
+    };
+    let glass = render(&s, &lines);
+    let alpha = |p: &tiny_skia::Pixmap, x: u32| {
+        p.data()[((p.height() / 2 * chat::WIDTH + x) * 4 + 3) as usize]
+    };
+    assert!(alpha(&glass, 20) > 160);
+    assert_eq!(alpha(&glass, chat::WIDTH - 20), 0);
+    assert_eq!(glass.data()[3], 0);
+    s.glass_opacity = 50;
+    let dim = render(&s, &lines);
+    assert!((alpha(&glass, 20) as i32 - 2 * alpha(&dim, 20) as i32).abs() <= 2);
+    assert!(dim.data().chunks_exact(4).any(|p| p == [255; 4]));
+    assert!(dim
+        .data()
+        .chunks_exact(4)
+        .all(|p| p[..3].iter().all(|v| *v <= p[3])));
+    s.centre = true;
+    let centred = render(&s, &lines);
+    assert_eq!(alpha(&centred, 20), 0);
+    assert!(alpha(&centred, chat::WIDTH / 2) > 80);
+    let wrapped = render(&s, &[entry_line("b", &"long text ".repeat(100))]);
+    assert!(wrapped.height() > glass.height() && wrapped.height() <= chat::HEIGHT);
+    s.glass = false;
+    assert_eq!(alpha(&render(&s, &lines), 20), 255);
+}
+
+fn peak_alpha(image: &tiny_skia::Pixmap) -> u8 {
+    image.data().chunks_exact(4).map(|p| p[3]).max().unwrap()
+}
+
+#[test]
+fn slides_respect_all_four_sides_and_fade_and_pop_ease_without_a_slide() {
+    use chat::{Direction::*, MessageEffect::*};
+    let lines = [entry_line("a", "Chat")];
+    let mut renderer = chat::ChatRenderer::default();
+    let mut frame = |entrance, from, step| {
+        let s = chat::ChatStyle {
+            glass: true,
+            centre: true,
+            entrance,
+            from,
+            ..Default::default()
+        };
+        let t = chat::ENTRY_DURATION * step / 20;
+        renderer.paint(&s, &lines, chat::Motion::at(&s, &lines, t, t))
+    };
+    let bounds = |img: &tiny_skia::Pixmap| {
+        let (mut l, mut r) = (chat::WIDTH, 0);
+        for (i, p) in img.data().chunks_exact(4).enumerate() {
+            if p[3] > 4 {
+                let x = i as u32 % chat::WIDTH;
+                l = l.min(x);
+                r = r.max(x);
+            }
+        }
+        (l, r)
+    };
+    let still = frame(Off, Auto, 0);
+    let (l, r) = bounds(&still);
+    for side in [Left, Right, Top, Bottom] {
+        assert_eq!(peak_alpha(&frame(Slide, side, 0)), 0);
+        let mid = frame(Slide, side, 10);
+        assert!(peak_alpha(&mid) > 230);
+        match side {
+            Left => assert!(bounds(&mid).1 < l),
+            Right => assert!(bounds(&mid).0 > r),
+            Top => assert!(centre_of_ink(&mid) < centre_of_ink(&still) - 10.),
+            Bottom => assert!(centre_of_ink(&mid) > centre_of_ink(&still) + 10.),
+            Auto => unreachable!(),
+        }
+        assert!(frame(Slide, side, 20) == still);
+    }
+    for effect in [Fade, Pop] {
+        let a = [0, 5, 10, 15, 20].map(|i| peak_alpha(&frame(effect, Right, i)));
+        assert_eq!(a, [0, 40, 128, 215, 255]);
+        let (left, right) = bounds(&frame(effect, Right, 10));
+        assert_eq!(right - left < r - l - 8, effect == Pop);
+        assert!((left + right).abs_diff(l + r) <= 2);
+    }
+}
+
+#[test]
+fn timed_chat_eases_out_at_the_deadline_and_sleeps_during_the_hold() {
+    let mut s = Settings::default();
+    s.overlay.chat = true;
+    s.chat_style.glass = true;
+    s.chat_style.lifetime = 1;
+    s.chat_style.exit = chat::MessageEffect::Fade;
+    let mut board = Board::default();
+    board.apply(viewer("a", "Good night!"));
+    let start = Instant::now();
+    board.configured_display(&s, false, start).unwrap();
+    let mut frame = |now| {
+        let d = board.configured_display(&s, false, now)?;
+        let wait = d.next_frame(now, Duration::from_secs(10));
+        Some((peak_alpha(&Tiles::new(&d, None).chat.unwrap().bitmap), wait))
+    };
+    let hold = start + Duration::from_secs(1);
+    let (alpha, wait) = frame(hold).unwrap();
+    assert_eq!(alpha, 255);
+    assert!((Duration::from_secs(3)..Duration::from_secs(4)).contains(&wait));
+    let end = hold + wait + chat::ENTRY_DURATION;
+    for (step, alpha) in [(1, 215), (2, 128), (3, 40)] {
+        let (actual, wait) = frame(hold + wait + chat::ENTRY_DURATION * step / 4).unwrap();
+        assert!(actual.abs_diff(alpha) <= 1);
+        assert!(wait.is_zero());
+    }
+    assert!(frame(end).is_none());
+    assert_eq!(board.chat.len(), 1);
+    s.chat_style.animate = false;
+    let d = board
+        .configured_display(&s, false, end - Duration::from_millis(50))
+        .unwrap();
+    assert!(!d.motion.active(&s.chat_style, &d.messages));
+    assert_eq!(peak_alpha(&Tiles::new(&d, None).chat.unwrap().bitmap), 255);
+}
+
+#[test]
+fn an_arrival_does_not_restart_the_fade_of_a_timed_outgoing_row() {
+    let mut s = Settings::default();
+    s.overlay.chat = true;
+    s.chat_style.messages = 1;
+    s.chat_style.names = false;
+    s.chat_style.lifetime = 1;
+    s.chat_style.exit = chat::MessageEffect::Fade;
+    let mut board = Board::default();
+    board.apply(viewer("a", "Leaving"));
+    let start = Instant::now();
+    board.configured_display(&s, false, start).unwrap();
+    let hold = start + Duration::from_secs(1);
+    let d = board.configured_display(&s, false, hold).unwrap();
+    let midway = hold + d.next_frame(hold, Duration::from_secs(10)) + chat::ENTRY_DURATION / 2;
+    let mut renderer = chat::ChatRenderer::default();
+    let mut draw = |board: &mut Board, now| {
+        let d = board.configured_display(&s, false, now).unwrap();
+        Tiles::render(&d, None, &mut renderer).chat.unwrap().bitmap
+    };
+    let before = draw(&mut board, midway);
+    assert!(peak_alpha(&before).abs_diff(128) <= 1);
+    board.apply(Event::Message((*entry_line("b", "")).clone()));
+    assert!(draw(&mut board, midway) == before);
+    assert!(peak_alpha(&draw(&mut board, midway + chat::ENTRY_DURATION / 4)).abs_diff(40) <= 1);
+    board.apply(Event::Remove(0, "a".into()));
+    assert_eq!(
+        peak_alpha(&draw(&mut board, midway + Duration::from_millis(90))),
+        0
+    );
+}

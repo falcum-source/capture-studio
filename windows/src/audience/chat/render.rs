@@ -595,6 +595,7 @@ struct Slide {
     target: Option<i32>,
     moves: Vec<(Duration, i32)>,
     entered: Option<Duration>,
+    stagger: bool,
     leaving: Option<Duration>,
 }
 
@@ -617,19 +618,38 @@ impl Slide {
         }
     }
 
-    fn sample(&self, now: Duration) -> (f32, f32, f32) {
-        let progress = |start| ease(now.saturating_sub(start));
+    fn sample(&self, now: Duration, style: &ChatStyle) -> (f32, f32, f32) {
+        // Make room before a fade, pop or side entrance so the new text
+        // doesn't cover the previous line. Each curve still starts and ends
+        // at rest, and each arrival keeps its own clock during a burst.
+        let auto = follows_stack(style.entrance, style.from);
+        let progress = |start| {
+            let age = now.saturating_sub(start);
+            ease(if auto { age } else { age * 4 / 3 })
+        };
         let y = self
             .moves
             .iter()
             .fold(self.target.unwrap() as f32, |y, &(t, delta)| {
                 y + delta as f32 * (1. - progress(t))
             });
-        (
-            y,
-            1. - self.entered.map_or(1., progress),
-            self.leaving.map_or(0., progress),
-        )
+        let entering = self.entered.map_or(0., |start| {
+            let age = now.saturating_sub(start);
+            1. - ease(if self.stagger {
+                age.saturating_sub(ENTRY_DURATION / 3) * 3 / 2
+            } else {
+                age
+            })
+        });
+        let leaving = self.leaving.map_or(0., |start| {
+            let age = now.saturating_sub(start);
+            ease(if follows_stack(style.exit, style.to) {
+                age
+            } else {
+                age * 3 / 2
+            })
+        });
+        (y, entering, leaving)
     }
 }
 
@@ -705,7 +725,7 @@ impl Layer {
     fn draw(&self, bitmap: &mut Pixmap, style: &ChatStyle, motion: Motion, line: &Line) {
         let (top, entering, scrolling) = motion.entry.map_or_else(
             || (self.slide.target.unwrap() as f32, 0., 0.),
-            |(now, _)| self.slide.sample(now),
+            |(now, _)| self.slide.sample(now, style),
         );
         let top = bitmap.height() as f32 + top;
         let mut pose = Pose {
@@ -724,18 +744,17 @@ impl Layer {
         } else {
             direction(style.from, style.reverse)
         };
-        let to = if self.slide.leaving.is_some() && follows_stack(style.exit, style.to) {
+        let expiring = motion.leaving(style, line);
+        let to = if self.slide.leaving.is_some()
+            && expiring == 0.
+            && follows_stack(style.exit, style.to)
+        {
             Direction::Auto
         } else {
             direction(style.to, !style.reverse)
         };
         pose.apply(style.entrance, from, entering, self);
-        pose.apply(
-            style.exit,
-            to,
-            scrolling.max(motion.leaving(style, line)),
-            self,
-        );
+        pose.apply(style.exit, to, scrolling.max(expiring), self);
         let Pose {
             x,
             y,
@@ -779,12 +798,7 @@ impl Layer {
         let horizontal = ((x - x.floor()) * 256.).round() as u16;
         // A vertical slide enters through the edge of its own row. Never
         // draw the message over a neighbour when it comes from the far side.
-        let clip = (entering > 0.
-            && style.entrance.slides()
-            && matches!(from, Direction::Top | Direction::Bottom))
-            || ((scrolling > 0. || motion.leaving(style, line) > 0.)
-                && style.exit.slides()
-                && matches!(to, Direction::Top | Direction::Bottom));
+        let clip = y != top;
         let fraction = ((y - y.floor()) * 256.).round() as u16;
         let gain = (opacity * 256.).round() as u16;
         let zero = [0u8; STRIDE];
@@ -792,6 +806,7 @@ impl Layer {
         let mut above = &zero;
         let rows = source.data().as_chunks::<STRIDE>().0;
         let output = bitmap.data_mut().as_chunks_mut::<STRIDE>().0;
+        let skip = (dx.unsigned_abs().min(WIDTH) * 4) as usize;
         for (i, row) in rows.iter().chain([&zero]).enumerate() {
             let dest_y = base + i as i32;
             if clip
@@ -816,7 +831,6 @@ impl Layer {
                             >> 8) as u8;
                     }
                 }
-                let skip = (dx.unsigned_abs().min(WIDTH) * 4) as usize;
                 if dx < 0 {
                     over(dst, &mixed[skip..]);
                 } else {
@@ -958,7 +972,11 @@ impl Page {
         } else {
             inset
         };
-        background.place(-(height as i32), 0, start);
+        background.place(
+            -(height as i32),
+            0,
+            start.filter(|_| layout.style.entrance != MessageEffect::Off),
+        );
         let mut pixels = Pixmap::new(WIDTH, height).unwrap();
         let mut top = 0.;
         for i in 0..layers.len() {
@@ -973,7 +991,11 @@ impl Page {
             let y = (top as u32).min(height - layer.pixels.height());
             layer.offset = (y * WIDTH * 4) as usize;
             let target = y as i32 - height as i32;
-            let moving = index < count || layer.slide.target.is_some();
+            if index < count {
+                layer.slide.stagger = !auto_entry && previous_height > 0;
+            }
+            let moving = layout.style.entrance != MessageEffect::Off
+                && (index < count || layer.slide.target.is_some());
             layer
                 .slide
                 .place(target, target + shift, start.filter(|_| moving));
@@ -1063,7 +1085,7 @@ impl Page {
                 .map_or(1., |line| 1. - motion.leaving(style, line));
             let alpha = ((style.opacity as u32 * 255 / 100) as f32 * remaining).round() as u8;
             if let Some((now, _)) = motion.entry {
-                let top = (area.h + self.background.sample(now).0).clamp(0., area.h);
+                let top = (area.h + self.background.sample(now, style).0).clamp(0., area.h);
                 area.y = top.ceil();
                 area.h -= area.y;
                 // Fractional coverage of the edge keeps the background in

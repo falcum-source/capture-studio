@@ -306,7 +306,7 @@ pub struct Motion {
     pub phase: u32,
     // Only keep the clock in the comparison while the stack is moving.
     entry: Option<(Duration, Duration)>,
-    // Only track wall time during the last third of a second of a timed row.
+    // Only track the public clock during an active transition.
     expiry: Option<Instant>,
 }
 
@@ -341,7 +341,14 @@ impl Motion {
         lines: &[LineRef],
         now: Instant,
     ) -> Self {
-        self.expiry = (style.exit_delay(lines, now) == Some(Duration::ZERO)).then_some(now);
+        // During a scroll, a row that was already fading can be in the
+        // authorized tail instead of the visible list. Keep its deadline.
+        if style.lifetime != 0
+            && style.exit != MessageEffect::Off
+            && (self.entering() || style.exit_delay(lines, now) == Some(Duration::ZERO))
+        {
+            self.expiry = Some(now);
+        }
         self
     }
     fn leaving(self, style: &ChatStyle, line: &Line) -> f32 {
