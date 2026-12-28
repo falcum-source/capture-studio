@@ -88,12 +88,23 @@ Each scene saves separate wide and vertical layouts. Recordings, replays and str
 
 **Sources → Add source** adds an independent layer to the current scene. The first video fits the canvas. Additional videos start smaller so you can see both inputs. Move, resize, crop, reorder, hide or remove any layer. You can remove the display, use only a webcam, or leave the scene empty.
 
-On first launch and when upgrading an older scene, the primary display appears as an ordinary layer. New scenes start empty. Duplicate a scene to keep its inputs and change its arrangement independently. The app remembers display and camera choices. After restarting, use **⋯ → Change source** to reconnect a window or re-enter a browser address. Hide or reconnect any missing inputs before starting capture.
+On first launch and when upgrading an older scene, the primary display appears as an ordinary layer. New scenes start empty. Duplicate a scene to keep its inputs and change its arrangement independently. The app remembers display and camera choices. After restarting, use **⋯ → Change source** to reconnect a window or a browser you chose not to reopen automatically. Hide or reconnect any missing inputs before starting capture.
 
 - **Device capture** and **Webcam** can both list the same camera or capture card. Choosing the same device twice shares one reader. A visible camera can turn on when you open its scene. Hide it or turn off preview to release it while idle. Choose audio separately in the mixer.
 - If a camera fails, the other layers keep running. Check **Windows Settings → Privacy & security → Camera → Let desktop apps access your camera**, close other apps using it and choose **⋯ → Retry preview** on the red row. If it still fails, report the error code shown there. After reconnecting a device, choose **Change source → Refresh**.
-- **Browser** loads an HTTP or HTTPS address at 1280 × 720 using Microsoft Edge WebView2 Runtime. It shows the page alone. Use **Window capture** to show an existing tab with its browser controls. The browser source blocks camera and microphone requests, downloads and pop-ups. The app keeps the URL out of the studio settings. WebView2 has its own local browsing data.
+- **Browser** shows a live web page or local HTML overlay through Microsoft Edge WebView2 Runtime. Use **Window capture** for an existing tab with its browser controls.
 - Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Stop recording before changing input types.
+
+### Browser sources on Windows
+
+1. Choose **Sources → Add source → Browser**. Paste an HTTP or HTTPS address, or a file URL such as `file:///C:/Overlays/Starting%20Soon.html`. **Local file** can stay unchecked for a file URL. You can also paste a full Windows path or use **Browse** to choose a local `.html` or `.htm` file. Keep its images, stylesheets and scripts in their original folders.
+2. Enter the page’s **Width** and **Height** in pixels (1–4096 each, initially 800 × 600). Use the size recommended by the overlay creator. Leave **FPS** blank to follow the preview or output, or enter 1–60 to cap how often Capture Studio captures this page. Resizing the layer on the canvas scales the picture without changing the page layout.
+3. **Custom CSS** starts with a transparent body, no margin and hidden overflow. Clear the box to keep the page’s own styling. A page can still draw an opaque background. Choose **Add browser**, then place the layer above the video that should show through it.
+4. Use **⋯ → Change source** to edit the page or **⋯ → Refresh browser** to reload it. **Refresh when shown** restarts an overlay when it becomes visible again, including after switching scenes. **Pause when hidden** mutes the page and asks WebView2 to suspend it. **Mute page audio** keeps it silent even when visible.
+
+**Reopen on startup** is off by default. Turn it on for trusted pages you want to load automatically. Windows protects the saved address, CSS and options for your Windows account. WebView2 maintains its own browsing data. If a file moves, choose **Change source** and browse to its new location.
+
+Use files on a local drive. Network shares, URLs with embedded usernames or passwords, pop-ups, downloads, camera and microphone requests are blocked. A web page cannot switch the source to a local file. If an overlay needs a web server for modules or data requests, use the HTTP address supplied by its server. OBS plugins and the OBS scripting API are separate from web overlays.
 
 ## Settings in Controls
 
