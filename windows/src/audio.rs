@@ -5,7 +5,7 @@ use crate::{
     hardware::Media,
     samples::{self, Inputs, Output},
 };
-use capture_studio::sound::routing::{app_name, Application, Mixes, TRACKS};
+use capture_studio::sound::routing::{app_name, AppLevels, Application, Mixes, TRACKS};
 use capture_studio::sound::{Mixer, Pcm, Peaks, Routes, Settings, SAMPLES};
 use crossbeam_channel::{bounded, Sender};
 use std::{
@@ -36,6 +36,8 @@ pub struct Control {
     pub tracks: AtomicU32,
     pub model_updated: AtomicBool,
     pub peaks: Peaks,
+    pub app_levels: AppLevels,
+    pub app_peaks: capture_studio::sound::AppPeaks,
 }
 pub struct AudioPacket {
     pub track: usize,
@@ -409,14 +411,14 @@ impl Aac {
 struct Feed<'a> {
     mic: bool,
     pid: Option<u32>,
-    app: Option<&'a Application>,
+    app: Option<(usize, &'a Application)>,
     mask: u8,
     source: Option<Source>,
     mixer: Mixer,
     retry: Instant,
 }
 impl<'a> Feed<'a> {
-    fn new(mic: bool, pid: Option<u32>, app: Option<&'a Application>, mask: u8) -> Self {
+    fn new(mic: bool, pid: Option<u32>, app: Option<(usize, &'a Application)>, mask: u8) -> Self {
         Self {
             mic,
             pid,
@@ -437,11 +439,11 @@ impl<'a> Feed<'a> {
             for (i, app) in r.apps.iter().enumerate() {
                 let mut found = false;
                 for &(_, pid) in roots.iter().filter(|(index, _)| *index == i).take(4) {
-                    feeds.push(Self::new(false, Some(pid), Some(app), app.tracks));
+                    feeds.push(Self::new(false, Some(pid), Some((i, app)), app.tracks));
                     found = true;
                 }
                 if !found {
-                    feeds.push(Self::new(false, Some(0), Some(app), app.tracks));
+                    feeds.push(Self::new(false, Some(0), Some((i, app)), app.tracks));
                 }
             }
         } else {
@@ -470,7 +472,7 @@ impl<'a> Feed<'a> {
     }
 
     fn open(&mut self, route: &Routes) {
-        if let (Some(pid), Some(app)) = (self.pid, self.app) {
+        if let (Some(pid), Some((_, app))) = (self.pid, self.app) {
             if !apps::image(pid).is_some_and(|path| path.eq_ignore_ascii_case(&app.path)) {
                 return;
             }
@@ -479,7 +481,7 @@ impl<'a> Feed<'a> {
     }
 
     fn unavailable(&self) -> String {
-        if let Some(app) = self.app {
+        if let Some((_, app)) = self.app {
             format!(
                 "{} unavailable or overlapping another app. Its input is silent.",
                 app_name(&app.path)
@@ -586,6 +588,7 @@ pub fn run(
             subscribed = requested;
         }
         let mut levels = [0; 2];
+        let trims = control.app_levels.load();
         for input in &mut inputs {
             let Some(source) = &mut input.source else {
                 continue;
@@ -611,8 +614,14 @@ pub fn run(
                         }
                     });
             } else {
-                levels[0] =
-                    levels[0].max(input.mixer.route_device(block, s, input.mask, &mut mixes));
+                let trim = input.app.map_or(100, |(i, _)| trims[i]);
+                let peak = input
+                    .mixer
+                    .route_app(block, s, input.mask, &mut mixes, trim);
+                levels[0] = levels[0].max(peak);
+                if let Some((i, _)) = input.app {
+                    control.app_peaks.add_channel(i, peak);
+                }
             }
         }
         control.peaks.add(levels);
@@ -648,6 +657,7 @@ impl Meter {
     ) -> std::io::Result<Self> {
         let control = Arc::<Control>::default();
         settings.store(&control.settings);
+        control.app_levels.store(&route.routing);
         let state = control.clone();
         let worker = thread::Builder::new()
             .name("audio-levels".into())
@@ -673,6 +683,7 @@ impl Meter {
                         }
                         last = Some(settings);
                     }
+                    let trims = state.app_levels.load();
                     for feed in &mut inputs {
                         if !feed.enabled(settings) {
                             feed.source = None;
@@ -692,12 +703,17 @@ impl Meter {
                         }
                         if let Some(input) = &mut feed.source {
                             if input.poll().is_ok() {
-                                feed.mixer.meter_input(
+                                let trim = feed.app.map_or(100, |(i, _)| trims[i]);
+                                let peak = feed.mixer.meter_source(
                                     feed.mic as usize,
                                     &mut input.queue,
                                     settings,
                                     &state.peaks,
+                                    trim,
                                 );
+                                if let (Some((i, _)), Some(value)) = (feed.app, peak) {
+                                    state.app_peaks.add_channel(i, value);
+                                }
                                 continue;
                             }
                         }
