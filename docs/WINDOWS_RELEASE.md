@@ -1,4 +1,8 @@
-# Capture Studio 0.1.64 for Windows
+# Capture Studio 0.1.65 for Windows
+
+- The **Chat overlay** now shows a white sword on a green square for Twitch moderators and a blue wrench for YouTube moderators. You can see both badges in **Chat designer**.
+
+### Also included from 0.1.64
 
 - A visible **Chat overlay** now reaches separate YouTube video during a Twitch simulcast, even with preview closed. Chat filters still apply. Twitch video, shared outputs and alert sounds keep their existing protections.
 - Check **Chat on YouTube · Filtering** or **Chat preview only · Filtering** in the top bar. If Twitch and YouTube share one video, choose a different YouTube bitrate in **Settings → Multistream** before your next stream to send chat only to YouTube.
