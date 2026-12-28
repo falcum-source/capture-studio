@@ -225,6 +225,7 @@ struct Window {
     paint_session: Option<surface::PaintSession>,
     pending: [String; SLOTS],
     hotkeys: crate::hotkeys::Hotkeys,
+    nudge_key: Option<VIRTUAL_KEY>,
     repair_worker: Option<RepairJob>,
     update_worker: Option<std::sync::mpsc::Receiver<UpdateState>>,
     pause_download: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -295,6 +296,7 @@ impl Window {
             patch_pixels: Vec::new(),
             pending: Default::default(),
             hotkeys: Default::default(),
+            nudge_key: None,
             probe: None,
             update_worker: None,
             pause_download: Default::default(),
@@ -1456,6 +1458,7 @@ impl Window {
     }
 
     unsafe fn act(&mut self, a: Action) {
+        self.finish_nudge();
         if a == Action::RetryPreview {
             if let Some(preview) = &mut self.preview {
                 preview.retry_failed();
@@ -1807,7 +1810,16 @@ impl Window {
         }
         self.redraw();
     }
+    // As with a pointer drag, save once on release or when input changes.
+    unsafe fn finish_nudge(&mut self) {
+        if self.nudge_key.take().is_some() {
+            self.persist();
+        }
+    }
     unsafe fn key(&mut self, key: VIRTUAL_KEY) -> bool {
+        if self.nudge_key != Some(key) {
+            self.finish_nudge();
+        }
         if self.ui.listening.is_some() {
             if key == VK_ESCAPE {
                 self.ui.listening = None;
@@ -1826,9 +1838,18 @@ impl Window {
             && GetKeyState(VK_LWIN.0 as i32) >= 0
             && GetKeyState(VK_RWIN.0 as i32) >= 0
         {
-            if let Some(action) = crate::hotkeys::pressed(key).and_then(|b| b.canvas_action()) {
-                self.act(action);
-                return true;
+            if let Some(binding) = crate::hotkeys::pressed(key) {
+                if let Some(action) = binding.canvas_action() {
+                    self.act(action);
+                    return true;
+                }
+                if let Some(step) = binding.arrow_step() {
+                    if self.ui.nudge(step, self.nudge_key.is_some()) {
+                        self.nudge_key = Some(key);
+                        self.redraw();
+                        return true;
+                    }
+                }
             }
         }
         match key {
@@ -1918,6 +1939,7 @@ impl Window {
         let hit = self.ui.hit(x, y);
         match msg {
             WM_RBUTTONUP => {
+                self.finish_nudge();
                 if self.ui.preview_menu(x, y) {
                     self.redraw();
                 } else if matches!(self.ui.page, Page::PreviewMenu(..)) {
@@ -1925,6 +1947,7 @@ impl Window {
                 }
             }
             WM_LBUTTONDOWN => {
+                self.finish_nudge();
                 self.ui.focus = None;
                 let _ = SetFocus(self.input_window());
                 if let Some(a) = hit {
@@ -2102,6 +2125,14 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|if window.input_window() == h { window.mouse(msg,l) }),
         WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
+        WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
+            with_window(|window| {
+                if msg == WM_KILLFOCUS || window.nudge_key == Some(VIRTUAL_KEY(w.0 as u16)) {
+                    window.finish_nudge();
+                }
+            });
+            return DefWindowProcW(h,msg,w,l);
+        }
         0x02a3 /* WM_MOUSELEAVE */=>with_window(|window|{window.ui.hover=None;window.ui.pressed=None;window.redraw();}),
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
@@ -2184,6 +2215,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         WM_DESTROY=>{with_window(|window|{
+            window.finish_nudge();
             events::close();window.stop_meter();window.close_preview();window.stop();window.tray(false);window.hotkeys.clear(h);
         });PostQuitMessage(0)},
         _=>return default_proc(h,msg,w,l),

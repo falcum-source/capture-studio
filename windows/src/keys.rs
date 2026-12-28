@@ -9,6 +9,21 @@ pub struct Binding {
     pub key: u16,
 }
 impl Binding {
+    pub fn arrow_step(self) -> Option<(i32, i32)> {
+        let step = match self.mods {
+            0 => 1,
+            4 => 10,
+            _ => return None,
+        };
+        match self.key {
+            0x25 => Some((-step, 0)),
+            0x26 => Some((0, -step)),
+            0x27 => Some((step, 0)),
+            0x28 => Some((0, step)),
+            _ => None,
+        }
+    }
+
     pub fn canvas_action(self) -> Option<crate::editor::Action> {
         use crate::editor::Action;
         match (self.key, self.mods) {
