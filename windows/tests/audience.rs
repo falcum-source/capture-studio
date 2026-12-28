@@ -609,3 +609,61 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         ui.doc.scene().layers[0].positions
     );
 }
+
+#[test]
+fn message_entry_ends_and_only_selected_names_keep_moving() {
+    let mut board = Board::default();
+    let mut settings = Settings::default();
+    settings.overlay.chat = true;
+    let now = Instant::now();
+    board.apply(viewer("moderator", "First"));
+    let frame = |board: &mut Board, settings: &Settings, ms| {
+        board
+            .configured_display(settings, false, now + Duration::from_millis(ms))
+            .unwrap()
+    };
+    let first = frame(&mut board, &settings, 0);
+    let settled = frame(&mut board, &settings, 200);
+    assert_ne!(first.motion, settled.motion);
+    assert_eq!(settled, frame(&mut board, &settings, 1000));
+    board.apply(viewer("subscriber", "Next"));
+    let active = frame(&mut board, &settings, 1500);
+    assert_ne!(
+        active.motion.phase,
+        frame(&mut board, &settings, 1700).motion.phase
+    );
+    settings.chat_style.effect = 0;
+    assert_eq!(
+        frame(&mut board, &settings, 1900),
+        frame(&mut board, &settings, 2100)
+    );
+    board.apply(Event::Remove(0, "subscriber".into()));
+    assert_eq!(frame(&mut board, &settings, 2300).messages.len(), 1);
+}
+
+#[test]
+fn older_chat_scenes_keep_their_bottom_margin_on_both_canvases() {
+    use capture_studio::studio::{Feed, Studio};
+    let mut doc = Studio::default();
+    doc.scene_mut().add_feed(Feed::Chat, 6);
+    let expected = doc.scene().layers[0].positions;
+    for (p, ratio) in doc.scene_mut().layers[0]
+        .positions
+        .iter_mut()
+        .zip([16. / 9., 9. / 16.])
+    {
+        p.y = 0.96 - p.width * ratio * 0.2;
+    }
+    let mut legacy = serde_json::to_value(doc).unwrap();
+    legacy.as_object_mut().unwrap().remove("wrapped_chat");
+    legacy["audience"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chat_style");
+    let restored = Studio::read(&legacy.to_string(), || panic!());
+    assert_eq!(restored.audience.chat_style, chat::ChatStyle::default());
+    for (before, after) in expected.iter().zip(restored.scene().layers[0].positions) {
+        assert!((before.y - after.y).abs() < 0.0001);
+        assert_eq!(before.width, after.width);
+    }
+}

@@ -123,7 +123,7 @@ impl<'a> Layout<'a> {
                         "seguiemj.ttf",
                         "seguisym.ttf",
                         "segoeui.ttf",
-                        "msyh.ttc",
+                        "meiryo.ttf",
                         "malgun.ttf",
                     ]
                     .into_iter()
@@ -507,6 +507,23 @@ pub struct ChatRenderer {
     pub(crate) images: HashMap<String, Pixmap>,
 }
 impl ChatRenderer {
+    // Offline emote for the designer and simulation, never used for real chat.
+    pub(in crate::audience) fn samples() -> Self {
+        let mut face = Canvas::new(64, 64, 1.);
+        face.dot(32., 32., 29., 0xffbd3f);
+        face.dot(32., 30., 27., 0xffdc55);
+        for x in [22., 42.] {
+            face.dot(x, 26., 4., 0x482325);
+        }
+        face.line(
+            &[(19., 37.), (24., 43.), (32., 46.), (40., 43.), (45., 37.)],
+            4.,
+            0x482325,
+        );
+        let mut renderer = Self::default();
+        renderer.images.insert("sample".into(), face.pixels);
+        renderer
+    }
     pub fn invalidate(&mut self) {
         self.cache = None;
     }

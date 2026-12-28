@@ -401,6 +401,7 @@ impl Preview {
     pub fn draw(&mut self, style: &ChatStyle) -> tiny_skia::Pixmap {
         let start = *self.started.get_or_insert_with(Instant::now);
         if self.lines.is_empty() {
+            self.renderer = ChatRenderer::samples();
             for i in (0..8).rev() {
                 let mut l = super::simulation::sample_chat(i, start);
                 if i == 6 {

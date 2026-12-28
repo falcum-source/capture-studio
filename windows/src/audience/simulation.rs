@@ -30,6 +30,10 @@ pub(super) fn sample_chat(i: usize, now: Instant) -> Line {
         received: now,
         ..Line::example()
     };
+    if i % CHAT.len() == 2 {
+        line.text.push_str(" :grin:");
+        line.emotes.push((":grin:".into(), "sample".into()));
+    }
     line.author.supporter = matches!(i % 8, 1 | 2 | 5 | 6);
     line.author.moderator = i.is_multiple_of(8);
     line.author.colour = Some(
@@ -61,7 +65,7 @@ impl Simulation {
             board: Board::default(),
             settings,
             tiles: Tiles::default(),
-            renderer: Default::default(),
+            renderer: super::chat::ChatRenderer::samples(),
             last: None,
             revision: 0,
             message: 0,
