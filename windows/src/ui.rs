@@ -1,5 +1,6 @@
 use crate::transform::{Handle, SourceId};
 mod audience;
+mod multistream;
 mod obs;
 mod performance;
 mod updater;
@@ -713,7 +714,7 @@ impl View<'_> {
                 self.button(
                     row(1.),
                     Some(Icon::Stream),
-                    "Stream setup",
+                    "Multistream",
                     Action::Open(Page::Output),
                     false,
                 );
@@ -1029,8 +1030,8 @@ impl View<'_> {
     fn dialog(&mut self, ui: &Editor, b: Rect) {
         use Page::*;
         let (title, height) = match ui.page {
-            Output
-            | Audio
+            Output => ("Settings", (b.h - 48.).clamp(512., 636.)),
+            Audio
             | Replay
             | Profile(_)
             | Hardware
@@ -1039,7 +1040,11 @@ impl View<'_> {
             | Page::View
             | Page::Appearance => ("Settings", 512.),
             Targets => (
-                ui.source_list.label(),
+                if ui.draft.is_some() && ui.source_list == SourceList::Windows {
+                    "Game or window capture"
+                } else {
+                    ui.source_list.label()
+                },
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 498.),
@@ -1061,8 +1066,11 @@ impl View<'_> {
             AddText => ("Add text", 220.),
             Studio | Menu(_) | Obs(_) | Performance | Updates | Audience(_) => return,
         };
-        let rail = if ui.draft.is_some() { 190. } else { 0. };
-        let w = if ui.draft.is_some() || ui.page == LiveAudio {
+        let settings = ui.draft.as_ref().filter(|_| ui.page != Targets);
+        let rail = if settings.is_some() { 190. } else { 0. };
+        let w = if ui.page == Output {
+            (b.w - 56.).clamp(756., 920.)
+        } else if settings.is_some() || ui.page == LiveAudio {
             566. + rail
         } else {
             454.
@@ -1109,11 +1117,11 @@ impl View<'_> {
         }
         self.c
             .fill(rect(dialog.x + 1., y - 10., w - 2., 1.), BORDER);
-        if let Some(doc) = &ui.draft {
+        if let Some(doc) = settings {
             let tabs = [
                 ("Preview", Page::View),
                 ("Recording", Profile(crate::outputs::RECORDING)),
-                ("Streaming", Output),
+                ("Multistream", Output),
                 ("Audio", Audio),
                 ("Replay", Replay),
                 ("Keybinds", Keys),
@@ -1194,10 +1202,16 @@ impl View<'_> {
                 );
                 let label = if local {
                     "Recording & replays".to_string()
+                } else if site == 0 {
+                    "Add output".to_owned()
                 } else {
                     format!("Output {}", slot + 1)
                 };
                 self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
+                if !local && site == 0 {
+                    self.choose_service(mid(54., 324.), p.vertical);
+                    return;
+                }
                 self.c.right(right, y + 18., &p.label(), 13., false, ACCENT);
                 let mut editable = true;
                 if local {
@@ -1277,42 +1291,37 @@ impl View<'_> {
                 } else {
                     self.segments(
                         small(53.),
-                        &["Off", "Twitch", "YouTube", "Custom"],
-                        site,
-                        Action::Site,
+                        &["Twitch", "YouTube", "Custom RTMP"],
+                        site - 1,
+                        |i| Action::Site(i + 1),
                     );
-                    if site != 0 {
-                        let space = if site == 3 { width / 2. + 8. } else { 0. };
-                        if site == 3 {
-                            self.c
-                                .text(x, y + 117., "Server URL without key", 13., false, MUTED);
-                            self.field(rect(x, y + 132., width / 2. - 8., 38.), Field::Server);
-                        }
-                        self.c.text(
-                            x + space,
-                            y + 117.,
-                            "Stream key · leave blank to keep",
-                            13.,
-                            false,
-                            MUTED,
-                        );
-                        self.field(rect(x + space, y + 132., width - space, 38.), Field::Key);
-                    } else {
-                        editable = false;
-                        self.c.centre(
-                            mid(120., 60.),
-                            "Select a service to turn on this output.",
-                            14.,
-                            false,
-                            MUTED,
-                        );
+                    let space = if site == 3 { width / 2. + 8. } else { 0. };
+                    if site == 3 {
+                        self.c
+                            .text(x, y + 117., "Server URL without key", 13., false, MUTED);
+                        self.field(rect(x, y + 132., width / 2. - 8., 38.), Field::Server);
                     }
+                    self.c.text(
+                        x + space,
+                        y + 117.,
+                        if ui.doc.outputs.streams[slot].credential(slot)
+                            == out.streams[slot].credential(slot)
+                        {
+                            "Stream key · leave blank to keep"
+                        } else {
+                            "Stream key"
+                        },
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                    self.field(rect(x + space, y + 132., width - space, 38.), Field::Key);
                 }
                 if editable {
                     self.c.text(x, y + 196., "Canvas", 13., false, MUTED);
                     self.segments(
                         rect(x + 122., y + 178., width - 122., 36.),
-                        &["Wide 16:9", "Vertical 9:16"],
+                        &["Main 16:9", "Vertical 9:16"],
                         p.vertical as usize,
                         |i| Action::Orientation(i == 1),
                     );
@@ -1371,9 +1380,8 @@ impl View<'_> {
                     );
                 }
             } else {
-                if !matches!(ui.page, Page::View | Page::Appearance | Audio) {
+                if !matches!(ui.page, Page::View | Page::Appearance | Audio | Output) {
                     let sub = match ui.page {
-                        Output => "Set the device mode and choose each stream’s video quality.",
                         Hardware => "Test these settings on this PC before recording.",
                         Replay => "Save recent video or recover an interrupted recording.",
                         _ => "Set global shortcuts for capture and scene changes.",
@@ -1449,115 +1457,7 @@ impl View<'_> {
                             MUTED,
                         );
                     }
-                    Output => {
-                        self.c.text(x, y + 74., "Device tier", 14., true, WHITE);
-                        self.segments(
-                            rect(x + 96., y + 55., width - 96., 38.),
-                            &TIERS,
-                            doc.tier,
-                            Action::Tier,
-                        );
-                        for i in 0..=crate::outputs::RECORDING {
-                            let row = mid(107. + i as f32 * 49., 45.);
-                            let a = Action::Open(Profile(i));
-                            let local = i == crate::outputs::RECORDING;
-                            let enabled = local || doc.outputs.streams[i].site != 0;
-                            let name = if local {
-                                match doc.outputs.recordings().len() {
-                                    1 => "Recording".to_owned(),
-                                    n => format!("Recording · {n} files"),
-                                }
-                            } else if !enabled {
-                                format!("Output {}", i + 1)
-                            } else {
-                                format!("{}  ·  {}", i + 1, SITES[doc.outputs.streams[i].site])
-                            };
-                            self.c
-                                .round(row, if self.over(a) { LIGHT } else { CARD }, 8.);
-                            self.c.icon(
-                                if local { Icon::Record } else { Icon::Stream },
-                                x + 21.,
-                                row.cy(),
-                                17.,
-                                if enabled { ACCENT } else { MUTED },
-                            );
-                            self.c.text(x + 40., row.cy(), &name, 14., true, WHITE);
-                            self.c.right(
-                                right - 46.,
-                                row.cy(),
-                                &if enabled {
-                                    doc.outputs.get(i).label()
-                                } else {
-                                    "Add destination".into()
-                                },
-                                13.,
-                                false,
-                                if enabled { MUTED } else { ACCENT },
-                            );
-                            self.c.icon(
-                                if enabled { Icon::Edit } else { Icon::Plus },
-                                right - 22.,
-                                row.cy(),
-                                16.,
-                                ACCENT,
-                            );
-                            self.hit(row, a);
-                        }
-                        let groups = doc.groups();
-                        let count = groups.len();
-                        let limited = doc.tier == 0 && count > 1;
-                        let info = if limited {
-                            "Potato supports one profile. Match quality and canvas.".into()
-                        } else {
-                            format!(
-                                "{} video {}   ·   {:.2} Mbps upload before overhead",
-                                count,
-                                if count == 1 { "encoder" } else { "encoders" },
-                                doc.upload_kbps() as f32 / 1000.
-                            )
-                        };
-                        self.c.text(
-                            x,
-                            y + 322.,
-                            &info,
-                            13.,
-                            false,
-                            if limited { RED } else { MUTED },
-                        );
-                        if doc.outputs.active().next().is_none() {
-                            self.button(
-                                rect(x, y + 343., 244., 36.),
-                                None,
-                                "Try three-output example",
-                                Action::Example,
-                                false,
-                            );
-                        } else if groups.iter().enumerate().any(|(i, g)| {
-                            groups[..i].iter().any(|other| {
-                                (g.quality.width > g.quality.height)
-                                    == (other.quality.width > other.quality.height)
-                            })
-                        }) {
-                            self.button(
-                                rect(x, y + 343., 300., 36.),
-                                None,
-                                "Share encoders · match lowest quality",
-                                Action::MatchQuality,
-                                false,
-                            );
-                        }
-                        self.button(
-                            rect(right - 186., y + 343., 186., 36.),
-                            Some(Icon::Chart),
-                            "Check my PC",
-                            if ui.checking {
-                                Action::Open(Hardware)
-                            } else {
-                                Action::CheckPc
-                            },
-                            false,
-                        );
-                    }
+                    Output => self.multistream(ui, doc, rect(x, y, width, bottom - y)),
                     Keys | SceneKeys(_) => {
                         use crate::keys::*;
                         let row = |v: &mut Self, i: usize, r: Rect, name: &str| {
@@ -1938,6 +1838,18 @@ impl View<'_> {
             if ui.audio_list.is_some() {
                 return;
             }
+            if ui.page == Output {
+                self.c.fill(rect(x, bottom - 5., width, 1.), BORDER);
+                if doc.outputs.active().next().is_some() && ui.message.is_empty() {
+                    self.switch(
+                        rect(x, bottom, 238., 42.),
+                        "Record while streaming",
+                        doc.full,
+                        Action::Toggle(Toggle::Full),
+                        true,
+                    );
+                }
+            }
             self.button(
                 rect(right - 146., bottom, 146., 42.),
                 None,
@@ -2099,7 +2011,7 @@ impl View<'_> {
                         self.switch(
                             rect(x + 126., bottom, width - 252., 37.),
                             "Show cursor",
-                            ui.doc.cursor,
+                            ui.preview_doc().cursor,
                             Action::ToggleCursor,
                             true,
                         );
@@ -2382,12 +2294,18 @@ impl View<'_> {
             self.c.fit_text(
                 rect(
                     x,
-                    if ui.draft.is_some() {
+                    if ui.page == Output {
+                        bottom + 11.
+                    } else if ui.draft.is_some() {
                         bottom - 19.
                     } else {
                         dialog.b() - 34.
                     },
-                    width,
+                    if ui.page == Output {
+                        width - 268.
+                    } else {
+                        width
+                    },
                     20.,
                 ),
                 &ui.message,

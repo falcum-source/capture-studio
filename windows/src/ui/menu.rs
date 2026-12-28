@@ -128,7 +128,7 @@ impl View<'_> {
             _ => &[
                 ("Preview", Open(Page::View)),
                 ("Recording", Open(Profile(crate::outputs::RECORDING))),
-                ("Streaming", Open(Output)),
+                ("Multistream", Open(Output)),
                 ("Audio", Open(Audio)),
                 ("Replay", Open(Replay)),
                 ("Keybinds", Open(Keys)),

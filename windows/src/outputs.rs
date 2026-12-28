@@ -99,13 +99,22 @@ impl Profile {
 #[serde(default)]
 pub struct Destination {
     pub site: usize,
+    pub paused: bool,
+    // Existing slots keep their Credential Manager entry. Reusing an empty
+    // slot creates a new identity so a removed channel can never go live.
+    pub key_id: Option<u64>,
     pub server: String,
     pub profile: Profile,
 }
 impl Destination {
+    pub fn enabled(&self) -> bool {
+        self.site != 0 && !self.paused
+    }
     pub fn credential(&self, slot: usize) -> String {
         // Keep the first slot's identifier compatible with the original build.
-        if slot == 0 {
+        if let Some(id) = self.key_id {
+            format!("app.capturestudio/output/{slot}/{}/{id:016x}", self.site)
+        } else if slot == 0 {
             format!("app.capturestudio/stream/{}", self.site)
         } else {
             format!("app.capturestudio/output/{slot}/{}", self.site)
@@ -147,11 +156,20 @@ impl Default for Outputs {
 
 impl Outputs {
     pub fn active(&self) -> impl Iterator<Item = (usize, &Destination)> {
-        self.streams.iter().enumerate().filter(|(_, d)| d.site != 0)
+        self.streams.iter().enumerate().filter(|(_, d)| d.enabled())
+    }
+    pub fn on_canvas(&self, vertical: bool) -> impl Iterator<Item = (usize, &Destination)> {
+        self.streams
+            .iter()
+            .enumerate()
+            .filter(move |(_, d)| d.site != 0 && d.profile.vertical == vertical)
+    }
+    pub fn free_slot(&self) -> Option<usize> {
+        self.streams.iter().position(|d| d.site == 0)
     }
     pub fn followed(&self) -> Option<usize> {
         let follow = self.follow?;
-        if follow < SLOTS && self.streams[follow].site != 0 {
+        if follow < SLOTS && self.streams[follow].enabled() {
             return Some(follow);
         }
         self.active().next().map(|(i, _)| i)
@@ -267,6 +285,8 @@ impl Outputs {
         {
             self.streams[i] = Destination {
                 site,
+                paused: false,
+                key_id: None,
                 server: String::new(),
                 profile: Profile {
                     lines,
@@ -328,7 +348,7 @@ impl Studio {
                 apply(&mut out.record);
             }
             for d in &mut out.streams {
-                if d.site != 0 {
+                if d.enabled() {
                     apply(&mut d.profile);
                 }
             }
@@ -359,7 +379,8 @@ impl Studio {
         for (i, d) in self.outputs.active() {
             attach(d.profile, Some(i), None);
         }
-        if self.full {
+        // With every destination paused, the PC check still tests local recording.
+        if self.full || (self.outputs.active().next().is_none() && self.replay == 0) {
             for (i, p) in self.outputs.recordings().into_iter().enumerate() {
                 attach(p, None, Some(i));
             }

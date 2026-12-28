@@ -43,7 +43,11 @@ impl VideoSource {
         } else {
             let slot = (count - 1) % 4;
             [0.30, 0.48].map(|width| Placement {
-                x: if slot % 2 == 0 { 0.98 - width } else { 0.02 },
+                x: if slot.is_multiple_of(2) {
+                    0.98 - width
+                } else {
+                    0.02
+                },
                 y: if slot < 2 { 0.66 } else { 0.03 },
                 width,
                 crop: Crop::default(),
@@ -204,6 +208,13 @@ impl Scene {
     }
     pub fn visible_videos(&self) -> impl DoubleEndedIterator<Item = (usize, &VideoSource)> {
         self.videos().filter(|(i, _)| self.layers[*i].visible)
+    }
+    /// The backmost visible screen or window is the shared picture in
+    /// Multistream. Foreground cameras, overlays and hidden inputs stay intact.
+    pub fn stream_source(&self) -> Option<(usize, &VideoSource)> {
+        self.visible_videos()
+            .rev()
+            .find(|(_, v)| matches!(v.kind, SourceList::Displays | SourceList::Windows))
     }
     pub fn app_audio(&self) -> Option<&VideoSource> {
         self.visible_videos()
@@ -495,7 +506,8 @@ impl Studio {
         }
         self.outputs.normalise(self.tier);
         self.vertical |= self.outputs.has_vertical();
-        if self.outputs.active().next().is_none() && self.replay == 0 {
+        // Pausing the last destination must preserve Record while streaming.
+        if self.outputs.streams.iter().all(|d| d.site == 0) && self.replay == 0 {
             self.full = true;
         }
         for gain in &mut self.gains {
