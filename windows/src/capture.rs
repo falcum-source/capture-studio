@@ -422,7 +422,7 @@ fn run(
     } else {
         crate::screen::CursorMode::Hidden
     };
-    let audio_pid = plan.pid();
+    let audio_pid = plan.audio_pid(doc);
     let mut tracks: Vec<Track<Option<Screen>>> = vec![];
     let sync =
         |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace, switch: Option<&mut Switch>| {
@@ -482,7 +482,9 @@ fn run(
         if let (Some(i), Some(recorder)) = (g.recording, writer) {
             let stats = state.files[i].clone();
             stats.live.store(true, Relaxed);
-            let rx = video.sinks.add(stats.clone());
+            let rx = video
+                .sinks
+                .add_routed(stats.clone(), doc.outputs.record_track, None);
             let shared = state.clone();
             let full = doc.full;
             workers.start("disk", move || match recorder.run(rx) {
@@ -507,7 +509,10 @@ fn run(
     for (g, v) in groups.iter().zip(&mut videos) {
         for &slot in &g.slots {
             let target = targets[slot].take().ok_or("Stream target is missing.")?;
-            let rx = v.sinks.add(state.streams[slot].clone());
+            let d = &doc.outputs.streams[slot];
+            let rx = v
+                .sinks
+                .add_routed(state.streams[slot].clone(), d.track, d.vod_track());
             let shared = state.clone();
             let q = g.quality;
             workers.start("stream", move || stream(target, slot, q, rx, shared))?;
@@ -515,11 +520,11 @@ fn run(
     }
     let clock = Instant::now();
     let _ = state.clock.set(clock);
-    let (audio_tx, audio_rx) = bounded(16);
+    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
+    let (audio_tx, audio_rx) = bounded(16 * source.tracks.len());
     let ctrl = state.control.clone();
     let notes = state.notes.clone();
     let audio_rate = groups[0].quality.audio;
-    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
     let sound = state.clone();
     workers.start("sound", move || {
         if audio::run(
@@ -648,7 +653,7 @@ fn run(
         }
         for a in audio_rx.try_iter().take(16) {
             for video in &mut videos {
-                video.audio(a.us, a.bytes());
+                video.sinks.audio(a.track, a.us, a.bytes());
             }
         }
         changed |= poll(&mut tracks, &state);
@@ -705,7 +710,7 @@ fn run(
     while Instant::now() < until {
         for audio in audio_rx.try_iter() {
             for v in &mut videos {
-                v.audio(audio.us, audio.bytes());
+                v.sinks.audio(audio.track, audio.us, audio.bytes());
             }
         }
         for v in videos.iter_mut().filter(|v| !v.drained) {

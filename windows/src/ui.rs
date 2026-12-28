@@ -587,7 +587,9 @@ impl View<'_> {
             self.c.fit_text(
                 rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
-                    if doc.scene().app_audio().is_some() && !doc.desktop_for_window {
+                    if doc.routing.apps_only {
+                        "Chosen apps"
+                    } else if doc.scene().app_audio().is_some() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
                         "Desktop audio"
