@@ -1,4 +1,10 @@
-# Capture Studio 0.1.53 for Windows
+# Capture Studio 0.1.54 for Windows
+
+- At source resolution, display preview on supported GPUs skips an extra full-frame copy and updates smaller areas when possible. The preview still targets 60 fps. Stream and recording quality settings stay the same.
+- The studio does less work when switching apps, updating multiple audio meters or showing a scene with only static artwork.
+- **Performance → Save text report** now separates current activity from past captures. It counts pauses of at least 50 ms and shows how long preview polling and window painting took.
+
+### Also included from 0.1.53
 
 - Open **Settings → Audio → App mixer → Choose apps** to mix up to six apps. Click **Done** to see a fader, mute button and live level meter for each app. Click **Save settings** before starting capture.
 - During capture, click **App mixer** in the Audio mixer panel to adjust individual levels. Changes affect the app's assigned tracks for streaming, recording and replay. Windows playback stays unchanged.

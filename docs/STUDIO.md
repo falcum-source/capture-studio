@@ -183,7 +183,15 @@ Before capture, the studio opens only enabled inputs for metering. Windows may s
 
 ## Preview performance
 
-**Performance** shows the last preview session. Keep both windows visible and play moving content for 10 seconds focused and 10 seconds with another window active. Check whether the polling rate is close to 60 Hz. New frames per second can be lower for static content. Missed counts skipped clock deadlines, max is the longest poll gap and the last number is average CPU time from polling through submission for changed cursor visuals. This excludes display scanout and system input delay. Save a text report for comparison. Recording and streaming run on a separate clock.
+**Performance → Save text report** shows whether capture is running now. Check **Capture now** first. A replay buffer started on its own still encodes video. With capture off, earlier encoder drops, replay seconds and output connections appear under **Last capture**. CPU and memory describe the running app.
+
+To compare preview smoothness, play moving content for 30 seconds with the studio focused and another 30 seconds with a different app focused. Keep both windows visible. Use the same scene and preview resolution for each test.
+
+- **Polling rate** should be close to 60 Hz. The frame rate counts changed pictures and can be lower for still content. Recording and streaming have a separate clock.
+- **Missed** counts skipped deadlines. One long pause can miss several. **Max** is the longest gap between polls. The report also counts gaps of 50 ms or longer and shows the time spent in each focus state.
+- **Preview polls** and **Window paints** show how often each took longer than the 16.67 ms frame budget. The cursor figure is the mean time from polling through submission for changed cursor visuals. These timings exclude display scanout and system input delay.
+
+If a game stutters while the studio is open, right-click the canvas and choose **Disable Preview** for a comparison. This leaves your output settings intact. **Enable Preview** restores the picture. Minimizing the studio also releases idle preview inputs.
 
 Menus appear above the live picture on both canvases. To check for pauses, play a video in a captured window. Drag the studio, Settings, Chat or Events by its title bar, hold still for a few seconds, then release. The picture should keep moving throughout.
 
