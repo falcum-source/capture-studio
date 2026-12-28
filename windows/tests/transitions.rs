@@ -199,7 +199,9 @@ fn scene_selector_is_clickable_while_idle_or_live_and_remembers_the_mode() {
     ui.action(Action::SelectScene(9), "");
     ui.render(&mut c);
     let last = ui.area(Action::SelectScene(9)).unwrap();
-    assert!(last.b() <= ui.area(Action::SetTransition(Transition::Fade)).unwrap().y);
+    // The effect picker has its own panel, leaving every scene row available.
+    assert!(last.r() <= ui.area(Action::SetTransition(Transition::Fade)).unwrap().x);
+    assert_eq!(ui.hit(last.cx(), last.cy()), Some(Action::SelectScene(9)));
     let mut saved = serde_json::to_value(&ui.doc).unwrap();
     saved.as_object_mut().unwrap().remove("transition");
     for data in [saved.clone(), {

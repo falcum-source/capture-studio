@@ -6,12 +6,13 @@ mod performance;
 mod updater;
 use crate::{draw::*, editor::*, live::Mode, studio::*};
 
-const GUTTER: f32 = 4.;
+use crate::panels::GAP as GUTTER;
 const MENU_HEIGHT: f32 = 26.;
 const LIST_TOP: f32 = 33.;
 mod appearance;
 mod audio;
 mod menu;
+mod panels;
 
 // Keep the Settings menu and the dialog sidebar in the same order.
 const SETTINGS: [(&str, Page, Icon); 10] = [
@@ -152,35 +153,13 @@ impl View<'_> {
             self.hit(r, action);
         }
     }
-    fn dock(&mut self, r: Rect, label: &str) {
-        self.c.border(r, CARD, BORDER);
-        self.c.round_alpha(
-            rect(r.x + 1., r.y + 1., r.w - 2., 28.),
-            RAIL,
-            0.,
-            self.c.opacity(RAIL),
-            true,
-        );
-        self.c.text(r.x + 9., r.y + 15., label, 13., true, WHITE);
-        self.c.fill(rect(r.x + 1., r.y + 29., r.w - 2., 1.), BORDER);
-    }
-    fn panel(&mut self, r: Rect, label: &str, action: Action, icon: Icon) {
-        self.dock(r, label);
-        self.small(
-            r.r() - 17.,
-            r.y + 15.,
-            icon,
-            action,
-            if icon == Icon::Plus { ACCENT } else { MUTED },
-        );
-    }
     fn capture_bar(&mut self, ui: &Editor, live: &crate::live::Live, b: Rect) {
         let bar = rect(b.x, b.y, b.w, MENU_HEIGHT);
         self.c.fill(bar, RAIL);
         let y = bar.cy();
-        self.c.icon(Icon::Record, 15., y, 14., RED);
+        self.c.icon(Icon::Record, 99., y, 14., RED);
         let state = format!("{}   {}", live.label(), live.elapsed());
-        self.c.text(30., y, &state, 13., true, WHITE);
+        self.c.text(114., y, &state, 13., true, WHITE);
         let rate = if live.outputs > 0 { "Upload" } else { "Video" };
         let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
         if live.outputs > 0 {
@@ -201,7 +180,7 @@ impl View<'_> {
             info.push_str(&format!("    ·    Replay  {} s", live.buffered));
         }
         self.c.right(bar.r() - 12., y, &info, 12.5, false, MUTED);
-        let x = 56. + self.c.measure(&state, 13., true);
+        let x = 140. + self.c.measure(&state, 13., true);
         let w = bar.r() - self.c.measure(&info, 12.5, false) - x - 30.;
         self.c.fit_text(
             rect(x, bar.y, w, bar.h),
@@ -407,63 +386,11 @@ impl View<'_> {
         } else {
             layers.len()
         };
-        let rows = if scenes { ui.scene_rows() } else { ui.rows };
-        let offset = if scenes {
-            &mut ui.scene_offset
+        let (rows, offset) = if scenes {
+            (ui.scene_rows, ui.scene_offset)
         } else {
-            &mut ui.source_offset
+            (ui.rows, ui.source_offset)
         };
-        let max = n.saturating_sub(rows);
-        *offset = (*offset).min(max);
-        let offset = *offset;
-        if ui.live.is_some() {
-            self.dock(r, if scenes { "Scenes" } else { "Sources" });
-        } else {
-            self.panel(
-                r,
-                if scenes { "Scenes" } else { "Sources" },
-                if scenes {
-                    Action::Open(Page::AddScene)
-                } else {
-                    Action::Open(Page::AddSource)
-                },
-                Icon::Plus,
-            );
-            if !scenes && ui.selection().count_ones() > 1 {
-                let (action, label) = if ui.can_group() {
-                    (Action::Group, "Group")
-                } else {
-                    (Action::Ungroup, "Ungroup")
-                };
-                self.button(
-                    rect(r.x + 65., r.y + 3., 72., 24.),
-                    None,
-                    label,
-                    action,
-                    false,
-                );
-            }
-        }
-        if max > 0 {
-            if offset > 0 {
-                self.small(
-                    r.r() - 73.,
-                    r.y + 15.,
-                    Icon::Up,
-                    Action::Scroll(scenes, -1),
-                    MUTED,
-                );
-            }
-            if offset < max {
-                self.small(
-                    r.r() - 45.,
-                    r.y + 15.,
-                    Icon::Down,
-                    Action::Scroll(scenes, 1),
-                    MUTED,
-                );
-            }
-        }
         let body = rect(r.x + 3., r.y + LIST_TOP, r.w - 6., r.h - LIST_TOP);
         if !scenes {
             ui.source_rows = body;
@@ -562,7 +489,14 @@ impl View<'_> {
                 }
                 continue;
             }
-            self.hit(row, action);
+            let buttons = if !scenes {
+                91.
+            } else if selected {
+                31.
+            } else {
+                0.
+            };
+            self.hit(rect(row.x, row.y, row.w - buttons, row.h), action);
             if scenes && selected {
                 self.small(
                     row.r() - 17.,
@@ -625,14 +559,6 @@ impl View<'_> {
             );
             self.hit(area, a);
         }
-        if scenes {
-            self.segments(
-                rect(r.x + 5., r.b() - 32., r.w - 10., 29.),
-                &["Cut", "Fade", "Move"],
-                doc.transition as usize,
-                |i| Action::SetTransition(Transition::ALL[i]),
-            );
-        }
         if !scenes {
             if let Some((_, y)) = ui.source_drop() {
                 self.c
@@ -644,16 +570,6 @@ impl View<'_> {
     }
     fn mixer(&mut self, ui: &Editor, r: Rect) {
         let doc = &ui.doc;
-        self.panel(
-            r,
-            "Audio mixer",
-            Action::Open(if ui.live.is_some() {
-                Page::LiveAudio
-            } else {
-                Page::Audio
-            }),
-            Icon::Sliders,
-        );
         let h = (r.h - 34.) / 2.;
         for (i, on) in [doc.device, doc.mic].into_iter().enumerate() {
             let y = r.y + 32. + i as f32 * h + 15.;
@@ -730,7 +646,6 @@ impl View<'_> {
         let h = ((r.h - 37.) / 4.).min(36.);
         let row = |i: f32| rect(r.x + 6., r.y + 35. + i * h, r.w - 12., h - 3.);
         if let Some(live) = &ui.live {
-            self.panel(r, "Controls", Action::Recordings, Icon::Folder);
             if live.stopping {
                 self.c.centre(row(0.), "Finishing files…", 14., true, MUTED);
                 return;
@@ -779,7 +694,6 @@ impl View<'_> {
                 false,
             );
         } else {
-            self.panel(r, "Controls", Action::Recordings, Icon::Folder);
             self.button(
                 row(0.),
                 Some(Icon::Record),
@@ -1071,20 +985,26 @@ impl Editor {
         let bar = MENU_HEIGHT;
         if let Some(live) = &self.live {
             v.capture_bar(self, live, b);
+            if self.page == Page::Studio {
+                v.menu(self, b, None);
+            }
         }
-        let h = (b.h * 0.22).clamp(176., 204.);
-        let dock_y = b.b() - h - 36.;
-        self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;
-        v.stage(self, rect(GUTTER, bar, b.w - 2. * GUTTER, dock_y - bar));
-        let width = b.w - GUTTER * 5.;
-        let w1 = (width * 0.19).max(168.);
-        let w2 = width * 0.28;
-        let w4 = (width * 0.23).max(198.);
-        let w3 = width - w1 - w2 - w4;
-        v.list(self, rect(GUTTER, dock_y, w1, h), true);
-        v.list(self, rect(2. * GUTTER + w1, dock_y, w2, h), false);
-        v.mixer(self, rect(3. * GUTTER + w1 + w2, dock_y, w3, h));
-        v.controls(self, rect(b.w - GUTTER - w4, dock_y, w4, h));
+        self.panel_row = self.doc.panels.row(b);
+        v.stage(
+            self,
+            rect(GUTTER, bar, b.w - 2. * GUTTER, self.panel_row.top() - bar),
+        );
+        for panel in crate::panels::Panel::ALL {
+            if let Some(r) = self.panel_row.slots[panel as usize] {
+                v.workspace_panel(self, panel, r, false);
+            }
+        }
+        if let Some(x) = self.dock_hint {
+            let row = self.panel_row.area;
+            v.c.fill(rect(x - 2., row.y, 4., row.h), ACCENT);
+            v.c.dot(x, row.y + 4., 4., ACCENT);
+            v.c.dot(x, row.b() - 4., 4., ACCENT);
+        }
         v.status(b, self);
         if editing {
             v.menu(self, b, None);

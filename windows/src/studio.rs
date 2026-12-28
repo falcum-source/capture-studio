@@ -364,6 +364,7 @@ pub struct Studio {
     layered_video: bool,
     #[serde(default)]
     wrapped_chat: bool,
+    pub panels: crate::panels::Layout,
     pub transition: Transition,
     pub scenes: Vec<Scene>,
     pub active: usize,
@@ -398,6 +399,7 @@ impl Default for Studio {
             server: String::new(),
             layered_video: true,
             wrapped_chat: true,
+            panels: Default::default(),
             transition: Transition::default(),
             scenes: vec![Scene {
                 layers: vec![primary_display()],
@@ -502,6 +504,7 @@ impl Studio {
     }
     pub fn normalise(&mut self) {
         self.appearance.normalise();
+        self.panels.normalise();
         if !matches!(self.preview_lines, 0 | 540 | 720 | 1080) {
             self.preview_lines = 0;
         }

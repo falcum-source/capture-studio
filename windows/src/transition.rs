@@ -19,7 +19,7 @@ pub enum Transition {
     Cut = 0,
 }
 
-const DURATION: Duration = Duration::from_millis(400);
+pub(crate) const DURATION: Duration = Duration::from_millis(400);
 
 impl Transition {
     pub const ALL: [Self; 3] = [Self::Cut, Self::Fade, Self::Move];
