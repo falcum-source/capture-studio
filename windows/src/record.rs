@@ -1,6 +1,7 @@
 //! Write one stream of compressed samples to a movie and/or a disk ring.
 //! The ring owns temporary file handles. Export pins handles, not packet data.
 use crate::{
+    codec::Codec,
     media::{Counters, Kind, Packet},
     mp4,
     outputs::Group,
@@ -92,25 +93,29 @@ fn make_file(dir: &Path, prefix: &str, temp: bool) -> io::Result<(PathBuf, File)
 }
 
 struct Movie {
+    q: Quality,
+    codec: Codec,
     path: PathBuf,
     out: BufWriter<File>,
     keep: bool,
     index: Option<mp4::Index>,
 }
 impl Movie {
-    fn new(dir: &Path, name: &str) -> io::Result<Self> {
+    fn new(dir: &Path, name: &str, (q, codec): (Quality, Codec)) -> io::Result<Self> {
         let (_, video) = make_file(dir, ".index-v", true)?;
         let (_, audio) = make_file(dir, ".index-a", true)?;
         let (path, file) = make_file(dir, name, false)?;
         Ok(Self {
+            q,
+            codec,
             path,
             out: BufWriter::with_capacity(128 * 1024, file),
             keep: false,
             index: Some(mp4::Index::new(video, audio)),
         })
     }
-    fn begin(&mut self, q: Quality, avcc: &[u8]) -> io::Result<()> {
-        let header = mp4::init(q, avcc);
+    fn begin(&mut self, config: &[u8]) -> io::Result<()> {
+        let header = mp4::init_codec(self.q, self.codec, config);
         self.index.as_mut().unwrap().begin(header.len());
         self.out.write_all(&header)
     }
@@ -118,12 +123,12 @@ impl Movie {
         self.index.as_mut().unwrap().add(header)?;
         self.out.write_all(header)
     }
-    fn finish(mut self, q: Quality, avcc: &[u8]) -> io::Result<String> {
+    fn finish(mut self, config: &[u8]) -> io::Result<String> {
         self.out.flush()?;
         self.index
             .take()
             .unwrap()
-            .finish(self.out.get_mut(), q, avcc)?;
+            .finish_codec(self.out.get_mut(), self.q, self.codec, config)?;
         self.keep = true;
         Ok(self
             .path
@@ -188,7 +193,7 @@ impl Ring {
     fn save(
         &mut self,
         dir: &Path,
-        q: Quality,
+        format: (Quality, Codec),
         init: &[u8],
         stats: &Arc<Counters>,
         notes: &Sender<String>,
@@ -205,12 +210,12 @@ impl Ring {
             .map(|p| p.file.try_clone())
             .collect::<io::Result<Vec<_>>>()?;
         let base = self.parts.front().unwrap().start;
-        let movie = Movie::new(dir, "Replay")?;
+        let movie = Movie::new(dir, "Replay", format)?;
         let initial = init.to_vec();
         let (state, notes) = (stats.clone(), notes.clone());
         stats.exporting.store(true, Relaxed);
         match thread::Builder::new().name("replay".into()).spawn(move || {
-            let result = export(movie, files, q, &initial, base);
+            let result = export(movie, files, &initial, base);
             let _ = notes.try_send(match result {
                 Ok(name) => format!("Saved {name}"),
                 Err(_) => "Couldn’t save replay. Check disk space.".into(),
@@ -236,15 +241,9 @@ impl Drop for Ring {
 
 /// Seek each immutable piece independently of its previous export. There is
 /// at most one export, and the writer never accesses a closed file again.
-fn export(
-    mut movie: Movie,
-    files: Vec<File>,
-    q: Quality,
-    init: &[u8],
-    base: u64,
-) -> io::Result<String> {
+fn export(mut movie: Movie, files: Vec<File>, init: &[u8], base: u64) -> io::Result<String> {
     use std::io::Seek;
-    movie.begin(q, init)?;
+    movie.begin(init)?;
     let mut seq = 1;
     let mut buf = [0u8; mp4::HEADER];
     for mut file in files {
@@ -274,14 +273,14 @@ fn export(
             }
         }
     }
-    movie.finish(q, init)
+    movie.finish(init)
 }
 
 pub struct Recorder {
     dir: PathBuf,
     full: Option<Movie>,
     ring: Option<Ring>,
-    q: Quality,
+    format: (Quality, Codec),
     init: Vec<u8>,
     base: Option<u64>,
     latest: u64,
@@ -341,12 +340,13 @@ impl Recorder {
                 let q = g.quality;
                 let name = if multiple {
                     format!(
-                        "Recording-{}-{}x{}-{}fps-{}kbps",
+                        "Recording-{}-{}x{}-{}fps-{}kbps-{}",
                         i + 1,
                         q.width,
                         q.height,
                         q.fps,
-                        q.bitrate / 1000
+                        q.bitrate / 1000,
+                        g.codec.label()
                     )
                 } else {
                     "Recording".to_owned()
@@ -355,7 +355,7 @@ impl Recorder {
                     dir.to_owned(),
                     doc.full,
                     if include_ring { seconds(i) } else { 0 },
-                    q,
+                    (q, g.codec),
                     counters
                         .get(i)
                         .ok_or_else(|| io::Error::other("Too many recording outputs."))?
@@ -375,14 +375,27 @@ impl Recorder {
         stats: Arc<Counters>,
         notes: Sender<String>,
     ) -> io::Result<Self> {
+        Self::open_codec(dir, full, seconds, q, Codec::H264, stats, notes)
+    }
+    /// The caller supplies the encoder's codec. Both the temporary fragment
+    /// header and final file index must describe those exact packets.
+    pub fn open_codec(
+        dir: PathBuf,
+        full: bool,
+        seconds: u32,
+        q: Quality,
+        codec: Codec,
+        stats: Arc<Counters>,
+        notes: Sender<String>,
+    ) -> io::Result<Self> {
         check_space(&dir, reserve(q, seconds))?;
-        Self::create(dir, full, seconds, q, stats, notes, "Recording")
+        Self::create(dir, full, seconds, (q, codec), stats, notes, "Recording")
     }
     fn create(
         dir: PathBuf,
         full: bool,
         seconds: u32,
-        q: Quality,
+        format: (Quality, Codec),
         stats: Arc<Counters>,
         notes: Sender<String>,
         name: &str,
@@ -391,7 +404,7 @@ impl Recorder {
             return Err(io::Error::other("Choose a recording or replay first."));
         }
         let full = if full {
-            Some(Movie::new(&dir, name)?)
+            Some(Movie::new(&dir, name, format)?)
         } else {
             None
         };
@@ -405,7 +418,7 @@ impl Recorder {
             dir,
             full,
             ring,
-            q,
+            format,
             init: Vec::new(),
             base: None,
             latest: 0,
@@ -416,7 +429,7 @@ impl Recorder {
     }
     fn save(&mut self) {
         if let Some(r) = &mut self.ring {
-            if r.save(&self.dir, self.q, &self.init, &self.stats, &self.notes)
+            if r.save(&self.dir, self.format, &self.init, &self.stats, &self.notes)
                 .is_err()
             {
                 let _ = self
@@ -439,7 +452,7 @@ impl Recorder {
             }
             self.base = Some(us);
             if let Some(full) = &mut self.full {
-                full.begin(self.q, &self.init)?;
+                full.begin(&self.init)?;
             }
             self.stats.live.store(true, Relaxed);
         }
@@ -538,7 +551,7 @@ impl Recorder {
         }
         if self.base.is_some() {
             if let Some(full) = self.full.take() {
-                let name = full.finish(self.q, &self.init)?;
+                let name = full.finish(&self.init)?;
                 let _ = self.notes.try_send(format!("Saved {name}"));
                 return Ok(Some(name));
             }
@@ -595,10 +608,10 @@ impl Repair {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut input = BufReader::with_capacity(128 * 1024, file);
-        let (q, avcc) = mp4::original(&mut input)?;
+        let (q, codec, config) = mp4::original(&mut input)?;
         let dir = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut movie = Movie::new(dir, "Repaired")?;
-        movie.begin(q, &avcc)?;
+        let mut movie = Movie::new(dir, "Repaired", (q, codec))?;
+        movie.begin(&config)?;
         let mut seq = 1u32;
         let mut header = [0; mp4::HEADER];
         // Freeze the input length. A writer may still have the file open.
@@ -656,7 +669,7 @@ impl Repair {
         if seq == 1 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let name = movie.finish(q, &avcc)?;
+        let name = movie.finish(&config)?;
         self.percent.store(100, Relaxed);
         Ok(Repaired { name, partial })
     }
