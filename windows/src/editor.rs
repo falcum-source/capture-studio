@@ -1524,6 +1524,16 @@ impl Editor {
                     }
                 }
             }
+            Codec(codec)
+                if draft
+                    && self.page == Page::Profile(crate::outputs::RECORDING)
+                    && doc.outputs.followed().is_none() =>
+            {
+                // Choosing a local codec before adding any destinations is
+                // also a custom profile, even with no other changes.
+                doc.outputs.follow = None;
+                doc.outputs.record_codec = codec;
+            }
             Codec(codec) => {
                 let Page::Profile(slot) = self.page else {
                     return Effect::None;
@@ -1544,7 +1554,9 @@ impl Editor {
                         .outputs
                         .streams
                         .get(i)
-                        .map_or((0, crate::codec::Codec::H264), |d| (d.site, d.codec));
+                        .map_or((0, doc.outputs.local_codec()), |d| {
+                            (d.site, d.video_codec())
+                        });
                     let p = doc.outputs.edit(i);
                     // A resolution change may outgrow a 720p or 1080p preset.
                     // Keep custom budgets unless the user asks for the new rate.
@@ -1621,6 +1633,7 @@ impl Editor {
                     }
                     doc.outputs.follow = plan.outputs.follow;
                     doc.outputs.record = plan.outputs.record;
+                    doc.outputs.record_codec = plan.outputs.record_codec;
                     doc.normalise();
                     self.report = None;
                     self.notice("Suggestions applied to draft. Save to keep them.", false);

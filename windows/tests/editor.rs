@@ -2108,7 +2108,58 @@ fn youtube_hardware_codecs_and_1440p_rates_are_explicit_and_saved_per_output() {
     click_setting(&mut ui, &mut c, Action::Follow(None));
     click_setting(&mut ui, &mut c, Action::Resolution(1440));
     assert_eq!(ui.preview_doc().outputs.record.kbps, 32_000);
-    assert!(ui.area(Action::Codec(Av1)).is_none());
+    click_setting(&mut ui, &mut c, Action::Codec(Av1));
+    assert_eq!(ui.preview_doc().outputs.local_codec(), Av1);
+    assert_eq!(ui.preview_doc().outputs.streams[0].video_codec(), H264);
+}
+
+#[test]
+fn recording_and_replay_follow_the_stream_codec_without_losing_the_custom_choice() {
+    use capture_studio::{codec::Codec::*, live::Mode, outputs::RECORDING};
+    let mut doc = Studio::read("", || 2);
+    doc.replay = 1;
+    let mut ui = Editor::new(doc);
+    let recording = Page::Profile(RECORDING);
+    let mut c = Canvas::new(1134, 768, 1.5);
+    ui.open(recording);
+    for codec in [Av1, H264, Hevc] {
+        click_setting(&mut ui, &mut c, Action::Codec(codec));
+        let out = &ui.preview_doc().outputs;
+        assert_eq!(out.follow, None);
+        assert_eq!(out.local_codec(), codec);
+        assert_eq!(out.recording_formats(), [(out.record, codec)]);
+    }
+    let custom = ui.preview_doc().outputs.record;
+    click_setting(&mut ui, &mut c, Action::Open(Page::Output));
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    click_setting(&mut ui, &mut c, Action::Site(2));
+    click_setting(&mut ui, &mut c, Action::Codec(Av1));
+    click_setting(&mut ui, &mut c, Action::Open(recording));
+    assert_eq!(ui.preview_doc().outputs.local_codec(), Hevc);
+    assert_eq!(ui.preview_doc().groups().len(), 2);
+    click_setting(&mut ui, &mut c, Action::Follow(Some(0)));
+    ui.render(&mut c);
+    assert!(ui.area(Action::Codec(H264)).is_none());
+    assert_eq!(ui.action(Action::Codec(H264), ""), Effect::None);
+    let saved = Studio::read(
+        &serde_json::to_string(ui.preview_doc()).unwrap(),
+        || panic!(),
+    );
+    assert_eq!(saved.outputs.local(), saved.outputs.streams[0].profile);
+    assert_eq!(saved.outputs.local_codec(), Av1);
+    assert_eq!(saved.outputs.record_codec, Hevc);
+    for mode in [Mode::Record, Mode::Buffer, Mode::Stream] {
+        let groups = mode.plan(&saved).unwrap().groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].codec, Av1);
+        assert_eq!(groups[0].recording, Some(0));
+    }
+    click_setting(&mut ui, &mut c, Action::Follow(None));
+    assert_eq!(ui.preview_doc().outputs.local(), custom);
+    assert_eq!(ui.preview_doc().outputs.local_codec(), Hevc);
+    assert_eq!(ui.preview_doc().outputs.streams[0].video_codec(), Av1);
+    click_setting(&mut ui, &mut c, Action::Close);
+    assert_eq!(ui.doc.outputs.local_codec(), H264);
 }
 
 #[test]
