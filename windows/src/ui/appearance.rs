@@ -92,9 +92,7 @@ impl View<'_> {
                 "Frosting is unavailable. The editor uses a solid background."
             }
             (_, Backdrop::Opaque) => "Transparency unavailable here. The editor stays opaque.",
-            (_, Backdrop::Acrylic) => {
-                "Frosted stays on when you switch apps. Windows may show a solid colour."
-            }
+            (_, Backdrop::Acrylic) => "The editor stays frosted when you switch apps.",
             _ => "Clear transparency · Preview and output keep their own opacity.",
         };
         self.c.fit_text(row(249.), hint, 13., false, MUTED);

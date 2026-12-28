@@ -1,6 +1,6 @@
 [package]
 name = "capture-studio"
-version = "0.1.54"
+version = "0.1.55"
 edition = "2021"
 
 [dependencies]
@@ -26,7 +26,7 @@ cc = "1.2"
 webview2-com = "0.34"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
- "UI_Composition", "System",
+ "UI_Composition", "UI_ViewManagement", "System",
  "Foundation", "Foundation_Numerics", "Security_Authorization_AppCapabilityAccess",
  "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
  "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
