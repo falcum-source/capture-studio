@@ -2021,6 +2021,13 @@ impl Window {
             VK_RIGHT if matches!(self.ui.page, Page::PreviewMenu(menu) if menu.source.is_some() && !menu.expanded) => {
                 self.act(Action::TransformMenu)
             }
+            VK_ESCAPE if self.ui.audience.name_menu.is_some() => {
+                self.ui.dismiss_name_menu();
+                self.redraw();
+            }
+            VK_UP | VK_DOWN if !in_edit && self.ui.name_menu_arrow(key == VK_DOWN) => {
+                self.redraw();
+            }
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),
             VK_ESCAPE if self.ui.simulation.is_some() => self.act(Action::StopSimulation),
@@ -2339,6 +2346,9 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_ACTIVATE => {
             let active = w.0 & 0xffff != WA_INACTIVE as usize;
             with_window(|window| {
+                if !active {
+                    window.ui.dismiss_name_menu();
+                }
                 if !active && matches!(window.ui.page, Page::PreviewMenu(..)) {
                     window.ui.action(Action::Close, "");
                 }

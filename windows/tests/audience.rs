@@ -608,9 +608,14 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         ui.render(&mut c);
         check(&ui, Action::Audience(cmd));
         if i == 2 {
-            let glow = Action::Audience(Command::ChatAdjust(chat::Control::Glow, 1));
+            let glow = Action::Audience(Command::NameMenu(chat::NameSetting::Glow));
             check(&ui, glow);
-            assert_eq!(ui.action(glow, ""), Effect::Persist);
+            assert_eq!(ui.action(glow, ""), Effect::Redraw);
+            ui.render(&mut c);
+            let bright = Action::Audience(Command::NamePick(chat::NameSetting::Glow, 2));
+            check(&ui, bright);
+            assert_eq!(ui.action(bright, ""), Effect::Persist);
+            ui.render(&mut c);
         }
         if i != 3 {
             check(&ui, Action::Simulate);
@@ -640,6 +645,112 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         restored.scene().layers[0].positions,
         ui.doc.scene().layers[0].positions
     );
+}
+
+#[test]
+fn name_dropdowns_pick_every_option_directly_and_save_during_capture() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action::Audience, Editor, Effect, Page as Screen},
+        live::{Live, Mode},
+        studio::Studio,
+    };
+    use chat::NameSetting::{Effect as Names, Glow, Speed};
+    use Command::{ChatSection, NameMenu, NamePick};
+
+    let mut ui = Editor::new(Studio::default());
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    ui.open(Screen::Audience(Tab::ChatDesign));
+    ui.action(Audience(ChatSection(2)), "");
+    let mut c = Canvas::new(920, 560, 1.);
+    for (field, count) in [(Names, 5), (Speed, 4), (Glow, 5)] {
+        let open = Audience(NameMenu(field));
+        assert_eq!(field.choices().len(), count);
+        for i in (0..count).rev() {
+            ui.render(&mut c);
+            let area = ui.area(open).unwrap();
+            for x in [area.x + 5., area.cx(), area.r() - 5.] {
+                assert_eq!(ui.hit(x, area.cy()), Some(open));
+            }
+            let mut expected = ui.doc.audience.chat_style.clone();
+            assert_eq!(ui.action(open, ""), Effect::Redraw);
+            ui.render(&mut c);
+            assert_eq!(ui.doc.audience.chat_style, expected);
+            assert_eq!(
+                ui.focus,
+                Some(Audience(NamePick(field, field.selected(&expected))))
+            );
+            let pick = Audience(NamePick(field, i));
+            let option = ui.area(pick).unwrap();
+            assert!(option.y > area.b() && option.b() < 560.);
+            assert_eq!(ui.hit(option.cx(), option.cy()), Some(pick));
+            assert_eq!(ui.action(pick, ""), Effect::Persist);
+            assert_eq!(ui.audience.name_menu, None);
+            assert_eq!(ui.focus, Some(open));
+            match field {
+                Names => expected.effect = i,
+                Speed => expected.speed = i as u8 + 1,
+                Glow => expected.glow = i,
+            }
+            assert_eq!(ui.doc.audience.chat_style, expected);
+            let saved = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
+            assert_eq!(saved.audience.chat_style, expected);
+        }
+    }
+}
+
+#[test]
+fn name_dropdowns_support_keyboard_and_cancel_without_changing_the_style() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action::Audience, Editor, Effect, Page as Screen},
+        studio::Studio,
+    };
+    use chat::NameSetting::{Effect as Names, Glow, Speed};
+    use Command::{ChatColour, ChatReset, ChatSection, NameDismiss, NameMenu, NamePick};
+
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(1380, 840, 1.5);
+    ui.open(Screen::Audience(Tab::ChatDesign));
+    ui.action(Audience(ChatSection(2)), "");
+    let original = ui.doc.audience.chat_style.clone();
+    ui.render(&mut c);
+    ui.focus = Some(Audience(NameMenu(Names)));
+    assert!(ui.name_menu_arrow(true));
+    ui.render(&mut c);
+    assert!(ui.name_menu_arrow(false));
+    assert_eq!(ui.focus, Some(Audience(NamePick(Names, 0))));
+    ui.dismiss_name_menu();
+    assert_eq!(ui.focus, Some(Audience(NameMenu(Names))));
+    ui.next_focus(false);
+    assert_eq!(ui.focus, Some(Audience(NameMenu(Speed))));
+    ui.action(ui.focus.unwrap(), "");
+    ui.render(&mut c);
+    ui.next_focus(false);
+    assert_eq!(ui.audience.name_menu, None);
+    assert_eq!(ui.focus, Some(Audience(NameMenu(Glow))));
+    ui.action(ui.focus.unwrap(), "");
+    ui.render(&mut c);
+    let reset = ui.area(Audience(ChatReset)).unwrap();
+    assert_eq!(ui.hit(reset.cx(), reset.cy()), Some(Audience(NameDismiss)));
+    ui.action(Audience(NameDismiss), "");
+    assert_eq!(ui.audience.name_menu, None);
+    ui.next_focus(false);
+    assert_eq!(ui.focus, Some(Audience(ChatColour(2))));
+    ui.action(Audience(NameMenu(Glow)), "");
+    assert_eq!(
+        ui.action(Audience(NamePick(Glow, usize::MAX)), ""),
+        Effect::Redraw
+    );
+    assert_eq!(ui.doc.audience.chat_style, original);
+    ui.action(Audience(NameMenu(Speed)), "");
+    ui.render(&mut c);
+    assert!(ui.name_menu_arrow(true));
+    assert_eq!(ui.action(ui.focus.unwrap(), ""), Effect::Persist);
+    assert_eq!(ui.doc.audience.chat_style.speed, 3);
+    ui.action(Audience(NameMenu(Glow)), "");
+    ui.open(Screen::Studio);
+    assert_eq!(ui.audience.name_menu, None);
 }
 
 #[test]
