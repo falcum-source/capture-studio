@@ -54,6 +54,7 @@ fn ban(source: usize, val: &Value) -> Option<Event> {
 
 #[derive(Default, Debug)]
 pub struct Video {
+    pub owner: String,
     pub channel: Channel,
     pub chat: String,
 }
@@ -64,17 +65,17 @@ pub fn youtube_streams(body: &Value, ids: &[String]) -> Vec<Video> {
         .map(|id| {
             let d = body["items"]
                 .as_array()
-                .and_then(|list| list.iter().find(|row| &row["id"] == id))
-                .map(|r| &r["liveStreamingDetails"]);
-            let Some(details) = d else {
+                .and_then(|list| list.iter().find(|row| &row["id"] == id));
+            let Some(video) = d else {
                 return Video {
                     channel: Channel {
                         count: None,
                         status: "Check video ID",
                     },
-                    chat: String::new(),
+                    ..Default::default()
                 };
             };
+            let details = &video["liveStreamingDetails"];
             let chat = s(&details["activeLiveChatId"]);
             let ended = !s(&details["actualEndTime"]).is_empty();
             let count = (!ended)
@@ -100,6 +101,7 @@ pub fn youtube_streams(body: &Value, ids: &[String]) -> Vec<Video> {
                 String::new()
             };
             Video {
+                owner: s(&video["snippet"]["channelId"]).into(),
                 channel: Channel { count, status },
                 chat,
             }

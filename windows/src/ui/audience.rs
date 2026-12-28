@@ -575,7 +575,19 @@ impl View<'_> {
                     401.,
                     "Use your own Google Cloud project with YouTube Data API v3 enabled.",
                 );
-                info(self,426.,"Access is read-only. You can still use a public API key for chat and viewer counts.");
+                if desk.linking.is_none() {
+                    self.button(
+                        row(422., 31.),
+                        None,
+                        if desk.permissions {
+                            "New sign-in: send and moderate chat"
+                        } else {
+                            "New sign-in: read only · click to enable moderation"
+                        },
+                        Action::Audience(Cmd::Permissions),
+                        desk.permissions,
+                    );
+                }
                 if !ui.message.is_empty() {
                     self.c.fit_text(
                         row(475., 28.),
@@ -746,10 +758,16 @@ impl View<'_> {
                         cmd(Cmd::Pair),
                         true,
                     );
-                    info(
-                        self,
-                        196.,
-                        "Use your public Twitch app ID. You’ll authorize access on Twitch.",
+                    self.button(
+                        row(194., 30.),
+                        None,
+                        if desk.permissions {
+                            "New sign-in: send and moderate chat"
+                        } else {
+                            "New sign-in: read only · click to enable moderation"
+                        },
+                        cmd(Cmd::Permissions),
+                        desk.permissions,
                     );
                 }
                 self.c.fill(row(231., 1.), BORDER);

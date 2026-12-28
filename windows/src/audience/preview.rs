@@ -40,8 +40,8 @@ impl Desk {
 }
 
 impl Editor {
-    /// Only the local Streamer.bot connection starts automatically. Direct
-    /// platform accounts keep their existing explicit tests and API quotas.
+    /// A visible private feed shares one connection with the connection test
+    /// and local preview. A live stream already supplies its own board.
     pub fn sync_chat_preview(
         &mut self,
         listen: impl FnOnce(Shared, &Settings) -> Connection,
@@ -52,14 +52,17 @@ impl Editor {
         }
         let preview = self.doc.preview
             && self.doc.audience.streamerbot.is_some()
-            && !self.live.as_ref().is_some_and(|l| l.mode == Mode::Stream)
+            && !self.live.as_ref().is_some_and(|l| l.active(Mode::Stream))
             && self.doc.audience_options().chat;
         if preview {
             desk.scene_chat.get_or_insert_with(Default::default);
         } else {
             desk.scene_chat = None;
         }
-        let needed = preview || desk.testing;
+        let panels = self.doc.panels.feeds_visible()
+            && self.doc.audience.configured()
+            && !self.live.as_ref().is_some_and(|l| l.active(Mode::Stream));
+        let needed = preview || desk.testing || panels;
         if needed == desk.listening() {
             return false;
         }

@@ -1,6 +1,7 @@
 mod audience;
 mod browser;
 mod events;
+mod feeds;
 mod panels;
 mod settings;
 mod surface;
@@ -225,6 +226,7 @@ struct RepairJob {
 }
 
 struct Window {
+    feeds: feeds::Feeds,
     h: HWND,
     settings: Option<settings::Dialog>,
     panels: [Option<panels::Floating>; COUNT],
@@ -318,6 +320,7 @@ impl Window {
         Ok(Self {
             h,
             settings: None,
+            feeds: Default::default(),
             panels: Default::default(),
             panel_drag: None,
             sessions: Default::default(),
@@ -871,6 +874,13 @@ impl Window {
                 self.redraw();
             }
         }
+        if self.ui.doc.panels.feeds_visible() && self.ui.simulation.is_none() {
+            let revision = self.ui.audience.board.try_lock().ok().map(|b| b.revision);
+            if let Some(rev) = revision.filter(|r| *r != self.ui.audience.feed_revision) {
+                self.ui.audience.feed_revision = rev;
+                self.redraw();
+            }
+        }
         if (self.ui.audience.listening()
             || self
                 .ui
@@ -1307,7 +1317,7 @@ impl Window {
             settings::scale(w, h, self.settings_scale(hwnd))
         } else {
             (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32 / 100.)
-                .min(w as f32 / 920.)
+                .min(w as f32 / self.ui.doc.panels.min_width())
                 .min(h as f32 / 560.)
                 .max(0.25)
         };
@@ -1606,6 +1616,7 @@ impl Window {
     }
 
     unsafe fn act(&mut self, a: Action) {
+        self.close_composer(false);
         self.finish_nudge();
         if a == Action::RetryPreview {
             if let Some(preview) = &mut self.preview {
@@ -1705,8 +1716,9 @@ impl Window {
             Effect::SaveReplay => self.replay(),
             Effect::Audience(cmd) => self.audience_action(cmd),
             Effect::Update(cmd) => self.update(cmd),
-            Effect::Chat => events::show(Feed::Chat),
-            Effect::Events => events::show(Feed::Alerts),
+            Effect::Chat => self.show_feed(Panel::Chat),
+            Effect::Events => self.show_feed(Panel::Events),
+            Effect::FeedControl(panel, control) => self.control_feed(panel, control),
             Effect::SaveReport => {
                 let name = format!(
                     "Capture-Studio-Performance-{}.txt",
@@ -2225,6 +2237,16 @@ impl Window {
         let hit = self.ui.hit_in(panel, x, y);
         match msg {
             WM_RBUTTONUP => {
+                if let Some(
+                    a @ Action::FeedControl(
+                        _,
+                        capture_studio::audience::controls::Control::Select(_),
+                    ),
+                ) = hit
+                {
+                    self.act(a);
+                    return;
+                }
                 self.finish_nudge();
                 if self.ui.preview_menu(x, y) {
                     self.redraw();
@@ -2233,6 +2255,7 @@ impl Window {
                 }
             }
             WM_LBUTTONDOWN => {
+                self.close_composer(false);
                 self.finish_nudge();
                 self.ui.focus = None;
                 let _ = SetFocus(hwnd);
@@ -2415,6 +2438,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             return DefWindowProcW(h,msg,w,l);
         }
+        feeds::COMPLETE=>with_window(|window|window.complete_chat()),
+        WM_MOUSEWHEEL=>with_window(|window|window.feed_wheel(h,w,l)),
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(h,msg,l)),
         WM_CAPTURECHANGED=>with_window(|window|window.cancel_drag()),
         WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
@@ -2615,6 +2640,12 @@ pub fn run() -> Result<()> {
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
                 let mut handled = false;
                 with_window(|window| {
+                    if let Some(taken) =
+                        window.compose_key(msg.hwnd, VIRTUAL_KEY(msg.wParam.0 as u16))
+                    {
+                        handled = taken;
+                        return;
+                    }
                     let target = window.input_window();
                     let panel = window.panel_for(msg.hwnd);
                     if msg.hwnd == target || IsChild(target, msg.hwnd).as_bool() || panel.is_some()
