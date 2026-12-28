@@ -2,6 +2,7 @@ mod history;
 mod selection;
 use crate::{
     draw::*,
+    panels::{self, Panel},
     studio::*,
     transform::{Frame, Handle, SourceDrag, SourceId},
 };
@@ -142,6 +143,8 @@ pub enum Action {
     Close,
     Apply,
     SelectScene(usize),
+    SetTransition(Transition),
+    PanelCommand(panels::Command),
     Select(SourceId),
     Resize(Handle),
     ResetCapture,
@@ -367,6 +370,10 @@ pub struct Editor {
     pub source_offset: usize,
     pub(crate) source_rows: Rect,
     pub rows: usize,
+    pub(crate) scene_rows: usize,
+    pub panel_row: panels::Row,
+    pub dock_hint: Option<f32>,
+    pub(crate) panel_hits: [Vec<Hit>; panels::COUNT],
     pub hits: Vec<Hit>,
     pub hover: Option<Action>,
     pub focus: Option<Action>,
@@ -455,6 +462,10 @@ impl Editor {
             source_offset: 0,
             source_rows: Rect::default(),
             rows: 4,
+            scene_rows: 4,
+            panel_row: Default::default(),
+            dock_hint: None,
+            panel_hits: Default::default(),
             hits: Vec::with_capacity(64),
             hover: None,
             focus: None,
@@ -503,7 +514,11 @@ impl Editor {
             return None;
         }
         let settings = match self.page {
-            Page::Studio | Page::PreviewMenu(..) => Settings::from_studio(&self.doc),
+            Page::Studio | Page::PreviewMenu(..)
+                if self.doc.panels.position(Panel::Mixer) != panels::Position::Hidden =>
+            {
+                Settings::from_studio(&self.doc)
+            }
             Page::Audio if self.testing_audio => {
                 let mut s = Settings::from_studio(self.draft.as_ref()?);
                 s.device &= self.audio_tab == 0;
@@ -583,25 +598,42 @@ impl Editor {
         true
     }
 
+    fn hits_in(&self, panel: Option<Panel>) -> &[Hit] {
+        panel.map_or(&self.hits, |p| &self.panel_hits[p as usize])
+    }
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
-        self.hits
+        self.hit_in(None, x, y)
+    }
+    pub fn hit_in(&self, panel: Option<Panel>, x: f32, y: f32) -> Option<Action> {
+        self.hits_in(panel)
             .iter()
             .rev()
             .find(|h| h.area.contains(x, y))
             .map(|h| h.action)
     }
     pub fn area(&self, action: Action) -> Option<Rect> {
-        self.hits
+        self.area_in(None, action)
+    }
+    pub fn area_in(&self, panel: Option<Panel>, action: Action) -> Option<Rect> {
+        self.hits_in(panel)
             .iter()
             .find(|h| h.action == action)
             .map(|h| h.area)
     }
     pub fn next_focus(&mut self, back: bool) {
+        self.next_focus_in(None, back)
+    }
+    pub fn next_focus_in(&mut self, panel: Option<Panel>, back: bool) {
         // The same source can have a row, two canvases and several outline
         // segments. Visit each action only once and skip pointer-only handles.
-        let mut actions = Vec::with_capacity(self.hits.len());
-        for hit in &self.hits {
-            if !matches!(hit.action, Action::Resize(_)) && !actions.contains(&hit.action) {
+        let hits = self.hits_in(panel);
+        let mut actions = Vec::with_capacity(hits.len());
+        for hit in hits {
+            if !matches!(
+                hit.action,
+                Action::Resize(_) | Action::PanelCommand(panels::Command::Drag(_))
+            ) && !actions.contains(&hit.action)
+            {
                 actions.push(hit.action);
             }
         }
@@ -798,7 +830,7 @@ impl Editor {
         self.scene_offset = self
             .scene_offset
             .min(i)
-            .max((i + 1).saturating_sub(self.rows));
+            .max((i + 1).saturating_sub(self.scene_rows));
         self.load_images();
     }
     pub fn add_picture(&mut self, path: PathBuf) -> Effect {
@@ -849,6 +881,9 @@ impl Editor {
                     | AudioTab(_)
                     | Suppression(_)
                     | SelectScene(_)
+                    | SetTransition(_)
+                    | PanelCommand(_)
+                    | Open(Page::Menu(panels::WINDOWS_MENU))
                     | Open(
                         Page::LiveAudio
                             | Page::Performance
@@ -897,6 +932,7 @@ impl Editor {
         ) {
             self.report = None;
         }
+        let scene_rows = self.scene_rows;
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
             Undo | Redo => return self.restore_edit(action == Redo),
@@ -1123,6 +1159,20 @@ impl Editor {
                     _ => return Effect::None,
                 }
                 self.open(Page::Studio);
+                return Effect::Persist;
+            }
+            SetTransition(mode) => doc.transition = mode,
+            PanelCommand(panels::Command::Drag(_)) => return Effect::None,
+            PanelCommand(command) => {
+                if draft || !matches!(self.page, Page::Studio | Page::Menu(panels::WINDOWS_MENU)) {
+                    return Effect::None;
+                }
+                doc.panels.apply(command);
+                self.open(Page::Studio);
+                self.hits.clear();
+                for hits in &mut self.panel_hits {
+                    hits.clear();
+                }
                 return Effect::Persist;
             }
             SelectScene(i) => {
@@ -1399,6 +1449,7 @@ impl Editor {
             }
             Picture => return Effect::ChoosePicture,
             Scroll(scenes, delta) => {
+                let rows = if scenes { scene_rows } else { self.rows };
                 let offset = if scenes {
                     &mut self.scene_offset
                 } else {
@@ -1411,7 +1462,7 @@ impl Editor {
                 };
                 *offset = offset
                     .saturating_add_signed(delta as isize)
-                    .min(n.saturating_sub(self.rows));
+                    .min(n.saturating_sub(rows));
                 return Effect::Redraw;
             }
             Recordings => return Effect::Recordings,
@@ -1473,8 +1524,11 @@ impl Editor {
     }
 
     pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
+        self.press_in(None, a, x, y)
+    }
+    pub fn press_in(&mut self, panel: Option<Panel>, a: Action, x: f32, y: f32) -> bool {
         if matches!(a, Action::Gain(_) | Action::Style(_)) {
-            let Some(from) = self.area(a) else {
+            let Some(from) = self.area_in(panel, a) else {
                 return false;
             };
             self.drag = Some(Drag::Control { action: a, from });
@@ -1485,7 +1539,12 @@ impl Editor {
             return false;
         }
         if let Action::Select(id) = a {
-            if self.source_rows.contains(x, y) && self.hit(x, y) == Some(a) {
+            let in_list = match self.doc.panels.position(Panel::Sources) {
+                panels::Position::Docked => panel.is_none(),
+                panels::Position::Floating(_) => panel == Some(Panel::Sources),
+                panels::Position::Hidden => false,
+            };
+            if in_list && self.source_rows.contains(x, y) && self.hit_in(panel, x, y) == Some(a) {
                 let from = id.index();
                 let layers = &self.doc.scene().layers;
                 if layers.len() < 2 || layers.get(from).is_none_or(|l| l.locked) {
@@ -1501,7 +1560,7 @@ impl Editor {
                 return true;
             }
         }
-        if !self.doc.preview {
+        if panel.is_some() || !self.doc.preview {
             return false;
         }
         let handle = match a {
@@ -1686,6 +1745,60 @@ impl Editor {
 
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
+        self.draw_at(c, stage, i, self.doc.scene().layers[i].positions[side])
+    }
+
+    fn art_metrics<'a>(
+        &'a self,
+        c: &Canvas,
+        source: &'a Source,
+    ) -> (Option<&'a Pixmap>, &'a str, f32) {
+        let image = match source {
+            Source::Picture(path) => self.image(path),
+            _ => None,
+        };
+        let text = match source {
+            Source::Text(t) => t.as_str(),
+            _ => "Missing picture",
+        };
+        let aspect = image.map_or_else(
+            || c.measure(text, 36., true) / 48. + 0.5,
+            |p| p.width() as f32 / p.height() as f32,
+        );
+        (image, text, aspect)
+    }
+
+    /// Rasterise a source once per scene change, sharing it between output sizes.
+    pub(crate) fn transition_art(&self, i: usize) -> (Pixmap, f32) {
+        let placement = Placement {
+            width: 1.,
+            ..Placement::FIT
+        };
+        let layer = &self.doc.scene().layers[i];
+        let aspect = match layer.source {
+            Source::Audience(feed) => feed.aspect(),
+            _ => self.art_metrics(&Canvas::new(1, 1, 1.), &layer.source).2,
+        };
+        let width = layer.positions.iter().map(|p| p.width).fold(0.0, f32::max);
+        // Divide a four-megapixel budget among visible overlays. The regular
+        // flattened scene takes over again at the end of the animation.
+        let count = self
+            .doc
+            .scene()
+            .layers
+            .iter()
+            .filter(|l| l.visible && l.video().is_none())
+            .count()
+            .max(1);
+        let max_width = (4_000_000. * aspect / count as f32).sqrt();
+        let w = (1920. * width).min(1080. * aspect).min(max_width).max(2.);
+        let h = (w / aspect).clamp(2., 1080.);
+        let mut canvas = Canvas::new(w.ceil() as u32, h.ceil() as u32, 1.);
+        self.draw_at(&mut canvas, rect(0., 0., w, h), i, placement);
+        (canvas.pixels, aspect)
+    }
+
+    fn draw_at(&self, c: &mut Canvas, stage: Rect, i: usize, position: Placement) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
@@ -1695,7 +1808,7 @@ impl Editor {
                 VideoStatus::Ready(aspect) => aspect,
                 _ => 16. / 9.,
             };
-            let frame = layer.positions[side].video_frame(stage, aspect);
+            let frame = position.video_frame(stage, aspect);
             let area = frame.clip(stage);
             if layer.visible && self.preview == Preview::Visible {
                 match status {
@@ -1728,7 +1841,7 @@ impl Editor {
             return frame;
         }
         if let Source::Audience(feed) = layer.source {
-            let frame = layer.positions[side].frame(stage, feed.aspect(), false);
+            let frame = position.frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
                 if self.live.is_some() || self.simulation.is_some() {
@@ -1765,19 +1878,8 @@ impl Editor {
             c.style = style;
             return frame;
         }
-        let image = match &layer.source {
-            Source::Picture(path) => self.image(path),
-            _ => None,
-        };
-        let text = match &layer.source {
-            Source::Text(t) => t.as_str(),
-            _ => "Missing picture",
-        };
-        let aspect = image.map_or_else(
-            || c.measure(text, 36., true) / 48. + 0.5,
-            |p| p.width() as f32 / p.height() as f32,
-        );
-        let Frame { full, visible } = layer.positions[side].frame(stage, aspect, false);
+        let (image, text, aspect) = self.art_metrics(c, &layer.source);
+        let Frame { full, visible } = position.frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {
                 c.image_region(image, full, visible);

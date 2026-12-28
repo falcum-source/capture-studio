@@ -1,8 +1,11 @@
-# Capture Studio 0.1.37 for Windows
+# Capture Studio 0.1.38 for Windows
 
-- Open **Chat → Accounts** for a four-step guide to linking Streamer.bot. It shows where to sign in, how to start the WebSocket server and which settings to enter.
-- Chat reads both newer and older Streamer.bot message formats, including broadcaster messages that arrive without a message ID. The panel keeps updating while you type in another window.
-- Choose **Save and test** and send a new message. The channel changes from **Waiting for chat** to **Receiving chat** when a message arrives. Testing does not start a stream or load earlier messages.
+- Choose **Fade** or **Move** in the **Scene Transitions** panel. **Cut** keeps instant switching.
+- Both transitions start gently, speed up through the middle and slow down as they finish. Each takes 0.4 seconds.
+- With **Move**, a fullscreen facecam slides and shrinks into its saved gameplay corner. Use the same camera in both scenes.
+- Click a scene or press its shortcut to switch. Your choice applies to preview, recording, replay and streaming.
+- Drag panel titles to reorder the bottom row. Drag a panel out or click the pop-out arrow to open a separate window. Drag it back or click the dock icon to return it.
+- Reopen a closed panel through **Windows** at the top. The layout is saved automatically. Choose **Windows → Reset layout** to restore the default arrangement.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

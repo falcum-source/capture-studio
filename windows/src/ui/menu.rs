@@ -6,14 +6,14 @@ impl View<'_> {
         if active.is_some() {
             self.hit(b, Action::Close);
         }
-        self.c.round_alpha(
-            rect(0., 0., b.w, MENU_HEIGHT),
-            RAIL,
-            0.,
-            self.c.opacity(RAIL),
-            true,
-        );
-        self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
+        let windows = crate::panels::WINDOWS_MENU;
+        let x = if ui.live.is_some() { 4. } else { 309. };
+        let r = rect(x, 1., 78., 24.);
+        let button = if active == Some(windows) {
+            Action::Close
+        } else {
+            Open(Menu(windows))
+        };
         let version = if !ui.auto_updates {
             concat!("Backup copy  ·  v", env!("CARGO_PKG_VERSION"))
         } else if matches!(ui.updates, crate::updates::State::Ready(_)) {
@@ -21,30 +21,54 @@ impl View<'_> {
         } else {
             crate::updates::BUILD_LABEL
         };
-        self.c.right(b.r() - 12., 13., version, 12., false, MUTED);
-        for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
-            .iter()
-            .enumerate()
-        {
-            let x = 29. + i as f32 * 52.;
-            let r = rect(x, 1., if i == 4 { 72. } else { 52. }, 24.);
-            let a = if active == Some(i) {
-                Action::Close
-            } else {
-                Open(Menu(i))
-            };
-            if self.over(a) || active == Some(i) {
-                self.c.round(r, LIGHT, 7.);
+
+        if ui.live.is_none() {
+            self.c.round_alpha(
+                rect(0., 0., b.w, MENU_HEIGHT),
+                RAIL,
+                0.,
+                self.c.opacity(RAIL),
+                true,
+            );
+            self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
+            self.c.right(b.r() - 12., 13., version, 12., false, MUTED);
+            for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
+                .iter()
+                .enumerate()
+            {
+                let x = 29. + i as f32 * 52.;
+                let r = rect(x, 1., if i == 4 { 72. } else { 52. }, 24.);
+                let a = if active == Some(i) {
+                    Action::Close
+                } else {
+                    Open(Menu(i))
+                };
+                if self.over(a) || active == Some(i) {
+                    self.c.round(r, LIGHT, 7.);
+                }
+                self.c.centre(r, label, 12.5, false, WHITE);
+                self.hit(r, a);
             }
-            self.c.centre(r, label, 12.5, false, WHITE);
-            self.hit(r, a);
+        }
+        if active == Some(windows) || self.over(button) {
+            self.c.round(r, LIGHT, 6.);
+        }
+        self.c.centre(r, "Windows", 12.5, false, WHITE);
+        self.hit(r, button);
+        if active == Some(windows) {
+            self.windows_menu(ui, x);
+            return;
+        }
+        if ui.live.is_some() {
+            return;
         }
         let Some(index) = active else {
             let right = b.r() - 24. - self.c.measure(version, 12., false);
             if let Some(sim) = &ui.simulation {
-                let mut x = right - 142.;
+                let width = ((right - r.r() - 8.) / 3.).clamp(101., 142.);
+                let mut x = right - width;
                 self.button(
-                    rect(x, 2., 142., 22.),
+                    rect(x, 2., width, 22.),
                     Some(Icon::Stop),
                     "Stop simulation",
                     Action::StopSimulation,
@@ -55,9 +79,9 @@ impl View<'_> {
                     (sim.has_chat(), Icon::Chat, "New message", Feed::Chat),
                 ] {
                     if show {
-                        x -= 138.;
+                        x -= width;
                         self.button(
-                            rect(x, 2., 134., 22.),
+                            rect(x, 2., width - 4., 22.),
                             Some(icon),
                             label,
                             Action::Sample(feed),
@@ -65,7 +89,7 @@ impl View<'_> {
                         );
                     }
                 }
-                if x - 12. - self.c.measure("Preview only", 12.5, true) > 320. {
+                if x - 12. - self.c.measure("Preview only", 12.5, true) > r.r() {
                     self.c
                         .right(x - 12., 13., "Preview only", 12.5, true, ACCENT);
                 }

@@ -3,7 +3,7 @@
 //! Camera inputs supply NV12 or YUY2 and browser visuals use Windows.Graphics.Capture.
 //! All sources leave the frame on the same D3D11 device as the consumer.
 use crate::display_access::{Action, DisplayAccess};
-use capture_studio::{editor::SourceList, studio::VideoSource};
+use capture_studio::{editor::SourceList, studio::VideoSource, transition::Switch};
 use std::time::Instant;
 mod camera;
 mod display;
@@ -25,22 +25,44 @@ impl Plan {
             .unwrap_or_default()
     }
 
-    pub fn reconcile<T>(self, tracks: &mut Vec<Track<T>>, mut open: impl FnMut(&Target) -> T) {
+    pub fn reconcile<T>(
+        self,
+        tracks: &mut Vec<Track<T>>,
+        switch: Option<&mut Switch>,
+        mut open: impl FnMut(&Target) -> T,
+    ) {
         let mut old = std::mem::take(tracks);
         for (index, target) in self.targets {
             if let Some(track) = tracks.iter_mut().find(|t| t.target.same_source(&target)) {
                 track.layers.push(index);
                 continue;
             }
-            let value = if let Some(i) = old.iter().position(|t| t.target.same_source(&target)) {
-                old.swap_remove(i).value
-            } else {
-                open(&target)
-            };
+            let (value, previous) =
+                if let Some(i) = old.iter().position(|t| t.target.same_source(&target)) {
+                    let t = old.swap_remove(i);
+                    (t.value, if switch.is_some() { t.layers } else { vec![] })
+                } else {
+                    (open(&target), vec![])
+                };
             tracks.push(Track {
                 target,
                 layers: vec![index],
+                previous,
                 value,
+            });
+        }
+        if let Some(switch) = switch {
+            // Old-only readers survive just this mix. Never carry a third scene.
+            for mut t in old {
+                if !t.layers.is_empty() {
+                    t.previous = std::mem::take(&mut t.layers);
+                    tracks.push(t);
+                }
+            }
+            switch.match_sources(|from, to| {
+                tracks
+                    .iter()
+                    .any(|t| t.previous.contains(&from) && t.layers.contains(&to))
             });
         }
     }
@@ -49,7 +71,26 @@ impl Plan {
 pub struct Track<T> {
     pub target: Target,
     pub layers: Vec<usize>,
+    pub previous: Vec<usize>,
     pub value: T,
+}
+
+impl<T> Track<T> {
+    pub fn contains(&self, scene: usize, layer: usize) -> bool {
+        if scene == 0 {
+            &self.previous
+        } else {
+            &self.layers
+        }
+        .contains(&layer)
+    }
+
+    pub fn finish(tracks: &mut Vec<Self>) {
+        tracks.retain_mut(|t| {
+            t.previous.clear();
+            !t.layers.is_empty()
+        });
+    }
 }
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -765,17 +806,49 @@ mod tests {
             targets: vec![(0, camera(true)), (2, camera(false))],
             missing: vec![],
         }
-        .reconcile(&mut tracks, &mut open);
+        .reconcile(&mut tracks, None, &mut open);
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].layers, [0, 2]);
         Plan {
             targets: vec![(1, camera(false))],
             missing: vec![],
         }
-        .reconcile(&mut tracks, &mut open);
+        .reconcile(&mut tracks, None, &mut open);
         assert_eq!(tracks[0].value, 1);
         assert_eq!(tracks[0].layers, [1]);
-        Plan::default().reconcile(&mut tracks, open);
+        // A shared camera moves to a different index while an outgoing
+        // camera yields its last frames. It is released at the end of the mix.
+        let mut other = camera(false);
+        other.input = Input::Video {
+            id: "other".into(),
+            webcam: false,
+        };
+        Plan {
+            targets: vec![(1, camera(true)), (0, other)],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, None, &mut open);
+        use capture_studio::transition::{Snapshot, Transition};
+        let mut switch = Switch {
+            mode: Transition::Move,
+            scenes: [0, 1].map(|scene| Snapshot {
+                scene,
+                planes: vec![],
+            }),
+        };
+        Plan {
+            targets: vec![(0, camera(false))],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, Some(&mut switch), &mut open);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].value, 1);
+        assert!(tracks[0].contains(0, 1) && tracks[0].contains(1, 0));
+        assert!(tracks[1].contains(0, 0) && !tracks[1].contains(1, 0));
+        Track::finish(&mut tracks);
+        assert_eq!(tracks.len(), 1);
+        assert!(!tracks[0].contains(0, 1) && tracks[0].contains(1, 0));
+        Plan::default().reconcile(&mut tracks, None, open);
         assert!(tracks.is_empty());
     }
 }
