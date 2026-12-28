@@ -170,9 +170,14 @@ impl<'a> Layout<'a> {
         }
         let a = &l.author;
         if s.badges {
+            let (mod_colour, mod_icon) = if twitch {
+                (0x00ad5f, Icon::Sword)
+            } else {
+                (0x5e84f1, Icon::Wrench)
+            };
             for (show, colour, icon) in [
                 (a.owner, 0xe6344c, Icon::Camera),
-                (a.moderator, 0x04ab60, Icon::Check),
+                (a.moderator, mod_colour, mod_icon),
                 (a.vip, 0xed419d, Icon::Logo),
                 (a.prime, 0x6041b8, Icon::Gamepad),
                 (
@@ -305,12 +310,18 @@ impl<'a> Layout<'a> {
                 match item {
                     Item::Badge(colour, Some(icon)) => {
                         let d = self.size * 0.83;
-                        c.round(
-                            rect(x, y - d / 2., d, d),
-                            colour,
-                            d * if s.glass { 0.28 } else { 0.12 },
-                        );
-                        c.icon(icon, x + d / 2., y, d * 0.82, 0xffffff);
+                        let area = rect(x, y - d / 2., d, d);
+                        match icon {
+                            Icon::Wrench => c.icon(icon, area.cx(), y, d, colour),
+                            Icon::Sword => {
+                                c.fill(area, colour);
+                                c.icon(icon, area.cx(), y, d * 0.9, 0xffffff);
+                            }
+                            _ => {
+                                c.round(area, colour, d * if s.glass { 0.28 } else { 0.12 });
+                                c.icon(icon, area.cx(), y, d * 0.82, 0xffffff);
+                            }
+                        }
                     }
                     Item::Badge(colour, None) => {
                         c.dot(x + self.size * 0.2, y, self.size * 0.155, colour)

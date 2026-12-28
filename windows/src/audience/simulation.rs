@@ -36,7 +36,7 @@ pub(super) fn sample_chat(i: usize, now: Instant) -> Line {
         line.emotes.push((":grin:".into(), "sample".into()));
     }
     line.author.supporter = matches!(i % 8, 1 | 2 | 5 | 6);
-    line.author.moderator = i.is_multiple_of(8);
+    line.author.moderator = matches!(i % 8, 0 | 3);
     line.author.colour = Some(
         [
             0x42c7f5, 0xffab68, 0xb577ff, 0xf17dcd, 0xace873, 0xfac25c, 0x94cbff, 0xfd6682,

@@ -484,6 +484,43 @@ fn viewer(badge: &str, text: &str) -> Event {
 }
 
 #[test]
+fn overlay_moderators_have_a_twitch_sword_or_a_youtube_wrench() {
+    let style = chat::ChatStyle {
+        animate: false,
+        shadow: 0,
+        ..Default::default()
+    };
+    let render = |event: Event| {
+        let Event::Message(line) = event else {
+            panic!()
+        };
+        let lines = [std::sync::Arc::new(line)];
+        let motion = chat::Motion::at(&style, &lines, Duration::ZERO, Duration::from_secs(1));
+        chat::ChatRenderer::default().paint(&style, &lines, motion)
+    };
+    let rgba = |frame: &tiny_skia::Pixmap, x, y| {
+        let p = frame.pixel(x, y).unwrap();
+        [p.red(), p.green(), p.blue(), p.alpha()]
+    };
+
+    // Sample the blade and grip on the rising diagonal of the green square.
+    let sword = render(viewer("moderator", "Hello"));
+    assert_eq!(rgba(&sword, 12, 21), [0, 173, 95, 255]);
+    assert_eq!(rgba(&sword, 42, 26), [255; 4]);
+    assert_eq!(rgba(&sword, 18, 50), [255; 4]);
+
+    // Both YouTube connections get an open jaw and a blue handle on transparent video.
+    let mut yt = sample()["youtube"].clone();
+    yt["items"][0]["authorDetails"]["isChatModerator"] = json!(true);
+    for source in [1, 2] {
+        let wrench = render(youtube(&yt, source, false).messages.remove(0));
+        assert_eq!(rgba(&wrench, 18, 27), [0; 4]);
+        assert_eq!(rgba(&wrench, 24, 26), [94, 132, 241, 255]);
+        assert_eq!(rgba(&wrench, 42, 51), [94, 132, 241, 255]);
+    }
+}
+
+#[test]
 fn chat_role_data_drives_shine_without_colour_changes_to_the_message() {
     let style = chat::ChatStyle::default();
     let mut renderer = chat::ChatRenderer::default();

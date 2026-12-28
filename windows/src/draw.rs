@@ -493,6 +493,7 @@ pub enum Icon {
     YouTube,
     Crown,
     Sword,
+    Wrench,
     Star,
     Heart,
     Logo,
@@ -681,6 +682,31 @@ impl Canvas {
                 l!(4, 12, 12, 20);
                 l!(8, 16, 3, 21);
                 stroke = 2.8 * s;
+            }
+            Wrench => {
+                l!(1.6, 4.7, 5.7, 8.8, 8.8, 5.7, 4.7, 1.6);
+                p.cubic_to(
+                    x + 10.3 * s,
+                    y - s,
+                    x + 16. * s,
+                    y + 4.5 * s,
+                    x + 13.5 * s,
+                    y + 10. * s,
+                );
+                p.line_to(x + 22.3 * s, y + 18.8 * s);
+                p.quad_to(x + 23. * s, y + 19.5 * s, x + 22.3 * s, y + 20.2 * s);
+                p.line_to(x + 20.2 * s, y + 22.3 * s);
+                p.quad_to(x + 19.5 * s, y + 23. * s, x + 18.8 * s, y + 22.3 * s);
+                p.line_to(x + 10. * s, y + 13.5 * s);
+                p.cubic_to(
+                    x + 4.5 * s,
+                    y + 16. * s,
+                    x - s,
+                    y + 10.3 * s,
+                    x + 1.6 * s,
+                    y + 4.7 * s,
+                );
+                stroke = 0.;
             }
             Star => {
                 l!(12, 1, 15, 8, 23, 9, 17, 15, 19, 23, 12, 19, 5, 23, 7, 15, 1, 9, 9, 8);
