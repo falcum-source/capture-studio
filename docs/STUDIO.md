@@ -181,6 +181,17 @@ Open **Controls → Chat** for a separate chat window. Choose **Accounts** while
 2. Drag each source to position it and drag a handle to resize it. Hold **Alt** to crop the edge instead. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
 3. Choose **Alert designer** from the alert source menu or **Tools**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
 
+### Simulate chat and alerts
+
+With the editor preview on, add and show a **Chat overlay**, an **Alert overlay** or both. Click **Simulate overlays** at the top right of the editor or in the source’s three-dot menu. You can move, resize and crop the sources while the samples run. Those layout edits are saved. The sample messages and events are temporary.
+
+- **New message** adds a sample Twitch or YouTube message. Chat also updates every two seconds.
+- **Next alert** skips to the next enabled event. To try a particular event first, select it in **Alert designer** and choose **Simulate on canvas**. Each alert uses its configured style, image, title and duration. Simulation is silent. Use **Text & media → Test sound** separately.
+- Open **Chat** or **Events** to see the corresponding sample feed marked **Simulation**. No account is needed. The real chat history stays separate.
+- Click **Stop simulation** or press **Esc** in the editor. Changing scenes, hiding a feed or starting capture also ends the simulation. Samples never enter the recording, stream or replay overlays.
+
+### Overlay behavior
+
 Earlier versions used two switches for all scenes. Previously enabled overlays are added to each scene with room for them. If a scene is full, remove a layer and add the source you want.
 
 - **Design** offers Modern, Classic, Neon and Minimal, accent presets, and a 2–15 second duration. Set the position on the canvas.

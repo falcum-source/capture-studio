@@ -19,6 +19,7 @@ struct Popout {
 #[derive(Default)]
 struct Data {
     page: Snapshot,
+    simulated: bool,
     style: capture_studio::studio::Appearance,
     offset: usize,
     hide: Option<bool>,
@@ -28,6 +29,22 @@ fn popout(feed: Feed) -> &'static std::thread::LocalKey<Popout> {
     match feed {
         Feed::Chat => &CHAT,
         Feed::Alerts => &EVENTS,
+    }
+}
+pub(super) unsafe fn clear_samples() {
+    for feed in [Feed::Chat, Feed::Alerts] {
+        popout(feed).with(|window| {
+            let h = window.handle.get();
+            let mut data = window.data.borrow_mut();
+            if !h.is_invalid() && data.simulated {
+                data.simulated = false;
+                data.offset = 0;
+                data.page = Snapshot::default();
+                drop(data);
+                let _ = InvalidateRect(h, None, false);
+                let _ = UpdateWindow(h);
+            }
+        });
     }
 }
 pub(super) unsafe fn close() {
@@ -117,7 +134,17 @@ unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
             data.hide = Some(hide);
             let _ = InvalidateRect(h, None, false);
         }
-        if let Ok(board) = window.ui.audience.board.try_lock() {
+        let simulation = window.ui.simulation.as_ref().filter(|s| match feed {
+            Feed::Chat => s.has_chat(),
+            Feed::Alerts => s.has_alerts(),
+        });
+        if data.simulated != simulation.is_some() {
+            data.simulated = simulation.is_some();
+            data.offset = 0;
+            data.page = Snapshot::default();
+            let _ = InvalidateRect(h, None, false);
+        }
+        let mut show = |board: &capture_studio::audience::Board| {
             let next = data.offset.saturating_add_signed(delta as isize);
             let alerts = feed == Feed::Alerts;
             let count = if alerts {
@@ -136,6 +163,11 @@ unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
                 data.page = page;
                 let _ = InvalidateRect(h, None, false);
             }
+        };
+        if let Some(sim) = simulation {
+            show(&sim.board);
+        } else if let Ok(board) = window.ui.audience.board.try_lock() {
+            show(&board);
         }
     });
 }
@@ -189,9 +221,12 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &Data) {
             BASE,
         );
     }
-    let label = page
-        .viewers()
-        .map_or_else(|| "All channels".into(), |n| format!("{n} watching"));
+    let label = if data.simulated {
+        "Simulation".into()
+    } else {
+        page.viewers()
+            .map_or_else(|| "All channels".into(), |n| format!("{n} watching"))
+    };
     c.right(b.w - 18., 26., &label, 13., true, ACCENT);
     c.fill(rect(0., 51., b.w, 1.), BORDER);
     let statuses = page

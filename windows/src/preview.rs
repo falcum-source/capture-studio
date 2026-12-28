@@ -31,6 +31,7 @@ struct Layout {
     accent: usize,
     layers: Vec<Layer>,
     selected: Option<SourceId>,
+    simulation_frame: u64,
     side: usize,
     scale: f32,
 }
@@ -495,6 +496,7 @@ impl Preview {
         let areas = ui.stages.map(|r| c.bounds_px(r));
         let accent = ui.appearance().accent;
         let layers = &ui.doc.scene().layers;
+        let simulation_frame = ui.simulation_frame();
         if self.layout.as_ref().is_some_and(|s| {
             s.areas == areas
                 && s.overlays == overlays
@@ -506,11 +508,19 @@ impl Preview {
         }) {
             // Hover, typing, live meters and settings edits change the panel
             // even when scene geometry is unchanged. Reuse its existing surface.
+            let refresh = self
+                .layout
+                .as_ref()
+                .is_some_and(|s| s.simulation_frame != simulation_frame);
             unsafe {
                 let mut changed = false;
                 for (area, surface) in overlays.iter().zip(&self.overlays) {
                     if let (Some(area), Some(surface)) = (area, surface) {
-                        if let Some(popup) = area.popup {
+                        if refresh {
+                            // A new sample changes the canvas even if the source hasn't moved.
+                            self.paint_overlay(c, surface, area.bounds, None)?;
+                            changed = true;
+                        } else if let Some(popup) = area.popup {
                             if self
                                 .paint_overlay(c, surface, area.bounds, Some(popup))
                                 .is_err()
@@ -525,6 +535,9 @@ impl Preview {
                 if changed {
                     self.device.Commit()?;
                 }
+            }
+            if let Some(layout) = &mut self.layout {
+                layout.simulation_frame = simulation_frame;
             }
             return Ok(());
         }
@@ -625,6 +638,7 @@ impl Preview {
             overlays,
             accent,
             layers: layers.clone(),
+            simulation_frame,
             selected: ui.selected,
             side: ui.side,
             scale: c.scale,
