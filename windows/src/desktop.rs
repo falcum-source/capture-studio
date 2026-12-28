@@ -1485,6 +1485,7 @@ impl Window {
             if let Some(capture) = &mut self.capture {
                 if let Err(message) = capture.scene(&mut self.ui, plan, capture_switch) {
                     switch = None;
+                    self.preview_sources.clear();
                     self.ui.notice(&message, true);
                 }
             }

@@ -228,6 +228,9 @@ impl View<'_> {
             }
             right -= 10.;
         }
+        if self.c.measure(&info, 12.5, false) > right - x {
+            info = info.replace("    ·    ", " · ").replace(" of ", "/");
+        }
         let info_width = self.c.measure(&info, 12.5, false).min(right - x);
         self.c.fit_text(
             rect(right - info_width, bar.y, info_width, bar.h),
@@ -237,7 +240,7 @@ impl View<'_> {
             MUTED,
         );
         let w = right - info_width - x - 18.;
-        if w > 20. {
+        if w >= 48. {
             self.c.fit_text(
                 rect(x, bar.y, w, bar.h),
                 &ui.doc.scene().name,
