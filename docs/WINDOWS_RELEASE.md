@@ -1,8 +1,14 @@
-# Capture Studio 0.1.57 for Windows
+# Capture Studio 0.1.58 for Windows
 
 - Choose **Windows → Stream stats** for a compact viewer graph. Drag its title to either side, stack it with Chat, or float and resize it on another monitor. Your layout is saved.
 - Pick **All**, **YouTube** or **Twitch**. Hover over the graph for the exact count and local time. See current, average and peak viewers plus estimated revenue from reported paid activity.
 - Stats use your existing audience connection. Chat and Stream events can stay closed.
+
+### Also included from 0.1.57
+
+- **Chat** now shows the name and message together in one continuous feed. Long messages wrap, and you can click anywhere on a viewer’s message to moderate it.
+- Chat uses your overlay’s name and message colours. Animated names keep their colours in a still pattern. Your on-stream overlay stays unchanged.
+- Click the gear in Chat while idle or open **Settings → Appearance**. Adjust **Transparency** and **Frosted** for both docked and floating chat. The message field stays solid.
 
 ### Also included from 0.1.56
 

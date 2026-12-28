@@ -75,6 +75,8 @@ impl Window {
         ) else {
             return;
         };
+        // Keep the native field and selection opaque over clear and frosted chat.
+        let _ = surface::install_edit(h);
         SendMessageW(h, WM_SETFONT, WPARAM(self.font.0 as _), LPARAM(1));
         SendMessageW(h, EM_SETLIMITTEXT, WPARAM(1024), LPARAM(0));
         self.feeds.composer = Some(Composer {
