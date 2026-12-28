@@ -347,6 +347,14 @@ fn main() {
             c = Canvas::new(756, 512, 1.);
         }
         ui.render(&mut c);
+        if name == "effects" {
+            let r = ui.area(Action::Blur(0)).unwrap();
+            ui.press(Action::Blur(0), r.x + 0.05 * r.w, r.cy());
+            ui.render(&mut c);
+            c.pixels.save_png(format!("{dir}/blur-drag.png")).unwrap();
+            ui.finish_drag();
+            ui.render(&mut c);
+        }
         if name == "chat-motion" {
             ui.audience.chat_section = 0;
             ui.doc.audience.chat_style.glass = false;

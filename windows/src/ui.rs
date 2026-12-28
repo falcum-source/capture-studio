@@ -968,21 +968,20 @@ pub struct PreviewOverlay {
     dimmed: bool,
 }
 
-impl Page {
-    fn dims_preview(self) -> bool {
-        !matches!(
-            self,
-            Page::Studio | Page::Menu(_) | Page::PreviewMenu(..) | Page::Appearance
-        )
-    }
-}
-
 impl Editor {
+    fn dims_preview(&self) -> bool {
+        !matches!(self.drag, Some(Drag::Blur { .. }))
+            && !matches!(
+                self.page,
+                Page::Studio | Page::Menu(_) | Page::PreviewMenu(..) | Page::Appearance
+            )
+    }
+
     pub fn preview_overlays(&self, c: &Canvas) -> [Option<PreviewOverlay>; 2] {
         if self.preview != Preview::Visible || self.preview_config().is_none() {
             return [None; 2];
         }
-        let dimmed = self.draft.is_none() && self.page.dims_preview();
+        let dimmed = self.draft.is_none() && self.dims_preview();
         let has_art = (self.live.is_none() && self.selected.is_some())
             || self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
                 (l.shown(0) || l.shown(1))
@@ -1117,7 +1116,7 @@ impl Editor {
             v.context_menu(self, menu, b);
         } else if self.page != Page::Studio {
             v.hits.clear();
-            if self.page.dims_preview() {
+            if self.dims_preview() {
                 v.c.tint(b, 0x030407, 165);
             }
             if let Page::Menu(i) = self.page {
@@ -1239,6 +1238,12 @@ impl View<'_> {
         let bottom = dialog.b() - 64.;
         let mid = |dy: f32, h: f32| rect(x, y + dy, width, h);
         let small = |dy: f32| rect(x, y + dy, width, 42.);
+        // Keep the track under the pointer while revealing the undimmed
+        // canvas for fine adjustments. Restore the full panel on release.
+        if let Some(Drag::Blur { index, .. }) = ui.drag {
+            self.blur_slider(ui, index, mid);
+            return;
+        }
         self.popup(dialog);
         if rail > 0. {
             self.c.fill(

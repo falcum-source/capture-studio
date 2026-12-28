@@ -99,38 +99,31 @@ impl View<'_> {
             false,
             MUTED,
         );
-        for (n, (name, value)) in [
-            ("Opacity", fx.opacity),
-            ("Saturation", fx.saturation),
-            ("Blur", fx.blur),
-        ]
-        .into_iter()
-        .enumerate()
+        for (n, (name, value)) in [("Opacity", fx.opacity), ("Saturation", fx.saturation)]
+            .into_iter()
+            .enumerate()
         {
             let y = 44. + 70. * n as f32;
             self.c.fit_text(mid(y, 22.), name, 13., true, WHITE);
             self.segments(
                 mid(y + 24., 36.),
-                if n == 2 {
-                    &["Off", "Light", "Medium", "Strong", "Max"]
-                } else {
-                    &["0%", "25%", "50%", "75%", "100%"]
-                },
+                &["0%", "25%", "50%", "75%", "100%"],
                 usize::from(value / 25),
                 |k| {
                     let v = (k * 25) as u8;
-                    let next = match n {
-                        0 => Effects { opacity: v, ..fx },
-                        1 => Effects {
+                    let next = if n == 0 {
+                        Effects { opacity: v, ..fx }
+                    } else {
+                        Effects {
                             saturation: v,
                             ..fx
-                        },
-                        _ => Effects { blur: v, ..fx },
+                        }
                     };
                     Action::SetEffects(i, next)
                 },
             );
         }
+        self.blur_slider(ui, i, &mid);
         let r = mid(270., 38.);
         self.button(
             rect(r.x, r.y, 110., r.h),
@@ -145,6 +138,28 @@ impl View<'_> {
             "Done",
             Action::Close,
             true,
+        );
+    }
+
+    pub(super) fn blur_slider(
+        &mut self,
+        ui: &Editor,
+        index: usize,
+        mid: impl Fn(f32, f32) -> Rect,
+    ) {
+        let r = mid(184., 60.);
+        if matches!(ui.drag, Some(Drag::Blur { .. })) {
+            self.popup(r.inset(-14.));
+        }
+        let amount = ui.doc.scene().layers[index].effects.blur;
+        self.c.text(r.x, r.y + 11., "Blur", 13., true, WHITE);
+        self.c
+            .right(r.r(), r.y + 11., &format!("{amount}%"), 14., true, ACCENT);
+        self.slider(
+            rect(r.x + 5., r.y + 40., r.w - 10., 4.),
+            f32::from(amount) / 100.,
+            true,
+            Action::Blur(index),
         );
     }
 }

@@ -353,21 +353,34 @@ fn blur_controls_share_settings_on_links_and_leave_a_duplicate_independent() {
     let sharp = ui.doc.scene().layers[0].effects;
     ui.open(Page::SourceEffects(0));
     let mut canvas = Canvas::new(920, 560, 1.);
-    for amount in [25, 50, 75, 100, 0, 50] {
-        ui.render(&mut canvas);
-        let action = SetEffects(
-            0,
+    ui.render(&mut canvas);
+    let r = ui.area(Blur(0)).expect("blur slider");
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(Blur(0)));
+    let x = |amount: f32| r.x + r.w * amount / 100.;
+    assert!(ui.press(Blur(0), x(1.), r.cy()));
+    assert_eq!(ui.doc.scene().layers[0].effects.blur, 1);
+    for amount in [3, 5, 11, 24, 25, 50, 75, 100, 0, 7] {
+        ui.motion(x(f32::from(amount)), r.cy());
+        assert_eq!(
+            ui.doc.scene().layers[0].effects,
             Effects {
                 blur: amount,
                 ..sharp
-            },
+            }
         );
-        let r = ui.area(action).expect("blur strength");
-        assert_eq!(ui.hit(r.cx(), r.cy()), Some(action));
-        assert_eq!(ui.action(action, ""), Effect::Persist);
     }
+    ui.render(&mut canvas);
+    assert_eq!(ui.area(Blur(0)), Some(r));
+    assert!(ui.area(Close).is_none());
+    assert!(ui.finish_drag());
+    ui.render(&mut canvas);
+    assert!(ui.area(Close).is_some());
     ui.action(Close, "");
-    let linked = Effects { blur: 50, ..sharp };
+    ui.action(Undo, "");
+    assert_eq!(ui.doc.scene().layers[0].effects, sharp);
+    ui.action(Redo, "");
+    let linked = Effects { blur: 7, ..sharp };
+    assert_eq!(reload(&ui).doc.scene().layers[0].effects, linked);
     for (w, h) in [(640, 360), (360, 640)] {
         assert!(matches!(ui.artwork(w,h,true).unwrap().as_slice(),
             [Artwork::Video(0, _, fx)] if *fx == linked));
@@ -475,4 +488,75 @@ fn static_blur_is_baked_into_output_and_transition_without_modifying_other_layer
     assert_eq!(ui.overlay_at(960, 540).unwrap().unwrap(), original);
     let transition = Snapshot::new(&ui);
     assert_ne!(transition.planes[0].art, transition.planes[1].art);
+}
+
+#[test]
+fn blur_slider_clamps_and_supports_single_step_keyboard_edits() {
+    let mut ui = editor();
+    add_text(&mut ui, "Title");
+    ui.open(Page::SourceEffects(0));
+    let mut canvas = Canvas::new(1150, 700, 1.25);
+    ui.render(&mut canvas);
+    let r = ui.area(Blur(0)).unwrap();
+    assert!(ui.press(Blur(0), r.cx(), r.cy()));
+    ui.motion(r.r() + 200., r.cy());
+    assert_eq!(ui.doc.scene().layers[0].effects.blur, 100);
+    assert!(ui.blur_step(false).is_none());
+    ui.finish_drag();
+    assert!(ui.blur_step(true).is_none());
+    let action = ui.blur_step(false).unwrap();
+    assert_eq!(ui.action(action, ""), Effect::Persist);
+    assert_eq!(ui.doc.scene().layers[0].effects.blur, 99);
+    assert!(ui.press(Blur(0), r.cx(), r.cy()));
+    ui.motion(r.x - 100., 0.);
+    ui.finish_drag();
+    assert_eq!(ui.doc.scene().layers[0].effects.blur, 0);
+    assert!(ui.blur_step(false).is_none());
+    for strength in 1..=5 {
+        let action = ui.blur_step(true).unwrap();
+        assert_eq!(ui.action(action, ""), Effect::Persist);
+        assert_eq!(ui.doc.scene().layers[0].effects.blur, strength);
+    }
+    ui.doc.scene_mut().layers[0].locked = true;
+    assert!(!ui.press(Blur(0), r.cx(), r.cy()));
+    assert!(ui.blur_step(false).is_none());
+    ui.doc.scene_mut().layers[0].locked = false;
+    ui.action(Close, "");
+    assert!(!ui.press(Blur(0), r.cx(), r.cy()));
+    assert!(ui.blur_step(false).is_none());
+}
+
+#[test]
+fn low_blur_preserves_detail_and_changes_gradually_below_the_old_light_preset() {
+    let mut image = tiny_skia::Pixmap::new(1920, 5).unwrap();
+    for row in image.data_mut().as_chunks_mut::<{ 1920 * 4 }>().0 {
+        row[..960 * 4].fill(255);
+    }
+    let fx = |blur| Effects {
+        blur,
+        ..Effects::default()
+    };
+    assert_eq!(fx(1).blur_dimensions(1920, 1080), (1920, 1080));
+    assert_eq!(fx(10).blur_dimensions(1920, 1080), (960, 540));
+    assert_eq!(fx(25).blur_dimensions(1920, 1080), (480, 270));
+    assert_eq!(fx(25).blur_sigma(1920., 1080.), 6.);
+    assert_eq!(fx(2).blur_dimensions(425, 201), (425, 201));
+    let mut previous = 0;
+    for amount in [1, 2, 3, 5, 7, 10, 15, 20, 25] {
+        let mut tile = image.clone();
+        fx(amount).apply(&mut tile);
+        let edge = &tile.pixels()[1920 * 2 + 960..1920 * 3];
+        let spread = edge
+            .iter()
+            .map(|pixel| u32::from(pixel.alpha()))
+            .sum::<u32>();
+        assert!(
+            spread > previous,
+            "{amount}% spread {spread} after {previous}"
+        );
+        if amount == 1 {
+            assert!(edge[0].alpha() < 15);
+        }
+        previous = spread;
+    }
 }

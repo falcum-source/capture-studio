@@ -239,6 +239,7 @@ pub enum Action {
     DuplicateSource(usize),
     MakeIndependent(usize),
     SetEffects(usize, Effects),
+    Blur(usize),
     Duplicate,
     Delete,
     Scroll(bool, i32),
@@ -282,6 +283,11 @@ pub struct Hit {
 pub(crate) const LIST_ROW: f32 = 28.;
 
 pub enum Drag {
+    Blur {
+        index: usize,
+        initial: u8,
+        track: Rect,
+    },
     Panels(Box<panels::Resize>),
     SourceRow {
         from: usize,
@@ -1844,7 +1850,7 @@ impl Editor {
             }
             Recordings => return Effect::Recordings,
             Repair => return Effect::Repair,
-            Gain(_) | Resize(_) | Field(_) => return Effect::None,
+            Gain(_) | Blur(_) | Resize(_) | Field(_) => return Effect::None,
         }
         doc.normalise();
         if draft {
@@ -1932,6 +1938,20 @@ impl Editor {
                 return false;
             };
             self.drag = Some(Drag::Panels(Box::new(resize)));
+            return true;
+        }
+        if let Action::Blur(index) = a {
+            let (Some(track), Some(initial)) = (self.area_in(panel, a), self.editable_blur(index))
+            else {
+                return false;
+            };
+            self.focus = Some(a);
+            self.drag = Some(Drag::Blur {
+                index,
+                initial,
+                track,
+            });
+            self.motion(x, y);
             return true;
         }
         if matches!(a, Action::Gain(_) | Action::Style(_)) {
@@ -2045,6 +2065,10 @@ impl Editor {
 
     pub fn motion(&mut self, x: f32, y: f32) {
         match &mut self.drag {
+            Some(Drag::Blur { index, track, .. }) => {
+                let fraction = ((x - track.x) / track.w).clamp(0., 1.);
+                self.doc.scene_mut().layers[*index].effects.blur = (fraction * 100.).round() as u8;
+            }
             Some(Drag::Panels(resize)) => resize.update(&mut self.doc.panels, x, y),
             Some(Drag::SourceRow {
                 start_y, pointer, ..
