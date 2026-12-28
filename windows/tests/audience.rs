@@ -438,3 +438,174 @@ fn simulation_respects_hidden_layers_preview_and_disabled_rules() {
     ui.open(Screen::View);
     assert!(ui.simulation.is_none());
 }
+
+#[test]
+fn v2_link_is_the_default_and_never_changes_accounts() {
+    use chat::ChatStyle;
+    let input="https://chat.johnnycyan.com/v2/?channel=sample&size=3&emoteScale=1&font=0&height=0&voice=Brian&weight=5&shadow=1&animate=true&readable=true&yt=other";
+    let style = ChatStyle::from_cyan(input).unwrap();
+    assert_eq!(style, ChatStyle::default());
+    assert_eq!(chat::SIZES[style.size], 48);
+    assert_eq!((style.stroke, style.indicator, style.opacity), (0, 0, 0));
+    let saved = serde_json::to_string(&style).unwrap();
+    assert!(!saved.contains("Brian") && !saved.contains("sample") && !saved.contains("other"));
+    assert!(
+        ChatStyle::from_cyan("https://chat.johnnycyan.com@example.org/v2/?channel=abc").is_err()
+    );
+    assert!(ChatStyle::from_cyan("https://chat.johnnycyan.com/v2/?scale=NaN").is_err());
+    let adjusted=ChatStyle::from_cyan("https://chat.johnnycyan.com/v2/?font=1&size=2&height=3&emoteScale=2&stroke=1&scale=0.8&hide_badges=true").unwrap();
+    assert_eq!(
+        (
+            adjusted.font,
+            adjusted.size,
+            adjusted.spacing,
+            adjusted.scale,
+            adjusted.emote_scale
+        ),
+        (1, 1, 3, 80, 200)
+    );
+    assert!(!adjusted.badges);
+}
+
+fn viewer(badge: &str, text: &str) -> Event {
+    twitch(&json!({"metadata":{"message_type":"notification","subscription_type":"channel.chat.message"},
+    "payload":{"event":{"chatter_user_name":"Nova","chatter_user_id":"123","message_id":badge,
+    "message":{"text":text,"fragments":[{"type":"emote","text":"Kappa","emote":{"id":"25"}},
+    {"type":"emote","text":"discard","emote":{"id":"../path"}}]},
+    "badges":[{"set_id":badge}],"color":"#55C8FF"}}})).unwrap()
+}
+
+#[test]
+fn chat_role_data_drives_shine_without_colour_changes_to_the_message() {
+    let style = chat::ChatStyle::default();
+    let mut renderer = chat::ChatRenderer::default();
+    for badge in [
+        "subscriber",
+        "founder",
+        "moderator",
+        "premium",
+        "sub-gifter",
+    ] {
+        let Event::Message(l) = viewer(badge, "Hello chat!") else {
+            panic!()
+        };
+        assert_eq!(style.name_colour(&l), 0x55c8ff);
+        assert_eq!(l.emotes, vec![("Kappa".into(), "25".into())]);
+        let eligible = matches!(badge, "subscriber" | "founder");
+        assert_eq!(style.animated_name(&l), eligible);
+        let lines = [std::sync::Arc::new(l)];
+        let mut frame = |phase| renderer.paint(&style, &lines, chat::Motion { phase, entry: 4 });
+        let first = frame(0);
+        let later = frame(40);
+        assert_eq!(first.data() != later.data(), eligible);
+        assert_eq!(first.pixel(0, 0).unwrap().alpha(), 0);
+        assert_eq!(first.pixel(1199, 50).unwrap().alpha(), 0);
+        let mut white = false;
+        for (a, b) in first
+            .data()
+            .as_chunks::<4800>()
+            .0
+            .iter()
+            .zip(later.data().as_chunks::<4800>().0.iter())
+        {
+            assert_eq!(a[800..], b[800..]);
+            white |= a[800..].as_chunks::<4>().0.contains(&[255; 4]);
+        }
+        assert!(white);
+    }
+    let mut yt = sample()["youtube"].clone();
+    yt["items"][0]["authorDetails"]["isChatSponsor"] = json!(true);
+    let page = youtube(&yt, 1, false);
+    let Event::Message(l) = &page.messages[0] else {
+        panic!()
+    };
+    assert!(style.animated_name(l));
+    let Event::Message(superchat) = &page.messages[1] else {
+        panic!()
+    };
+    assert!(!style.animated_name(superchat));
+}
+
+#[test]
+fn wrapping_is_bounded_and_filtering_never_deletes_the_private_feed() {
+    let mut board = Board::default();
+    let mut s = Settings::default();
+    s.overlay.chat = true;
+    s.chat_style.shadow = 0;
+    s.chat_style.animate = false;
+    board.apply(viewer("subscriber", &"W".repeat(300)));
+    board.apply(viewer("vip", "!points"));
+    s.chat_style.commands = false;
+    let now = Instant::now();
+    let display = board.configured_display(&s, false, now).unwrap();
+    assert_eq!(display.messages.len(), 1);
+    let chat = Tiles::new(&display, None).chat.unwrap().bitmap;
+    assert!((200..=chat::HEIGHT).contains(&chat.height()));
+    assert!(chat
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| p[3] == 0 || p[..3] != [0; 3]));
+    s.chat_style.blocked = "@nova, Someone".into();
+    assert!(board.configured_display(&s, false, now).is_none());
+    s.chat_style.blocked.clear();
+    s.chat_style.lifetime = 1;
+    assert!(board
+        .configured_display(&s, false, now + Duration::from_secs(6))
+        .is_none());
+    assert_eq!(board.chat.len(), 2);
+}
+
+#[test]
+fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Action, Editor, Effect, Page as Screen},
+        studio::{Feed, Studio},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    let mut c = Canvas::new(920, 560, 1.);
+    ui.open(Screen::LayerOptions(0));
+    ui.render(&mut c);
+    let open = Action::Open(Screen::Audience(Tab::ChatDesign));
+    let check = |ui: &Editor, a| {
+        let r = ui.area(a).unwrap_or_else(|| panic!("{a:?} not available"));
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        assert!(r.x >= 0. && r.r() <= 920. && r.y >= 0. && r.b() <= 560.);
+    };
+    check(&ui, open);
+    ui.action(open, "");
+    let alert = ui.doc.audience.design(0);
+    for (i, cmd) in [
+        Command::ChatFont,
+        Command::ChatAdjust(chat::Control::Scale, -1),
+        Command::ChatColour(3),
+        Command::ChatAdjust(chat::Control::Animate, 1),
+        Command::SaveFilters,
+        Command::ChatImport,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.render(&mut c);
+        let section = Action::Audience(Command::ChatSection(i));
+        check(&ui, section);
+        ui.action(section, "");
+        ui.render(&mut c);
+        check(&ui, Action::Audience(cmd));
+        check(&ui, Action::Simulate);
+        if matches!(cmd, Command::ChatAdjust(..)) {
+            assert_eq!(ui.action(Action::Audience(cmd), ""), Effect::Persist);
+        }
+    }
+    let restored = Studio::read(&serde_json::to_string(&ui.doc).unwrap(), || panic!());
+    assert_eq!(restored.audience.chat_style.scale, 90);
+    assert!(!restored.audience.chat_style.animate);
+    assert_eq!(restored.audience.design(0), alert);
+    assert_eq!(
+        restored.scene().layers[0].positions,
+        ui.doc.scene().layers[0].positions
+    );
+}

@@ -186,6 +186,20 @@ Open **Controls → Chat** for a separate chat window. Choose **Accounts** while
 2. Drag each source to position it and drag a handle to resize it. Hold **Alt** to crop the edge instead. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
 3. Choose **Alert designer** from the alert source menu or **Tools**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
 
+### Chat designer
+
+Choose **Tools → Chat designer** or open the three dots beside **Chat overlay** in Sources. The preview uses sample messages. Changes save automatically across scenes, including during a stream. The wide and portrait canvases keep their own positions, crops and sizes.
+
+- **Appearance** starts with Large (48 px), Baloo Tammudu 2, Thick, a small soft shadow, white messages and no stroke or platform indicator. Choose a local TTF or OTF up to 12 MB for a custom font. Keep the file in place. Static fonts have their own fixed weights.
+- **Layout** starts with a transparent background, 100% chat and emote scales, Smallest line spacing and the newest message at the bottom. Up to ten messages fit by default. Long messages wrap, leaving room for fewer earlier messages. Text size is measured inside a 1200 × 720 source before canvas resizing.
+- **Names** adds a moving purple and white highlight to Twitch subscribers (including founders) and YouTube members. Change either colour, the speed or who gets the effect. Choose **Off** to show regular colours. Twitch provides name colours when available. Other names receive a consistent colour. Brighten dark colours for better contrast.
+- **Messages** controls entry animation, expiry, names, colons, role badges, Twitch emotes, commands and common bots. The overlay loads static Twitch emotes from Twitch’s CDN in the background. Unavailable images keep their text. Badges use built-in role icons.
+- **Filtering** limits the public overlay by platform, membership or name. Click **Apply name filters** after editing either list. The private chat window keeps its history. Changes here leave alert rules alone.
+- **Import link** reads supported appearance settings from a Cyan Chat v2 URL locally. It accepts Baloo and Segoe UI links. Connect Twitch and YouTube under **Accounts** separately. Pasted links are never opened or saved. The designer does not run voice or media commands or load third-party name paints.
+- **Reset chat style** restores the defaults and clears the chat filters. **Simulate on canvas** shows how the style looks over your scene.
+
+The Baloo Tammudu 2 fonts are distributed under the [SIL Open Font License](../windows/assets/OFL.txt). The bold face uses the [Cyan Chat v2 font](https://github.com/Johnnycyan/cyan-chat/tree/ce7dddf/src/v2/styles). The variable Latin face comes from Fontsource 6.0.1.
+
 ### Simulate chat and alerts
 
 With the editor preview on, add and show a **Chat overlay**, an **Alert overlay** or both. Click **Simulate overlays** at the top right of the editor or in the source’s three-dot menu. You can move, resize and crop the sources while the samples run. Those layout edits are saved. The sample messages and events are temporary.
@@ -202,4 +216,4 @@ Earlier versions used two switches for all scenes. Previously enabled overlays a
 - **Design** offers Modern, Classic, Neon and Minimal, accent presets, and a 2–15 second duration. Set the position on the canvas.
 - **Text & media** lets you change the five colours, select a PNG, and set a title with {name} and {event}. Click **Set title** to apply it. Leave it blank to inherit. Choose Off, Chime or a 16-bit PCM WAV (mono or stereo, 8–192 kHz, up to 5 MiB, first five seconds). Keep linked files in place. Use **Test sound** while idle and keep volume low. Playing sound through a captured device can be heard in a recording.
 - New scenes start without chat or alerts. **Allow combined overlays during Twitch simulcasts** is a separate choice. Review the current platform rules before enabling it. Public graphics go to streamed video and any recording or replay sharing that video. Alert audio goes to the shared mix, including the local recording even with a separate video profile. Disabling an event in the designer hides its pop-up and sound. Its message can still appear in chat.
-- The GPU layer updates at most once per second. Bursts can skip older pop-ups. Moderation cannot erase past video. Keep the studio, Chat and Events windows off the captured display or test **Settings → Preview → Hide studio on primary display** before sharing anything private. A display capture can show those windows even when overlays are off.
+- Chat reuses its text layout between messages. Entry and name animations update at up to 20 fps. Bursts can skip older pop-ups. Moderation cannot erase past video. Keep the studio, Chat and Events windows off the captured display or test **Settings → Preview → Hide studio on primary display** before sharing anything private. A display capture can show those windows even when overlays are off.
