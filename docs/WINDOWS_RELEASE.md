@@ -1,8 +1,14 @@
-# Capture Studio 0.1.56 for Windows
+# Capture Studio 0.1.57 for Windows
 
 - **Chat** now shows the name and message together in one continuous feed. Long messages wrap, and you can click anywhere on a viewer’s message to moderate it.
 - Chat uses your overlay’s name and message colours. Animated names keep their colours in a still pattern. Your on-stream overlay stays unchanged.
 - Click the gear in Chat while idle or open **Settings → Appearance**. Adjust **Transparency** and **Frosted** for both docked and floating chat. The message field stays solid.
+
+### Also included from 0.1.56
+
+- **Browser** sources now reopen local HTML files by default after a restart. This works with **Browse**, pasted Windows paths and file URLs.
+- If an existing source says **Choose source again**, use **⋯ → Change source** to select the file once more and click **Apply**.
+- Turn off **Reopen on startup** to use a file only for this session. Web addresses still require you to turn it on.
 
 ### Also included from 0.1.55
 
@@ -20,13 +26,6 @@
 - Open **Settings → Audio → App mixer → Choose apps** to mix up to six apps. Click **Done** to see a fader, mute button and live level meter for each app. Click **Save settings** before starting capture.
 - During capture, click **App mixer** in the Audio mixer panel to adjust individual levels. Changes affect the app's assigned tracks for streaming, recording and replay. Windows playback stays unchanged.
 - **All apps** controls the combined app level. Your microphone and alerts remain independent. Existing app selections start at 100% and keep their track assignments.
-
-### Also included from 0.1.52
-
-- In **Chat designer**, click a value to open its dropdown and pick any option directly. This includes fonts, text styling, layout, message lifetime and platform filtering.
-- In **Alert designer**, choose duration and volume from dropdowns for shared defaults or individual events.
-- In **Settings → Keybinds → Scene keys & icons**, choose a scene by name. Scroll through longer lists with the wheel or drag the scrollbar.
-- The check mark shows the current value. Press **Esc** or click outside the list to cancel.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
