@@ -82,7 +82,7 @@ pub struct Request {
     pub source: usize,
     pub(super) destination: String,
     pub(super) operation: Operation,
-    board: Shared,
+    pub(super) board: Shared,
 }
 pub(super) enum Operation {
     Send(String),
@@ -142,7 +142,18 @@ impl Editor {
                 view.offset = 0;
                 view.reset_selection();
             }
-            Destination => view.destination = (view.destination + 1) % 3,
+            Destination => {
+                let youtube = panel == Panel::YouTube || view.filter == 2;
+                view.destination = if youtube {
+                    if view.destination == 1 {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    (view.destination + 1) % 3
+                }
+            }
             Scroll(delta) => view.offset = view.offset.saturating_add_signed(delta as isize),
             Select(_) => {
                 view.selected = selected;

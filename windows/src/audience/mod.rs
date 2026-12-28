@@ -231,6 +231,7 @@ pub struct Channel {
 #[derive(Default)]
 pub struct Board {
     pub(super) destinations: [String; 3],
+    pub(super) owners: [String; 2],
     pub revision: u64,
     pub subscriber_status: [&'static str; 2],
     pub channels: [Channel; 3],

@@ -82,9 +82,15 @@ fn code(api: &Api, client: &str, manage: bool) -> Result<(String, String, Durati
     if !(8..=96).contains(&client.len()) || !client.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return Err(Failure::Invalid);
     }
+    let mut scopes = SCOPES.to_owned();
+    if manage {
+        scopes.push_str(
+            " user:write:chat moderator:manage:banned_users moderator:manage:chat_messages",
+        );
+    }
     let response = json(
         api.request("POST", DEVICE)
-            .send_form(&[("client_id", client), ("scopes", if manage {"user:read:chat moderator:read:followers channel:read:subscriptions bits:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages"} else {SCOPES})]),
+            .send_form(&[("client_id", client), ("scopes", &scopes)]),
     )?;
     let user = value(&response, "user_code")?;
     if user.len() > 24 || !user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {

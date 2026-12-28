@@ -313,11 +313,18 @@ impl View<'_> {
                 .centre(rect(x, y + 17., w, 21.), hint, 12., false, MUTED);
         }
         for (i, l) in lines.iter().skip(view.offset).enumerate() {
-            let rows = wrap(
-                self.c,
-                if events { &l.alert } else { &l.text },
-                w - if events { 55. } else { 18. },
-            );
+            let description;
+            let body = if events {
+                description = format!(
+                    "{} on {}",
+                    l.alert,
+                    if l.source == 0 { "Twitch" } else { "YouTube" }
+                );
+                &description
+            } else {
+                &l.text
+            };
+            let rows = wrap(self.c, body, w - if events { 55. } else { 18. });
             let h = 32. + 18. * rows.len() as f32;
             if bottom - top < h && i != 0 {
                 break;
