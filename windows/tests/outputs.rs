@@ -3,7 +3,7 @@ use capture_studio::{
     codec::Codec,
     live::{Live, Mode},
     media::Counters,
-    outputs::{recommended_1440_kbps, Profile, RecordingSet},
+    outputs::{recommended_1440_kbps, Group, Profile, RecordingSet},
     performance::{Encoder, Performance},
     studio::Studio,
 };
@@ -29,11 +29,16 @@ fn youtube() -> Studio {
 fn legacy_record_while_streaming_cannot_open_a_movie() {
     let mut saved = serde_json::to_value(youtube()).unwrap();
     saved["full"] = true.into();
+    saved["outputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record_codec");
     saved["outputs"]["streams"][0]
         .as_object_mut()
         .unwrap()
         .remove("codec");
     let mut doc = Studio::read(&saved.to_string(), || panic!());
+    assert_eq!(doc.outputs.record_codec, Codec::H264);
     doc.outputs.files = RecordingSet::BothCanvases;
     for replay in [0, 1] {
         doc.replay = replay;
@@ -52,42 +57,77 @@ fn legacy_record_while_streaming_cannot_open_a_movie() {
 fn change_in_either_order_shares_the_same_format_and_preserves_a_separate_buffer() {
     let mut doc = youtube();
     doc.replay = 2;
-    for first in [Mode::Record, Mode::Stream, Mode::Buffer] {
-        let start = first.plan(&doc).unwrap();
-        let mut live = Live::new(first, &start);
-        live.started = true;
-        live.seconds = 17;
-        live.buffered = 16;
-        for mode in [Mode::Record, Mode::Stream] {
-            if mode != first {
+    // The tightest tier only admits one video session. Starting either
+    // consumer must never require a second encoder for a followed output.
+    doc.tier = 0;
+    doc.outputs.record_track = 3;
+    for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+        doc.outputs.streams[0].codec = codec;
+        for first in [Mode::Record, Mode::Stream, Mode::Buffer] {
+            let start = first.plan(&doc).unwrap();
+            assert_eq!(start.groups().len(), 1);
+            assert_eq!(start.groups()[0].codec, codec);
+            assert_eq!(start.outputs.local_codec(), codec);
+            if first != Mode::Stream {
+                assert!(start.outputs.active().next().is_none());
+            }
+            let mut live = Live::new(first, &start);
+            live.started = true;
+            live.seconds = 17;
+            live.buffered = 16;
+            for mode in [Mode::Record, Mode::Stream] {
+                if mode != first {
+                    live.reconfigure(&live.change(&doc, mode, true).unwrap());
+                }
+            }
+            assert!(live.active(Mode::Stream) && live.active(Mode::Record));
+            assert_eq!(live.groups.len(), 1);
+            assert!(live.groups[0].same_encoder(&start.groups()[0]));
+            assert_eq!(live.groups[0].slots, [0]);
+            assert_eq!(live.file_count(), 1);
+            assert!(live.change(&doc, Mode::Record, true).is_err());
+            for mode in [Mode::Record, Mode::Stream] {
+                live.reconfigure(&live.change(&doc, mode, false).unwrap());
+                assert_eq!(live.groups.len(), 1);
+                assert!(live.groups[0].same_encoder(&start.groups()[0]));
+                assert!(!live.active(mode));
+                assert_eq!(live.groups[0].slots.is_empty(), mode == Mode::Stream);
+                assert_eq!(live.file_count(), usize::from(mode == Mode::Stream));
                 live.reconfigure(&live.change(&doc, mode, true).unwrap());
             }
+            live.reconfigure(&live.change(&doc, Mode::Stream, false).unwrap());
+            let last = live.change(&doc, Mode::Record, false);
+            if first == Mode::Buffer {
+                live.reconfigure(&last.unwrap());
+                assert_eq!(live.mode, Mode::Buffer);
+                assert_eq!(live.file_count(), 0);
+                assert_eq!(live.outputs, 0);
+            } else {
+                assert!(last.is_err());
+            }
+            assert_eq!((live.seconds, live.buffered), (17, 16));
         }
-        assert!(live.active(Mode::Stream) && live.active(Mode::Record));
-        assert_eq!(live.groups.len(), 1);
-        assert!(live.groups[0].same_encoder(&start.groups()[0]));
-        assert_eq!(live.groups[0].slots, [0]);
-        assert_eq!(live.file_count(), 1);
-        assert!(live.change(&doc, Mode::Record, true).is_err());
-        for mode in [Mode::Record, Mode::Stream] {
-            live.reconfigure(&live.change(&doc, mode, false).unwrap());
-            assert!(!live.active(mode));
-            assert_eq!(live.groups[0].slots.is_empty(), mode == Mode::Stream);
-            assert_eq!(live.file_count(), usize::from(mode == Mode::Stream));
-            live.reconfigure(&live.change(&doc, mode, true).unwrap());
-        }
-        live.reconfigure(&live.change(&doc, Mode::Stream, false).unwrap());
-        let last = live.change(&doc, Mode::Record, false);
-        if first == Mode::Buffer {
-            live.reconfigure(&last.unwrap());
-            assert_eq!(live.mode, Mode::Buffer);
-            assert_eq!(live.file_count(), 0);
-            assert_eq!(live.outputs, 0);
-        } else {
-            assert!(last.is_err());
-        }
-        assert_eq!((live.seconds, live.buffered), (17, 16));
     }
+}
+
+#[test]
+fn attaching_a_file_keeps_the_video_scene_but_changing_stream_visibility_refreshes_it() {
+    let mut doc = youtube();
+    doc.outputs.streams[0].codec = Codec::Av1;
+    doc.replay = 0;
+    let stream = Mode::Stream.plan(&doc).unwrap().groups();
+    let both = Mode::outputs(&doc, true, true).unwrap().groups();
+    assert_ne!(stream, both);
+    assert!(Group::same_video_outputs(&stream, &both));
+    assert!(Group::same_video_outputs(&both, &stream));
+    let local = Mode::Record.plan(&doc).unwrap().groups();
+    assert!(!Group::same_video_outputs(&local, &both));
+    doc.outputs.streams[0].codec = Codec::Hevc;
+    let different = Mode::Stream.plan(&doc).unwrap().groups();
+    assert!(!Group::same_video_outputs(&stream, &different));
+    doc.outputs.follow = None;
+    let extra = Mode::outputs(&doc, true, true).unwrap().groups();
+    assert!(!Group::same_video_outputs(&different, &extra));
 }
 
 #[test]
@@ -117,6 +157,16 @@ fn local_quality_and_stream_codec_are_independent() {
         doc.normalise();
         let restored = Studio::read(&serde_json::to_string(&doc).unwrap(), || panic!());
         let groups = Mode::outputs(&restored, true, true).unwrap().groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].codec, codec);
+        assert_eq!(groups[0].recording, Some(0));
+        assert_eq!(groups[0].slots, [0]);
+        // A custom recording with the same quality but a different codec
+        // needs its own session. The previous custom preference survives.
+        let mut custom = restored;
+        custom.outputs.follow = None;
+        custom.outputs.record = custom.outputs.streams[0].profile;
+        let groups = Mode::outputs(&custom, true, true).unwrap().groups();
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].quality, groups[1].quality);
         assert!(!groups[0].same_encoder(&groups[1]));
@@ -125,6 +175,18 @@ fn local_quality_and_stream_codec_are_independent() {
         assert_eq!(groups[1].recording, Some(0));
         assert!(groups[0].recording.is_none());
         assert_eq!(recommended_1440_kbps(2, codec), 18_000);
+        custom.outputs.record_codec = codec;
+        custom.replay = 1;
+        let saved = Studio::read(&serde_json::to_string(&custom).unwrap(), || panic!());
+        assert_eq!(saved.outputs.local_codec(), codec);
+        assert_eq!(saved.groups().len(), 1);
+        assert_eq!(Mode::Buffer.plan(&saved).unwrap().groups()[0].codec, codec);
+        custom.outputs.record.kbps = 25_000;
+        assert_eq!(custom.groups().len(), 2);
+        custom.match_output_quality();
+        assert_eq!(custom.outputs.record.kbps, 20_000);
+        assert_eq!(custom.groups().len(), 1);
+        assert_eq!(custom.groups()[0].codec, codec);
     }
     doc.outputs.streams[1] = doc.outputs.streams[0].clone();
     doc.outputs.streams[1].site = 1;
@@ -279,4 +341,67 @@ fn live_toggles_preserve_unique_record_stream_and_twitch_archive_tracks() {
     let with_replay = Mode::Stream.plan(&doc).unwrap();
     assert_eq!(with_replay.audio_track_mask(), 0b101101);
     assert_eq!(with_replay.groups().len(), upload.groups().len());
+}
+
+#[test]
+fn multi_file_recording_keeps_the_codec_per_format_and_replay_uses_file_zero() {
+    let mut doc = youtube();
+    doc.outputs.streams[0].codec = Codec::Av1;
+    doc.outputs.streams[1] = doc.outputs.streams[0].clone();
+    doc.outputs.streams[1].codec = Codec::Hevc;
+    doc.outputs.streams[2] = doc.outputs.streams[0].clone();
+    doc.outputs.files = RecordingSet::EachFormat;
+    doc.outputs.follow = Some(1);
+    doc.replay = 2;
+    doc.normalise();
+    let both = Mode::outputs(&doc, true, true).unwrap().groups();
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].slots, [0, 2]);
+    assert_eq!(both[0].recording, Some(1));
+    assert_eq!(both[1].recording, Some(0));
+    let local = Mode::Record.plan(&doc).unwrap();
+    let groups = local.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].codec, Codec::Hevc);
+    assert_eq!(groups[1].codec, Codec::Av1);
+    assert!(groups.iter().all(|g| g.slots.is_empty()));
+    let ring = Mode::Buffer.plan(&doc).unwrap().groups();
+    assert_eq!(ring, groups[..1]);
+    doc.outputs.files = RecordingSet::BothCanvases;
+    let dual = Mode::Record.plan(&doc).unwrap().groups();
+    assert_eq!(dual.len(), 2);
+    assert!(dual.iter().all(|g| g.codec == Codec::Hevc));
+    doc.outputs.streams[2].profile.vertical = true;
+    let dual = Mode::Record.plan(&doc).unwrap().groups();
+    assert_eq!(dual[1].codec, Codec::Av1);
+    assert!(dual[1].quality.height > dual[1].quality.width);
+}
+
+#[test]
+fn pc_check_matches_a_custom_recording_only_to_the_right_codec() {
+    use capture_studio::check::{check, Hardware};
+    let mut doc = youtube();
+    doc.outputs.streams[0].codec = Codec::Av1;
+    doc.outputs.follow = None;
+    doc.outputs.record_codec = Codec::Av1;
+    doc.outputs.record = Profile::suggest(0, 2);
+    doc.normalise();
+    let gpu = Hardware {
+        ram_mb: 16384,
+        cores: 8,
+        vram_mb: 8192,
+        encoder: "Hardware".into(),
+        ..Default::default()
+    };
+    let supports = |groups: &[capture_studio::outputs::Group]| {
+        groups.len() == 1 && groups[0].codec == Codec::Av1
+    };
+    let report = check(gpu.clone(), &doc, supports);
+    assert!(!report.current_passed);
+    let suggested = report.suggestion.unwrap();
+    assert_eq!(suggested.sessions, 1);
+    assert_eq!(suggested.outputs.followed(), Some(0));
+    assert_eq!(suggested.outputs.local_codec(), Codec::Av1);
+    doc.outputs.record_codec = Codec::Hevc;
+    assert!(check(gpu, &doc, supports).suggestion.is_none());
 }

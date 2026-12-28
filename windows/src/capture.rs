@@ -188,12 +188,14 @@ impl Capture {
         mode: Mode,
         enabled: bool,
     ) -> Result<(), String> {
-        let doc = editor.live.as_ref().ok_or("Capture has stopped.")?.change(
-            &editor.doc,
-            mode,
-            enabled,
-        )?;
-        let layers = overlays(editor, &doc.groups())?;
+        let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
+        let doc = live.change(&editor.doc, mode, enabled)?;
+        let next = doc.groups();
+        let layers = if Group::same_video_outputs(&live.groups, &next) {
+            None
+        } else {
+            Some(overlays(editor, &next)?)
+        };
         let active = self.active.next(&doc);
         let (done, result) = bounded(1);
         self.request
@@ -676,8 +678,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         }
         if let Ok(request) = changes.try_recv() {
             let done = request.done.clone();
+            let refresh_video = request.layers.is_some();
             let result = workers.change(&card, &mut groups, &mut videos, request);
-            if result.is_ok() {
+            if refresh_video && result.is_ok() {
                 // A new encoder has no copy of the old scene. Finish the cut
                 // for every output together instead of ignoring a stop request.
                 if transition.take().is_some() {
