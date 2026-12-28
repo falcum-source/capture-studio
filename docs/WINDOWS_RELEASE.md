@@ -1,4 +1,4 @@
-# Capture Studio 0.1.35 for Windows
+# Capture Studio 0.1.36 for Windows
 
 - Open **Chat → Accounts** for a four-step guide to linking Streamer.bot. It shows where to sign in, how to start the WebSocket server and which settings to enter.
 - Choose **Save and test** to check chat without starting a stream. The Chat tab now explains how to test the connection and when to end the test.

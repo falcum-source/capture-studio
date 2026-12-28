@@ -49,6 +49,7 @@ fn a_drag_is_one_edit_and_a_click_preserves_redo_and_auto_fit() {
     let select = Select(SourceId::Video(0));
     ui.action(select, "");
     ui.side = 1;
+    let preview = ui.preview_config().unwrap();
     for (action, crop) in [
         (select, false),
         (Resize(Handle::TopLeft), false),
@@ -64,6 +65,10 @@ fn a_drag_is_one_edit_and_a_click_preserves_redo_and_auto_fit() {
         assert!(ui.press(action, x, y));
         ui.set_alt(crop);
         ui.motion(x + 4., y + 4.);
+        ui.render(&mut c);
+        assert_eq!(ui.preview_config(), Some(preview));
+        assert!(ui.preview == Preview::Visible);
+        assert!(ui.stages.iter().all(|stage| stage.w > 0.));
         assert_eq!(ui.action(Undo, ""), Effect::None);
         ui.motion(x + 16., y + 16.);
         assert!(ui.finish_drag());
