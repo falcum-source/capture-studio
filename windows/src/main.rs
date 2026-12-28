@@ -6,6 +6,8 @@ mod audio;
 mod capture;
 #[cfg(windows)]
 mod desktop;
+#[cfg(any(windows, test))]
+mod display_access;
 #[cfg(windows)]
 mod download;
 #[cfg(windows)]

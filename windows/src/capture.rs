@@ -475,6 +475,7 @@ fn run(
     let mut audience_warning = false;
     let mut next = 0;
     let mut last_hot = false;
+    let mut startup_deadline = 8_000_000;
     let mut changed = false;
     let mut error = None;
     'capture: while !state.control.stop.load(Relaxed) {
@@ -548,7 +549,10 @@ fn run(
         }
         if videos.iter().all(Video::started) {
             state.stats.live.store(true, Relaxed);
-        } else if now > 8_000_000 {
+        } else if screen.recovering() {
+            // A desktop switch during startup can outlast the first keyframe timeout.
+            startup_deadline = now + 8_000_000;
+        } else if now > startup_deadline {
             error = Some("No video frames. Check the selected source and try again.");
             break;
         }
