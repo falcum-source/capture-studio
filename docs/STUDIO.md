@@ -16,7 +16,7 @@ A link uses one source slot across both canvases. Duplicating or making a source
 
 ## Blur a source
 
-Before capture, choose **⋯ → Effects** on an unlocked source and drag the **Blur** slider. Try **3–5%** for subtle softening. The previous **Light** setting was **25%**. Saved scenes keep their percentage, and linked sources share it across Horizontal and Vertical.
+Choose **⋯ → Effects** on an unlocked source and drag the **Blur** slider. Try **3–5%** for subtle softening. The previous **Light** setting was **25%**. Saved scenes keep their percentage, and linked sources share it across Horizontal and Vertical.
 
 The preview brightens to its normal level while you drag. Press **Esc** during a drag to cancel it. With the slider selected, use **←** and **→** to adjust by **1%** at a time. Choose **Done** when you’re happy with the result. Set **Blur** to **0%** to turn it off without changing opacity or saturation.
 
@@ -56,13 +56,13 @@ Click **Group** in the Sources header or press **Ctrl+G**. Matching labels such 
 
 ## Undo and redo
 
-In the studio, press **Ctrl+Z** to undo and **Shift+Z** or **Ctrl+Shift+Z** to redo. These commands are also in **Edit**. One drag counts as one change, even for a group. You can undo adding, editing, removing, reordering, hiding, locking and grouping sources, as well as moving, resizing, fitting and cropping them.
+In the studio, press **Ctrl+Z** to undo and **Shift+Z** or **Ctrl+Shift+Z** to redo. While idle, you can also find these commands in **Edit**. One drag counts as one change, even for a group. You can undo adding, editing, removing, reordering, hiding, locking and grouping sources, as well as moving, resizing, fitting and cropping them.
 
-History follows the active scene and keeps up to 64 changes across scenes until you close the app. A new edit clears redo for that scene. Text fields keep their own shortcuts. Canvas editing shortcuts are unavailable during capture.
+History follows the active scene and keeps up to 64 changes across scenes until you close the app. A new edit clears redo for that scene. Text fields keep their own shortcuts. Canvas shortcuts also work during capture.
 
 ## Choose what appears in front
 
-Before capture, drag an unlocked source by its name in **Sources**. Release when the line appears where you want it. The top row is in front. To keep your camera over chat, drop **Chat overlay** between **Cam Link 4K** and **Primary display**. Reordering affects only the current canvas and keeps each source's position and crop.
+Drag an unlocked source by its name in **Sources**. Release when the line appears where you want it. The top row is in front. To keep your camera over chat, drop **Chat overlay** between **Cam Link 4K** and **Primary display**. Reordering affects only the current canvas and keeps each source's position and crop.
 
 Hold near the top or bottom of a long list to scroll. Press **Esc** or drop outside the list to cancel. You can also use **⋯ → Move forward** or **Move backward** to move one row at a time.
 
@@ -76,7 +76,7 @@ Right-click anywhere in the preview and choose **Disable Preview**. The picture 
 
 ## Transform a source
 
-Before capture, right-click a source in the preview or in **Sources**, then click **Transform**. The menu applies to the canvas you clicked. From the list, it uses the active canvas. Right-clicking a member of the current selection keeps the other sources selected. Hidden and locked members stay in place.
+Right-click a source in the preview or in **Sources**, then click **Transform**. The menu applies to the canvas you clicked. From the list, it uses the active canvas. Right-clicking a member of the current selection keeps the other sources selected. Hidden and locked members stay in place.
 
 - **Fit to screen** (**Ctrl+F**) centres a source at its natural proportions. **Stretch to screen** (**Ctrl+S**) fills the entire canvas. Both keep your crop.
 - **Centre to screen** (**Ctrl+D**) moves the selection without resizing it. Choose **Centre Vertically** or **Centre Horizontally** to move on just one axis.
@@ -95,7 +95,9 @@ With the preview on, click a layer in **Sources** or on the canvas. The three do
 - Hold **Alt** and drag a handle inward to crop that edge. A corner trims both edges. Cropped edges turn orange. Alt-drag outward to restore the hidden area.
 - For any video layer, **Fit to canvas** restores the full picture and centres it on the active canvas.
 
-Each scene saves separate wide and vertical layouts. Recordings, replays and streams use the layout for their output. Make edits before starting capture.
+Each scene saves separate wide and vertical layouts. Recordings, replays and streams use the layout for their output. Once streaming, recording or replay buffering has started, you can still select, add, change, hide, reorder or remove sources. Adjust either canvas with the same controls and shortcuts you use before going live. Source editing pauses briefly when starting, switching or finishing outputs.
+
+**Changes go on air.** While you drag a source, crop handle or blur slider, the preview shows your adjustment. Release the mouse or arrow key to apply the change to active outputs. Other edits take effect as soon as you confirm them. Undo and redo also update active outputs. Selection outlines and handles stay in the editor. A monitor capture can still show the studio window itself.
 
 ## Windows layout check
 
@@ -115,7 +117,7 @@ On first launch and when upgrading an older scene, the primary display appears a
 - **Device capture** and **Webcam** can both list the same camera or capture card. Choosing the same device twice shares one reader. A visible camera can turn on when you open its scene. Hide it or turn off preview to release it while idle. Choose audio separately in the mixer.
 - If a camera fails, the other layers keep running. Check **Windows Settings → Privacy & security → Camera → Let desktop apps access your camera**, close other apps using it and choose **⋯ → Retry preview** on the red row. If it still fails, report the error code shown there. After reconnecting a device, choose **Change source → Refresh**.
 - **Browser** shows a live web page or local HTML overlay through Microsoft Edge WebView2 Runtime. Use **Window capture** for an existing tab with its browser controls.
-- Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Stop recording before changing input types.
+- Before going live, make a short recording. Check that the selected video moves, your overlays are visible, and the intended audio is present. Changing a video source during capture leaves your audio routing as it was at the start.
 
 ### Browser sources on Windows
 
@@ -289,7 +291,7 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 ## Record and save replays on Windows
 
 1. On a PC with Windows 10 version 1903 or later and a hardware encoder for the selected codec, click the three dots beside the display under **Sources**. Check **Audio → Sound** before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
-2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
+2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. Check the timer and bitrate in the top bar. Move the text, release the mouse, wait a moment, then undo. Check both edits in the saved file. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
 4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
 5. The app checks available space first. It writes recoverable pieces while recording, finishes the MP4 timeline at stop, and removes temporary replay pieces when their last handle closes. Saving a clip copies encoded samples without encoding them again. If Windows reports a thermal zone at 85 °C, the app caps the session at 30 fps, lowers the target rate by 30% and pauses filters until the reading falls to 75 °C. Many Windows PCs expose no usable temperature counter.
@@ -348,7 +350,7 @@ If an older copy cannot check for updates, finish recording and close all copies
 
 ## Audience, chat and alerts
 
-Choose **Windows → Stream stats**, **Chat** or **Stream events**. Each opens independently on the right. **Twitch chat** and **YouTube chat** are also available in **Windows**. You can open them while recording or streaming, even when **Controls** is closed.
+While streaming, click **Chat** in the top bar to open the private chat panel. You can also choose **Windows → Stream stats**, **Chat** or **Stream events**. Each opens independently on the right. **Twitch chat** and **YouTube chat** are also available in **Windows**. You can open them while recording or streaming, even when **Controls** is closed.
 
 - **Stack panels** by dragging one title over the top or bottom of another panel. Keep the pointer near the middle of its width. Release when the highlight runs horizontally across the panel.
 - **Place panels side by side** by dragging a title to the left or right edge of a panel or the studio. Release on the vertical highlight.
@@ -385,7 +387,11 @@ The test only shows new messages. If a message sent from Streamer.bot appears on
 
 Keep Streamer.bot running. With the editor preview on and **Chat overlay** visible in your scene, Capture Studio connects automatically. New messages appear on each canvas where the overlay is visible, including before you go live. Closing Audience or choosing **End test** leaves the overlay running. Hide the source with its eye icon on each canvas to stop the preview. The usual chat filters and message expiry still apply.
 
-Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed so earlier test messages won’t go on air. **Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
+Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed at the latest message so earlier test messages won’t go on air. Send a new message after going live to check the connection.
+
+To show messages to viewers, add **Sources → + → Chat overlay**, turn on its eye and place it above your video on the canvas you stream. For a Twitch simulcast, **Chat preview only · Filtering** in the top bar opens the sharing controls. Chat still appears locally. Review the platform rules before enabling **Allow combined overlays on Twitch simulcasts** to share chat and alerts. Two YouTube outputs can show chat without that switch, even with Streamer.bot or a Twitch account connected.
+
+**Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
 
 Capture Studio reconnects if the server goes offline. Chat, alerts and viewer counts depend on what Streamer.bot receives. Counts stay blank until a live count arrives. Two YouTube broadcasts can appear separately when events include broadcast IDs. Private subscriptions may be hidden. The Streamer.bot connection is read-only. For posting and moderation, disconnect it under **Accounts** and use **Direct setup**.
 
