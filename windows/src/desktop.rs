@@ -1995,7 +1995,7 @@ impl Window {
                     .or_else(|| self.editing().and_then(|v| browser::saved::read(&v.device)))
                     .unwrap_or_default();
                 self.set(Field::Name, &address);
-                self.ui.browser = options;
+                self.ui.edit_browser(&address, options);
                 for field in [
                     Field::BrowserWidth,
                     Field::BrowserHeight,
@@ -2610,12 +2610,24 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         OWNER_READY=>with_window(|window|window.linked()),
         PAIRED=>with_window(|window|window.paired()),
         SOURCES_READY=>with_window(|window|window.sources_ready()),
+        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => with_window(|window| {
+            if window.ui.page == Page::Browser && l.0 == window.fields[Field::Name as usize].0 as isize {
+                let address = window.read(Field::Name);
+                let remember = window.ui.browser.remember;
+                window.ui.browser_address_changed(&address);
+                if remember != window.ui.browser.remember {
+                    window.redraw();
+                }
+            }
+        }),
         BROWSER_PICK=>{
             if let Some(path)=choose_file(h,w!("HTML pages\0*.html;*.htm\0\0"),w!("Choose a local browser source")){
                 with_window(|window|{
                     if window.ui.page == Page::Browser && !window.ui.finding_sources {
                         window.ui.browser.local = true;
-                        window.set(Field::Name,&path.to_string_lossy());
+                        let address = path.to_string_lossy();
+                        window.ui.browser_address_changed(&address);
+                        window.set(Field::Name,&address);
                         window.ui.notice("",false);
                         window.redraw();
                     }

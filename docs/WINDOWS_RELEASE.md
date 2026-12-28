@@ -1,4 +1,10 @@
-# Capture Studio 0.1.55 for Windows
+# Capture Studio 0.1.56 for Windows
+
+- **Browser** sources now reopen local HTML files by default after a restart. This works with **Browse**, pasted Windows paths and file URLs.
+- If an existing source says **Choose source again**, use **⋯ → Change source** to select the file once more and click **Apply**.
+- Turn off **Reopen on startup** to use a file only for this session. Web addresses still require you to turn it on.
+
+### Also included from 0.1.55
 
 - At source resolution, display preview on supported GPUs skips an extra full-frame copy and updates smaller areas when possible. The preview still targets 60 fps. Stream and recording quality settings stay the same.
 - The studio does less work when switching apps, updating multiple audio meters or showing a scene with only static artwork.
@@ -14,13 +20,6 @@
 - Open **Settings → Audio → App mixer → Choose apps** to mix up to six apps. Click **Done** to see a fader, mute button and live level meter for each app. Click **Save settings** before starting capture.
 - During capture, click **App mixer** in the Audio mixer panel to adjust individual levels. Changes affect the app's assigned tracks for streaming, recording and replay. Windows playback stays unchanged.
 - **All apps** controls the combined app level. Your microphone and alerts remain independent. Existing app selections start at 100% and keep their track assignments.
-
-### Also included from 0.1.52
-
-- In **Chat designer**, click a value to open its dropdown and pick any option directly. This includes fonts, text styling, layout, message lifetime and platform filtering.
-- In **Alert designer**, choose duration and volume from dropdowns for shared defaults or individual events.
-- In **Settings → Keybinds → Scene keys & icons**, choose a scene by name. Scroll through longer lists with the wheel or drag the scrollbar.
-- The check mark shows the current value. Press **Esc** or click outside the list to cancel.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
