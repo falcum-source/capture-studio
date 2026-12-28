@@ -46,26 +46,32 @@ impl Routes {
         self.listen.is_some() && (self.pid != 0 || loopback != Some(output))
     }
 }
-#[derive(Default)]
-pub struct Peaks([AtomicU32; 2]);
-impl Peaks {
-    fn add_channel(&self, channel: usize, value: u16) {
+pub type Peaks = LevelBank<2>;
+pub type AppPeaks = LevelBank<{ routing::MAX_APPS }>;
+pub struct LevelBank<const N: usize>([AtomicU32; N]);
+impl<const N: usize> Default for LevelBank<N> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU32::new(0)))
+    }
+}
+impl<const N: usize> LevelBank<N> {
+    pub fn add_channel(&self, channel: usize, value: u16) {
         // Reserve zero for a display interval with no new PCM block.
         self.0[channel].fetch_max(u32::from(value) + 1, Relaxed);
     }
 
-    pub fn add(&self, levels: [u16; 2]) {
+    pub fn add(&self, levels: [u16; N]) {
         for (i, value) in levels.into_iter().enumerate() {
             self.add_channel(i, value);
         }
     }
-    pub fn read(&self) -> [u16; 2] {
-        self.read_display(&mut [0; 2])
+    pub fn read(&self) -> [u16; N] {
+        self.read_display(&mut [0; N])
     }
 
     /// A 60 Hz tick can fall between delayed 10 ms blocks. Bridge one such
     /// gap, but show sampled silence immediately and clear stalled inputs.
-    pub fn read_display(&self, previous: &mut [u16; 2]) -> [u16; 2] {
+    pub fn read_display(&self, previous: &mut [u16; N]) -> [u16; N] {
         std::array::from_fn(|i| match self.0[i].swap(0, Relaxed) {
             0 => std::mem::take(&mut previous[i]),
             value => {
@@ -260,14 +266,24 @@ impl Mixer {
     /// An idle meter has no encoder clock. Drain a burst in one poll, keeping
     /// its loudest sample. Only the filters need complete 10 ms blocks.
     pub fn meter_input(&mut self, i: usize, queue: &mut Pcm, s: Settings, levels: &Peaks) {
+        self.meter_source(i, queue, s, levels, 100);
+    }
+    pub fn meter_source(
+        &mut self,
+        i: usize,
+        queue: &mut Pcm,
+        s: Settings,
+        levels: &Peaks,
+        trim: u8,
+    ) -> Option<u16> {
         if ![s.device, s.mic][i] {
             levels.add_channel(i, 0);
-            return;
+            return Some(0);
         }
         let filtered = if i == 0 { s.game } else { s.clean };
         let minimum = if filtered { SAMPLES } else { 1 };
         if queue.len < minimum {
-            return;
+            return None;
         }
         let mut block = [0; SAMPLES];
         let mut peak = 0;
@@ -283,22 +299,34 @@ impl Mixer {
             }
         }
         // Applying gain once to the largest magnitude gives the same peak as capture.
-        levels.add_channel(i, (u32::from(peak) * u32::from(s.gains[i]) / 100) as u16);
+        let value = scaled_peak(peak, s.gains[i], trim);
+        levels.add_channel(i, value);
+        Some(value)
     }
     pub fn route_device(
+        &mut self,
+        block: [i16; SAMPLES],
+        s: Settings,
+        mask: u8,
+        mixes: &mut routing::Mixes,
+    ) -> u16 {
+        self.route_app(block, s, mask, mixes, 100)
+    }
+    pub fn route_app(
         &mut self,
         mut block: [i16; SAMPLES],
         s: Settings,
         mask: u8,
         mixes: &mut routing::Mixes,
+        trim: u8,
     ) -> u16 {
         if !s.device {
             return 0;
         }
         self.filter_device(&mut block, s);
-        mixes.add(mask, &block, s.gains[0]);
+        mixes.add_scaled(mask, &block, s.gains[0], trim);
         let peak = block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-        (u32::from(peak) * u32::from(s.gains[0]) / 100) as u16
+        scaled_peak(peak, s.gains[0], trim)
     }
     pub fn route_mic(
         &mut self,
@@ -347,6 +375,10 @@ impl Mixer {
         block
     }
 }
+fn scaled_peak(peak: u16, gain: u8, trim: u8) -> u16 {
+    (u32::from(peak) * u32::from(gain) * u32::from(trim) / 10_000) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

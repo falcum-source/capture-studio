@@ -136,7 +136,7 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 - Set **Frosted** to **Yes** and **Transparency** above 0% to blur the windows behind the editor. The blur stays live when you open Settings or switch apps. The Windows title bar still shows which window has focus. Choose **No** for clear transparency. Text, controls, the preview image and the separate Chat and Events windows keep their own opacity. Visible editor windows can appear in monitor recordings.
 - Frosting requires a supported Windows 11 build (typically 22H2 or later) with **Transparency effects** on. If blur is unavailable, high contrast is on or Windows is saving power, the editor uses a solid background.
 - **Recording** selects the local file and replay profile. Use Custom to choose canvas, resolution, frame rate and bitrate separately from the stream. **Multistream** manages destinations for the current scene. **PC check** sets the device tier for the whole studio. Start recording, streaming and buffering from Controls.
-- **Audio** has four tabs. Set up **Sound** and **Microphone**, combine sources in **Tracks**, then choose a track for each destination in **Outputs**. The mixer gears open the matching input settings.
+- In **Audio**, select inputs under **Sound** and **Microphone**. Adjust individual programs in **App mixer**, combine sources in **Tracks**, then select a track for each destination in **Outputs**. The mixer gears open the matching input settings.
 
 ## Audio mixer
 
@@ -166,6 +166,10 @@ Each of the six tracks is a stereo mix. Sources can feed any number of tracks, i
 Windows app capture needs build 20348 or later. Each app includes its child processes, with up to four independent process trees per app. If a selected launcher contains another selected app, Capture Studio skips the overlapping launcher to avoid duplicating audio. Choose the game itself. Changing scenes leaves the audio selection in place. Stop capture to edit apps, devices or tracks.
 
 ### Mixer and device controls
+
+Open **Settings → Audio → App mixer → Choose apps**. Select up to six programs and click **Done**. Enable **All apps** with its speaker button. Drag each app's slider and watch its meter, then click **Save settings**. Muting an app keeps its gain and track assignments. The controls change only Capture Studio's outgoing audio. Windows playback, microphone monitoring and alert levels are independent.
+
+While streaming or recording, click **App mixer** in the Audio mixer panel. Adjustments take effect immediately on every track assigned to that app. For example, set music to 25% on track 1 and leave it off track 2, then send track 1 to the stream and track 2 to the recording. The **All apps** level multiplies each app's level. Two 50% faders give 25% amplitude.
 
 The percentage and dB number both show the volume slider setting. At 100% the gain is 0 dB, at 50% it’s −6.0 dB, and at 0% it’s −∞ dB. Muting an input keeps its slider setting. In Apps mode the speaker controls all chosen apps together and its meter shows the highest input peak.
 

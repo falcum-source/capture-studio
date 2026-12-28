@@ -644,7 +644,7 @@ impl View<'_> {
                 rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
                     if doc.routing.apps_only {
-                        "Chosen apps"
+                        "App mixer"
                     } else if doc.app_audio().is_some() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
@@ -662,7 +662,12 @@ impl View<'_> {
                 WHITE,
             );
             let properties = Action::Mixer(i);
-            self.hit(rect(r.x + 32., y - 13., r.w - 110., 26.), properties);
+            let label_action = if i == 0 && doc.routing.apps_only {
+                Action::Mixer(crate::editor::APP_MIXER)
+            } else {
+                properties
+            };
+            self.hit(rect(r.x + 32., y - 13., r.w - 110., 26.), label_action);
             self.small(
                 r.r() - 17.,
                 y,
