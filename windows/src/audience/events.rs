@@ -30,6 +30,9 @@ fn event(
     }
     Some(Event::Message(Line {
         kind: 0,
+        author: Default::default(),
+        emotes: Vec::new(),
+        received: std::time::Instant::now(),
         source,
         id: id.into(),
         user: plain(user, 128),
@@ -189,6 +192,10 @@ pub fn youtube(body: &Value, source: usize, history: bool) -> Page {
         };
         if let Some(mut msg) = msg {
             if let Event::Message(line) = &mut msg {
+                line.author.supporter = author["isChatSponsor"] == true
+                    || s(&snippet["type"]) == "memberMilestoneChatEvent";
+                line.author.moderator = author["isChatModerator"] == true;
+                line.author.owner = author["isChatOwner"] == true;
                 line.kind = match s(&snippet["type"]) {
                     "newSponsorEvent" | "memberMilestoneChatEvent" => 7,
                     "membershipGiftingEvent" | "giftMembershipReceivedEvent" | "giftEvent" => 8,
@@ -310,6 +317,46 @@ pub fn twitch(msg: &Value) -> Option<Event> {
         _ => None,
     };
     if let Some(Event::Message(line)) = &mut result {
+        let badge = |name: &str| {
+            e["badges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| b["set_id"] == name)
+        };
+        line.author.supporter =
+            badge("subscriber") || badge("founder") || tag == "channel.subscription.message";
+        line.author.owner = badge("broadcaster");
+        line.author.moderator = badge("moderator");
+        line.author.vip = badge("vip");
+        line.author.prime = badge("premium");
+        line.author.colour = s(&e["color"])
+            .strip_prefix('#')
+            .filter(|v| v.len() == 6)
+            .and_then(|v| u32::from_str_radix(v, 16).ok());
+        for fragment in e["message"]["fragments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(320)
+        {
+            if fragment["type"] != "emote" || line.emotes.len() >= 16 {
+                continue;
+            }
+            let code = s(&fragment["text"]);
+            let id = s(&fragment["emote"]["id"]);
+            if !id.is_empty()
+                && id.len() <= 96
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                && !code.is_empty()
+                && code.len() <= 80
+                && !line.emotes.iter().any(|(c, _)| c == code)
+            {
+                line.emotes.push((code.into(), id.into()));
+            }
+        }
         line.kind = match tag {
             "channel.follow" => 1,
             "channel.subscribe" | "channel.subscription.message" => 2,

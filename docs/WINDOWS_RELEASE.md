@@ -1,8 +1,9 @@
-# Capture Studio 0.1.25 for Windows
+# Capture Studio 0.1.26 for Windows
 
-- Fixed a startup error that could block recording, replay buffering and streaming even with only a display selected. You can keep your overlays and saved quality settings.
-- If one graphics card can open the encoder but cannot prepare the scene, Capture Studio tries the next compatible card before opening any output files or starting a stream.
-- **Settings → PC check → Check my PC** now tests video processing with a black frame as well as encoder startup. It keeps your screen private. If capture setup still fails, the message identifies the step, resolution and Windows error code.
+- **Chat overlay** now shows coloured names and wrapping white text on a transparent background. It starts with Baloo Tammudu 2, a small shadow and no outline.
+- Each Twitch subscriber and YouTube member gets one of 24 animated name effects. Their effect stays the same across messages and restarts. Preview the effects, pick favourites or shuffle assignments in **Tools → Chat designer → Effects**. Use **Names** to change the audience or speed.
+- Choose the font, scale, spacing, badges, emotes, message lifetime and filters. Preview the changes or choose **Simulate on canvas** to check both layouts. **Import link** reads supported Cyan Chat v2 appearance settings locally.
+- Existing connections and alert designs stay in place. Check the taller chat area before going live.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

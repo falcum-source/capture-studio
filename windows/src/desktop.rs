@@ -163,6 +163,8 @@ unsafe fn choose_obs(h: HWND, pick: Pick) -> Option<PathBuf> {
 }
 
 thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
+const CHAT_FILE: u32 = WM_APP + 17;
+const CHAT_TIMER: usize = 30;
 const BROWSER_READY: u32 = WM_APP + 16;
 const SOURCES_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
@@ -1378,7 +1380,7 @@ impl Window {
             self.end_simulation();
         } else if !simulating
             && self.ui.simulation.is_some()
-            && SetTimer(self.h, SIMULATION_TIMER, 500, None) == 0
+            && SetTimer(self.h, SIMULATION_TIMER, 50, None) == 0
         {
             self.end_simulation();
             self.ui
@@ -1553,6 +1555,11 @@ impl Window {
                 self.set(Field::Name, &self.ui.edit_value(Field::Name));
             }
         }
+        if old_page == Page::Audience(Tab::ChatDesign) && old_page != self.ui.page {
+            let _ = KillTimer(self.h, CHAT_TIMER);
+            self.ui.audience.chat_preview.take();
+            self.set(Field::Server, &self.ui.edit_value(Field::Server));
+        }
         if old_page != self.ui.page {
             if self.meter.is_some() {
                 self.stop_meter();
@@ -1599,6 +1606,29 @@ impl Window {
                 self.set(Field::Name, &self.ui.edit_value(Field::Name));
             }
         }
+        if self.ui.page == Page::Audience(Tab::ChatDesign) {
+            use capture_studio::audience::Command;
+            if old_page != self.ui.page {
+                SetTimer(self.h, CHAT_TIMER, 70, None);
+            }
+            if old_page != self.ui.page
+                || matches!(
+                    a,
+                    Action::Audience(Command::ChatSection(_) | Command::ChatReset)
+                )
+            {
+                let filters = self.ui.audience.chat_section == 5;
+                SendMessageW(
+                    self.fields[Field::Name as usize],
+                    EM_SETLIMITTEXT,
+                    WPARAM(if filters { 512 } else { 2048 }),
+                    LPARAM(0),
+                );
+                let style = &self.ui.doc.audience.chat_style;
+                self.set(Field::Name, if filters { &style.blocked } else { "" });
+                self.set(Field::Server, if filters { &style.allowed } else { "" });
+            }
+        }
         self.redraw();
     }
     unsafe fn shortcut(&mut self, id: usize) {
@@ -1623,7 +1653,7 @@ impl Window {
             Page::Studio
                 | Page::LiveAudio
                 | Page::Performance
-                | Page::Audience(Tab::Chat | Tab::Alerts | Tab::Overlay)
+                | Page::Audience(Tab::Chat | Tab::Alerts | Tab::Overlay | Tab::ChatDesign)
         ) {
             return;
         }
@@ -1876,6 +1906,16 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 let _ = InvalidateRect(h, None, false);
             }
         }
+        WM_TIMER if w.0==CHAT_TIMER=>with_window(|window|{
+            if window.ui.page!=Page::Audience(Tab::ChatDesign) {
+                let _=KillTimer(h,CHAT_TIMER);
+            } else if GetForegroundWindow()==h {
+                let style = &window.ui.doc.audience.chat_style;
+                if window.ui.audience.chat_section == 3 || (style.names && style.effect != 0 && style.paints != 0) {
+                    window.redraw();
+                }
+            }
+        }),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
         WM_TIMER if w.0==SIMULATION_TIMER=>with_window(|window|{
             if window.ui.simulation.is_none() || window.capture.is_some() {
@@ -1905,6 +1945,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         FIX_PICK=>{ let mut owner=h; with_window(|window|owner=window.input_window()); if let Some(path)=choose_movie(owner){with_window(|window|window.repair(path));} }
         FIX_READY=>with_window(|window|window.repaired()),
         crate::screen::BORDER_PERMISSION=>crate::screen::ask_permission(),
+        CHAT_FILE=>audience::chat_dialog(h,w.0),
         ALERT_FILE=>audience::file_dialog(h,w.0,l.0 as usize),
         OWNER_PICK=>{if let Some(path)=choose_file(h,w!("Google OAuth Desktop JSON\0*.json\0\0"),w!("Choose your Google desktop OAuth client file")){with_window(|window|window.link_owner(w.0,path));}}
         OWNER_READY=>with_window(|window|window.linked()),

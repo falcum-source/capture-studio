@@ -122,6 +122,10 @@ impl View<'_> {
                     Open(Audience(crate::audience::Tab::Chat)),
                 ),
                 (
+                    "Chat designer",
+                    Open(Audience(crate::audience::Tab::ChatDesign)),
+                ),
+                (
                     "Alert designer",
                     Open(Audience(crate::audience::Tab::Overlay)),
                 ),

@@ -8,20 +8,48 @@ use crate::{
 use std::time::{Duration, Instant};
 
 const CHAT: [(usize, &str, &str); 8] = [
-    (0, "Rin", "Hey everyone!"),
-    (1, "Milo", "Just in time for the next round"),
+    (0, "RinPlays", "Hey everyone!"),
+    (1, "Milo", "Just in time for the next round!"),
     (0, "Jules", "That last save was so close!"),
-    (2, "Sage", "Which map is next?"),
+    (2, "nightowl42", "Which map is next?"),
     (0, "Kai", "One more run!"),
-    (1, "Ada", "First time here, hi!"),
+    (1, "Ada", "First time here, hi! How’s everyone doing?"),
     (0, "Luca", "Welcome, Ada!"),
     (1, "Skye", "Good luck on the next one"),
 ];
+
+pub(super) fn sample_chat(i: usize, now: Instant) -> Line {
+    let (source, name, text) = CHAT[i % CHAT.len()];
+    let mut line = Line {
+        source,
+        name: name.into(),
+        text: text.into(),
+        alert: String::new(),
+        kind: 0,
+        id: format!("chat-{i}"),
+        received: now,
+        ..Line::example()
+    };
+    if i % CHAT.len() == 2 {
+        line.text.push_str(" :grin:");
+        line.emotes.push((":grin:".into(), "sample".into()));
+    }
+    line.author.supporter = matches!(i % 8, 1 | 2 | 5 | 6);
+    line.author.moderator = i.is_multiple_of(8);
+    line.author.colour = Some(
+        [
+            0x42c7f5, 0xffab68, 0xb577ff, 0xf17dcd, 0xace873, 0xfac25c, 0x94cbff, 0xfd6682,
+        ][i % 8],
+    );
+    line
+}
 
 pub struct Simulation {
     pub board: Board,
     settings: Settings,
     pub(crate) tiles: Tiles,
+    renderer: super::chat::ChatRenderer,
+    last: Option<super::Display>,
     revision: u64,
     message: usize,
     kind: Option<usize>,
@@ -37,6 +65,8 @@ impl Simulation {
             board: Board::default(),
             settings,
             tiles: Tiles::default(),
+            renderer: super::chat::ChatRenderer::samples(),
+            last: None,
             revision: 0,
             message: 0,
             kind: first,
@@ -52,21 +82,18 @@ impl Simulation {
             }
         }
         sim.add_alert(now);
+        // The initial sample block is already in place. Animate subsequent arrivals.
+        sim.board.configured_display(&sim.settings, false, now);
+        if let Some((_, start)) = &mut sim.board.newest {
+            *start = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        }
         sim.render(now);
         sim
     }
 
     fn add_message(&mut self, now: Instant) {
-        let (source, name, text) = CHAT[self.message % CHAT.len()];
-        self.board.apply(Event::Message(Line {
-            source,
-            name: name.into(),
-            text: text.into(),
-            alert: String::new(),
-            kind: 0,
-            id: format!("chat-{}", self.message),
-            ..Line::example()
-        }));
+        self.board
+            .apply(Event::Message(sample_chat(self.message, now)));
         self.message += 1;
         self.next_chat = now + Duration::from_secs(2);
     }
@@ -88,12 +115,18 @@ impl Simulation {
         self.kind = self.settings.next_enabled(n + 1);
     }
 
-    fn render(&mut self, now: Instant) {
-        self.tiles = match self.board.configured_display(&self.settings, false, now) {
-            Some(display) => Tiles::new(&display, self.art.as_ref()),
+    fn render(&mut self, now: Instant) -> bool {
+        let display = self.board.configured_display(&self.settings, false, now);
+        if self.last == display {
+            return false;
+        }
+        self.tiles = match &display {
+            Some(d) => Tiles::render(d, self.art.as_ref(), &mut self.renderer),
             None => Tiles::default(),
         };
+        self.last = display;
         self.revision += 1;
+        true
     }
 
     pub fn has_alerts(&self) -> bool {
@@ -108,20 +141,13 @@ impl Simulation {
         let chat =
             self.settings.overlay.chat && (manual == Some(Feed::Chat) || now >= self.next_chat);
         let alert = self.kind.is_some() && (manual == Some(Feed::Alerts) || now >= self.next_alert);
-        // Leave a one-second gap between alerts, just as an empty queue would.
-        let expired = self.tiles.alerts.is_some()
-            && self.next_alert.saturating_duration_since(now) <= Duration::from_secs(1);
-        if !chat && !alert && !expired {
-            return false;
-        }
         if chat {
             self.add_message(now);
         }
         if alert {
             self.add_alert(now);
         }
-        self.render(now);
-        true
+        self.render(now)
     }
 }
 

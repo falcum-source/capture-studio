@@ -76,6 +76,51 @@ impl Window {
     }
     pub(super) unsafe fn audience_action(&mut self, cmd: Command) {
         use Command::*;
+        if self.ui.page == Page::Audience(Tab::ChatDesign) {
+            match cmd {
+                ChatColour(i) if i < 5 => {
+                    let _ = PostMessageW(self.h, CHAT_FILE, WPARAM(i), LPARAM(0));
+                }
+                ChatFont => {
+                    let _ = PostMessageW(self.h, CHAT_FILE, WPARAM(5), LPARAM(0));
+                }
+                ChatImport => match capture_studio::audience::chat::ChatStyle::from_cyan(
+                    &self.read(Field::Name),
+                ) {
+                    Ok(mut style) => {
+                        let current = &mut self.ui.doc.audience.chat_style;
+                        style.blocked = std::mem::take(&mut current.blocked);
+                        style.allowed = std::mem::take(&mut current.allowed);
+                        style.platform = current.platform;
+                        style.paints = current.paints;
+                        style.shuffle = current.shuffle;
+                        if style.effect != 0 {
+                            style.effect = current.effect;
+                        }
+                        style.speed = current.speed;
+                        style.colours[2..4].copy_from_slice(&current.colours[2..4]);
+                        style.supporters_only = current.supporters_only;
+                        *current = style;
+                        self.set(Field::Name, "");
+                        self.ui.notice(
+                            "Imported the chat style. Your connected accounts are unchanged.",
+                            false,
+                        );
+                        self.persist();
+                    }
+                    Err(message) => self.ui.notice(message, true),
+                },
+                SaveFilters => {
+                    self.ui.doc.audience.chat_style.blocked = self.read(Field::Name);
+                    self.ui.doc.audience.chat_style.allowed = self.read(Field::Server);
+                    self.ui.doc.audience.chat_style.clean();
+                    self.persist();
+                    self.ui.notice("Name filters saved.", false);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.ui.page == Page::Audience(Tab::Overlay) {
             let n = self.ui.audience.kind;
             match cmd {
@@ -411,7 +456,6 @@ impl Window {
 
 pub(super) unsafe fn file_dialog(h: HWND, field: usize, n: usize) {
     use capture_studio::audience::Sound;
-    use windows::Win32::UI::Controls::Dialogs::*;
     if n >= capture_studio::audience::KINDS.len() || field > 6 {
         return;
     }
@@ -426,7 +470,6 @@ pub(super) unsafe fn file_dialog(h: HWND, field: usize, n: usize) {
     if !valid {
         return;
     }
-    let convert = |c: u32| (c & 0xff00) | ((c & 255) << 16) | ((c >> 16) & 255);
     let mut colour = None;
     let path = match field {
         5 => choose_image(h),
@@ -436,18 +479,7 @@ pub(super) unsafe fn file_dialog(h: HWND, field: usize, n: usize) {
             w!("Choose a WAV up to 5 MB"),
         ),
         _ => {
-            let mut custom = [COLORREF(0); 16];
-            let mut select = CHOOSECOLORW {
-                lStructSize: size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: h,
-                rgbResult: COLORREF(convert(initial)),
-                lpCustColors: custom.as_mut_ptr(),
-                Flags: CC_RGBINIT | CC_FULLOPEN,
-                ..Default::default()
-            };
-            if ChooseColorW(&mut select).as_bool() {
-                colour = Some(convert(select.rgbResult.0));
-            }
+            colour = choose_colour(h, initial);
             None
         }
     };
@@ -480,6 +512,73 @@ pub(super) unsafe fn file_dialog(h: HWND, field: usize, n: usize) {
                     return;
                 }
                 config.rules[n].sound = Some(design.sound);
+            }
+        } else {
+            return;
+        }
+        window.persist();
+        window.redraw();
+    });
+}
+
+unsafe fn choose_colour(h: HWND, initial: u32) -> Option<u32> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let convert = |c: u32| (c & 0xff00) | ((c & 255) << 16) | ((c >> 16) & 255);
+    let mut custom = [COLORREF(0); 16];
+    let mut select = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: h,
+        rgbResult: COLORREF(convert(initial)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN,
+        ..Default::default()
+    };
+    if ChooseColorW(&mut select).as_bool() {
+        return Some(convert(select.rgbResult.0));
+    }
+    None
+}
+
+pub(super) unsafe fn chat_dialog(h: HWND, field: usize) {
+    let mut initial = None;
+    with_window(|window| {
+        if window.ui.page == Page::Audience(Tab::ChatDesign) && field <= 5 {
+            initial = Some(window.ui.doc.audience.chat_style.colours[field.min(4)]);
+        }
+    });
+    let Some(initial) = initial else { return };
+    // Native dialogs run a nested message loop. Don't hold the window borrow.
+    let mut path = None;
+    let mut rgb = None;
+    if field == 5 {
+        path = choose_file(
+            h,
+            w!("TrueType or OpenType font\0*.ttf;*.otf\0\0"),
+            w!("Choose a local chat font"),
+        );
+    } else {
+        rgb = choose_colour(h, initial);
+    }
+    with_window(|window| {
+        if window.ui.page != Page::Audience(Tab::ChatDesign) {
+            return;
+        }
+        let style = &mut window.ui.doc.audience.chat_style;
+        if let Some(path) = path {
+            if capture_studio::audience::chat::font_file(&path).is_none() {
+                window
+                    .ui
+                    .notice("Choose a local TTF or OTF font up to 12 MB.", true);
+                window.redraw();
+                return;
+            }
+            style.custom_font = Some(path);
+            style.font = 3;
+            window.ui.audience.chat_preview.take();
+        } else if let Some(ink) = rgb {
+            style.colours[field] = ink;
+            if field == 1 {
+                style.uniform = true;
             }
         } else {
             return;

@@ -174,6 +174,9 @@ impl Recent {
             };
             messages.push(Event::Message(Line {
                 kind: 6,
+                author: Default::default(),
+                emotes: Vec::new(),
+                received: Instant::now(),
                 source: 1 + slot,
                 name: plain(name, 60),
                 alert: format!("subscribed to {}", owner.name),

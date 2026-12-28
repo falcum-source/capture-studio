@@ -1,8 +1,11 @@
 //! An independent, read-only view of the existing audience board. No extra
-//! network connections or polling quota. Refresh only when the page changes.
+//! network connections or polling quota. Only animate an active chat window.
 use super::*;
 use capture_studio::{
-    audience::{Snapshot, ORIGINS, ROWS},
+    audience::{
+        chat::{ChatRenderer, ChatStyle, Motion},
+        Snapshot, ORIGINS, ROWS,
+    },
     draw::{rect, BASE, BORDER, CARD, MUTED, WHITE},
 };
 use std::cell::Cell;
@@ -19,6 +22,9 @@ struct Popout {
 #[derive(Default)]
 struct Data {
     page: Snapshot,
+    chat: ChatStyle,
+    renderer: ChatRenderer,
+    start: Option<std::time::Instant>,
     simulated: bool,
     style: capture_studio::studio::Appearance,
     offset: usize,
@@ -99,6 +105,9 @@ pub(super) unsafe fn show(feed: Feed) {
             let _ = DwmSetWindowAttribute(h, attr, (&value as *const i32).cast(), 4);
         }
         SetTimer(h, 1, 1000, None);
+        if feed == Feed::Chat {
+            SetTimer(h, 2, 70, None);
+        }
         let _ = PostMessageW(h, WM_TIMER, WPARAM(1), LPARAM(0));
         let _ = ShowWindow(h, SW_SHOW);
     }
@@ -115,6 +124,10 @@ unsafe fn refresh(h: HWND, feed: Feed, data: &mut Data, delta: i32) {
                 Tab::Accounts
             },
         );
+        if feed == Feed::Chat && data.chat != window.ui.doc.audience.chat_style {
+            data.chat = window.ui.doc.audience.chat_style.clone();
+            let _ = InvalidateRect(h, None, false);
+        }
         if data.style != window.ui.doc.appearance || data.link != link {
             data.style = window.ui.doc.appearance;
             data.link = link;
@@ -181,7 +194,7 @@ unsafe fn scale(h: HWND, data: &Data, bounds: RECT) -> f32 {
 fn link_area(bounds: capture_studio::draw::Rect) -> capture_studio::draw::Rect {
     rect(bounds.r() - 112., bounds.b() - 46., 96., 32.)
 }
-unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &Data) {
+unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
     let mut bounds = RECT::default();
     if GetClientRect(h, &mut bounds).is_err() {
         return;
@@ -266,7 +279,25 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &Data) {
             MUTED,
         );
     }
-    for (i, line) in page.lines.iter().enumerate() {
+    if chat && !page.lines.is_empty() {
+        // Keep the private history scrollable, including filtered messages.
+        let elapsed = data
+            .start
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed();
+        let motion = Motion::at(
+            &data.chat,
+            &page.lines,
+            elapsed,
+            std::time::Duration::from_secs(1),
+        );
+        let bitmap = data.renderer.paint(&data.chat, &page.lines, motion);
+        let width = (b.w - 26.)
+            .min((height * ROWS as f32) * bitmap.width() as f32 / bitmap.height() as f32);
+        let h = width * bitmap.height() as f32 / bitmap.width() as f32;
+        c.image(&bitmap, rect(13., b.b() - 56. - h, width, h));
+    }
+    for (i, line) in page.lines.iter().filter(|_| !chat).enumerate() {
         let y = 57. + extra + height * i as f32;
         c.fill(rect(3., y, b.w - 6., height - 1.), CARD);
         c.text(
@@ -277,11 +308,7 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &Data) {
             true,
             if line.source == 0 { 0xc6a7ff } else { 0xff9696 },
         );
-        let title = if chat {
-            line.name.clone()
-        } else {
-            format!("{} {}", line.name, line.alert)
-        };
+        let title = format!("{} {}", line.name, line.alert);
         let text_y = if line.text.is_empty() {
             height / 2.
         } else {
@@ -367,8 +394,18 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_PAINT => {
             let mut p = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut p);
-            slot.with(|p| paint(h, dc, feed, &p.data.borrow()));
+            slot.with(|p| paint(h, dc, feed, &mut p.data.borrow_mut()));
             let _ = EndPaint(h, &p);
+        }
+        WM_TIMER if w.0 == 2 => {
+            if GetForegroundWindow() == h && !IsIconic(h).as_bool() {
+                slot.with(|p| {
+                    let data = p.data.borrow();
+                    if data.page.lines.iter().any(|l| data.chat.animated_name(l)) {
+                        let _ = InvalidateRect(h, None, false);
+                    }
+                });
+            }
         }
         WM_TIMER | WM_MOVE | WM_SIZE | WM_MOUSEWHEEL => {
             if !IsIconic(h).as_bool() {

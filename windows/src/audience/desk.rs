@@ -6,12 +6,23 @@ pub enum Tab {
     Chat,
     Alerts,
     Overlay,
+    ChatDesign,
     Accounts,
     Subscribers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    ChatSection(usize),
+    ChatAdjust(super::chat::Control, i8),
+    ChatColour(usize),
+    ChatPaint(usize),
+    ChatAllPaints(bool),
+    ChatShuffle,
+    ChatFont,
+    ChatReset,
+    ChatImport,
+    SaveFilters,
     Newer,
     Older,
     Simulcast,
@@ -44,6 +55,8 @@ pub enum Command {
 #[derive(Default)]
 pub struct Desk {
     pub board: Shared,
+    pub chat_section: usize,
+    pub chat_preview: std::cell::RefCell<super::chat::Preview>,
     pub snapshot: Snapshot,
     pub offset: usize,
     pub testing: bool,
@@ -84,6 +97,23 @@ impl Editor {
         let volume = self.doc.audience.rules[0].volume.unwrap_or(70);
         let rule = &mut self.doc.audience.rules[n];
         match cmd {
+            ChatSection(i) => {
+                self.audience.chat_section = i.min(6);
+                return Effect::Redraw;
+            }
+            ChatAdjust(field, delta) => self.doc.audience.chat_style.adjust(field, delta.signum()),
+            ChatPaint(i) if i < super::chat::PAINTS.len() => {
+                self.doc.audience.chat_style.paints ^= 1 << i
+            }
+            ChatAllPaints(all) => {
+                self.doc.audience.chat_style.paints = if all { super::chat::ALL_PAINTS } else { 0 }
+            }
+            ChatShuffle => {
+                let style = &mut self.doc.audience.chat_style;
+                style.shuffle = style.shuffle.wrapping_add(1);
+            }
+            ChatReset => self.doc.audience.chat_style = Default::default(),
+            ChatColour(_) | ChatFont | ChatImport | SaveFilters => return Effect::Audience(cmd),
             Simulcast => settings.simulcast = !settings.simulcast,
             Kind(i) if i < super::KINDS.len() => {
                 self.audience.kind = i;

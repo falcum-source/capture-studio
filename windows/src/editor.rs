@@ -785,6 +785,7 @@ impl Editor {
                                 crate::audience::Tab::Chat
                                     | crate::audience::Tab::Alerts
                                     | crate::audience::Tab::Overlay
+                                    | crate::audience::Tab::ChatDesign
                             )
                     )
                     | Audience(_)
@@ -1557,7 +1558,9 @@ impl Editor {
                 } else {
                     Icon::Heart
                 };
-                c.tint(area, 0x101210, 225);
+                if feed == Feed::Alerts {
+                    c.tint(area, 0x101210, 225);
+                }
                 let size = (area.h * 0.52).min(18.).min(area.w / 4.);
                 c.icon(icon, area.x + size, area.cy(), size, ACCENT);
                 c.fit_text(

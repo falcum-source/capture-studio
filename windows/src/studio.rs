@@ -93,9 +93,11 @@ impl Feed {
         }
     }
     pub fn aspect(self) -> f32 {
-        // Reserve three lines of chat so messages grow inside a stable frame.
+        // Reserve a fixed chat box so wrapped messages grow upwards.
         match self {
-            Self::Chat => 600. / 120.,
+            Self::Chat => {
+                crate::audience::chat::WIDTH as f32 / crate::audience::chat::HEIGHT as f32
+            }
             Self::Alerts => 600. / 80.,
         }
     }
@@ -341,6 +343,8 @@ pub struct Studio {
     // Distinguish legacy overlay-only saves from intentionally empty scenes.
     #[serde(default)]
     layered_video: bool,
+    #[serde(default)]
+    wrapped_chat: bool,
     pub scenes: Vec<Scene>,
     pub active: usize,
 }
@@ -373,6 +377,7 @@ impl Default for Studio {
             cursor: true,
             server: String::new(),
             layered_video: true,
+            wrapped_chat: true,
             scenes: vec![Scene {
                 layers: vec![primary_display()],
                 ..Scene::new("Scene 1".into())
@@ -428,6 +433,18 @@ impl Studio {
                 }
             }
             s.layered_video = true;
+        }
+        if !s.wrapped_chat {
+            // Preserve the lower edge of existing bottom-aligned chat sources.
+            for layer in s.scenes.iter_mut().flat_map(|scene| &mut scene.layers) {
+                if layer.source == Source::Audience(Feed::Chat) {
+                    for (p, ratio) in layer.positions.iter_mut().zip([16. / 9., 9. / 16.]) {
+                        let growth = p.width * ratio * (1. / Feed::Chat.aspect() - 0.2);
+                        p.y = (p.y - growth * (1. - p.crop.top - p.crop.bottom)).max(0.);
+                    }
+                }
+            }
+            s.wrapped_chat = true;
         }
         s.normalise();
         // Earlier versions enabled overlays for every scene. Convert once, never

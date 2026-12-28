@@ -1,5 +1,7 @@
 //! Live audience data is separate from the stream keys and the media pipes.
 //! Only the newest messages and alerts stay in memory, never in the settings.
+pub mod chat;
+use chat::{Author, ChatStyle, Motion};
 mod desk;
 mod simulation;
 pub use desk::{Command, Desk, Tab};
@@ -33,6 +35,7 @@ pub struct Settings {
     pub twitch: bool,
     pub subscribers: [bool; 2],
     pub overlay: Options,
+    pub chat_style: ChatStyle,
     pub rules: [Rule; 10],
 }
 impl Settings {
@@ -41,6 +44,7 @@ impl Settings {
         self.videos.truncate(2);
         self.videos.dedup();
         self.overlay.clean();
+        self.chat_style.clean();
         for r in &mut self.rules {
             r.clean();
         }
@@ -165,6 +169,9 @@ pub(crate) fn plain(s: &str, limit: usize) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    pub author: Author,
+    pub emotes: Vec<(String, String)>,
+    pub(super) received: Instant,
     pub kind: usize,
     pub source: usize,
     pub name: String,
@@ -178,6 +185,9 @@ pub struct Line {
 impl Line {
     pub fn example() -> Self {
         Self {
+            author: Author::default(),
+            emotes: Vec::new(),
+            received: Instant::now(),
             source: 1,
             kind: 9,
             name: "Nova".into(),
@@ -210,6 +220,8 @@ pub struct Board {
     pub channels: [Channel; 3],
     pub chat: VecDeque<Arc<Line>>,
     pub alerts: VecDeque<Arc<Line>>,
+    clock: Option<Instant>,
+    newest: Option<(String, Instant)>,
     ids: HashSet<(bool, String)>,
     order: VecDeque<(bool, String)>,
     queue: VecDeque<Arc<Line>>,
@@ -239,7 +251,9 @@ pub struct Display {
     pub design: Design,
     pub options: Options,
     pub alert: Option<LineRef>,
-    pub messages: [Option<LineRef>; 3],
+    pub messages: Vec<LineRef>,
+    pub chat_style: ChatStyle,
+    pub motion: Motion,
 }
 impl Board {
     pub fn page(&self, alerts: bool, offset: usize) -> Snapshot {
@@ -353,21 +367,40 @@ impl Board {
                 }
             }
         }
-        let mut lines = self.chat.iter().rev().filter(|l| l.recent);
-        let messages = if allowed && options.chat {
-            std::array::from_fn(|_| lines.next().cloned())
-        } else {
-            Default::default()
-        };
-        if self.showing.is_none() && messages[0].is_none() {
+        let style = &settings.chat_style;
+        let mut messages = Vec::new();
+        if allowed && options.chat {
+            messages.extend(
+                self.chat
+                    .iter()
+                    .rev()
+                    .filter(|l| l.recent && style.visible(l, now))
+                    .take(style.messages)
+                    .cloned(),
+            );
+        }
+        if self.showing.is_none() && messages.is_empty() {
+            self.newest = None;
             return None;
         }
+        let elapsed = now.saturating_duration_since(*self.clock.get_or_insert(now));
+        let entering = if let Some(first) = messages.first() {
+            if self.newest.as_ref().is_none_or(|(id, _)| id != &first.id) {
+                self.newest = Some((first.id.clone(), now));
+            }
+            now.saturating_duration_since(self.newest.as_ref().unwrap().1)
+        } else {
+            Duration::ZERO
+        };
+        let motion = Motion::at(style, &messages, elapsed, entering);
         let n = self.showing.as_ref().map_or(0, |(l, _)| l.kind);
         Some(Display {
             options: settings.resolve(n),
             design: settings.design(n),
             alert: self.showing.as_ref().map(|v| v.0.clone()),
             messages,
+            chat_style: style.clone(),
+            motion,
         })
     }
 }

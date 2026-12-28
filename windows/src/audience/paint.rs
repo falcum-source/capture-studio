@@ -1,6 +1,6 @@
-//! Render small text tiles only when messages change. Video remains on the GPU.
-use super::Display;
-use crate::draw::{rect, Canvas, Icon, WHITE};
+//! Render the chat and alert textures independently. Video remains on the GPU.
+use super::{chat::ChatRenderer, Display};
+use crate::draw::{rect, Canvas, Icon};
 use tiny_skia::Pixmap;
 
 pub struct Tile {
@@ -19,10 +19,12 @@ pub fn paint(display: &Display) -> Tile {
 pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
     let opts = display.options;
     let [accent, title_ink, message_ink, back, glow] = display.design.colours;
-    let count = display.messages.iter().flatten().count();
-    let height =
-        if display.alert.is_some() { 80 } else { 0 } + if count != 0 { count * 36 + 12 } else { 0 };
-    let mut c = Canvas::new(600, height.max(1) as u32, 1.);
+    let chat = (!display.messages.is_empty()).then(|| {
+        ChatRenderer::default().paint(&display.chat_style, &display.messages, display.motion)
+    });
+    let height = if display.alert.is_some() { 80 } else { 0 }
+        + chat.as_ref().map_or(0, |p| p.height().div_ceil(2));
+    let mut c = Canvas::new(600, height.max(1), 1.);
     // Stream artwork keeps its original geometry regardless of editor style.
     c.style.rounded_controls = true;
     let mut y = 0.;
@@ -77,24 +79,8 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
         }
         y = 80.;
     }
-    if count != 0 {
-        c.tint(rect(0., y, 600., (count * 36 + 12) as f32), 0x101210, 225);
-        y += 6.;
-        for line in display.messages.iter().rev().flatten() {
-            let platform = if line.source == 0 { "TW" } else { "YT" };
-            let hue = if line.source == 0 { 0xc6a7ff } else { 0xff9595 };
-            c.text(14., y + 18., platform, 17., true, hue);
-            let name = c.measure(&line.name, 20., true).min(160.);
-            c.fit_text(rect(56., y, name, 36.), &line.name, 20., true, accent);
-            c.fit_text(
-                rect(70. + name, y, 514. - name, 36.),
-                &line.text,
-                20.,
-                false,
-                WHITE,
-            );
-            y += 36.;
-        }
+    if let Some(bitmap) = chat {
+        c.image(&bitmap, rect(0., y, 600., bitmap.height() as f32 / 2.));
     }
     Tile {
         bitmap: c.pixels,
@@ -110,10 +96,12 @@ pub struct Tiles {
 }
 impl Tiles {
     pub fn new(display: &Display, art: Option<&Pixmap>) -> Self {
-        let chat = display.messages.iter().any(Option::is_some).then(|| {
-            let mut messages = display.clone();
-            messages.alert = None;
-            paint_with(&messages, None)
+        Self::render(display, art, &mut ChatRenderer::default())
+    }
+    pub fn render(display: &Display, art: Option<&Pixmap>, renderer: &mut ChatRenderer) -> Self {
+        let chat = (!display.messages.is_empty()).then(|| Tile {
+            bitmap: renderer.paint(&display.chat_style, &display.messages, display.motion),
+            anchor: display.options.anchor,
         });
         let alerts = display.alert.as_ref().map(|_| {
             let mut alert = display.clone();
@@ -147,7 +135,7 @@ impl Tile {
         &self,
         mut frame: crate::transform::Frame,
     ) -> crate::transform::Frame {
-        // Fewer than three chat lines occupy only the bottom of the reserved
+        // Short conversations occupy only the bottom of the reserved
         // area. Intersect the actual tile with the crop before mapping pixels.
         let (w, h) = (self.bitmap.width(), self.bitmap.height());
         let tile_height = frame.full.w * h as f32 / w as f32;
@@ -176,7 +164,7 @@ impl Tile {
         } else {
             (width as f32 * 0.9) as i32
         } & !1;
-        let h = (w * self.bitmap.height() as i32 / 600).max(2) & !1;
+        let h = (w * self.bitmap.height() as i32 / self.bitmap.width() as i32).max(2) & !1;
         let pad = (width as i32 / 40) & !1;
         let x = match self.anchor % 3 {
             0 => pad,
