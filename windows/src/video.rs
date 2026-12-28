@@ -350,10 +350,6 @@ impl Video {
         }
         Ok(())
     }
-    pub fn audio(&mut self, us: u64, data: &[u8]) {
-        self.sinks.send(Kind::Audio, us, 21_333, data);
-    }
-
     fn skip(&self, reason: DropReason, count: u64) {
         for counters in [&self.meter, &self.stats] {
             let counter = match reason {

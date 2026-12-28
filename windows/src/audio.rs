@@ -1,9 +1,11 @@
-//! WASAPI shared-mode 48 kHz stereo. App loopback is opt-in by selecting
-//! a window. An unsupported app endpoint never falls back to the whole PC.
+//! WASAPI shared-mode 48 kHz stereo. An unsupported app endpoint never
+//! falls back to the whole PC.
+pub mod apps;
 use crate::{
     hardware::Media,
     samples::{self, Inputs, Output},
 };
+use capture_studio::sound::routing::{app_name, Application, Mixes, TRACKS};
 use capture_studio::sound::{Mixer, Pcm, Peaks, Routes, Settings, SAMPLES};
 use crossbeam_channel::{bounded, Sender};
 use std::{
@@ -31,10 +33,12 @@ pub struct Control {
     pub stop: AtomicBool,
     pub hot: AtomicBool,
     pub settings: AtomicU32,
+    pub tracks: AtomicU32,
     pub model_updated: AtomicBool,
     pub peaks: Peaks,
 }
 pub struct AudioPacket {
+    pub track: usize,
     pub us: u64,
     len: usize,
     data: [u8; 6144],
@@ -198,10 +202,13 @@ impl Drop for Listen {
 }
 
 impl Source {
-    fn open(mic: bool, route: &Routes) -> Result<Self> {
+    fn open(mic: bool, pid: Option<u32>, route: &Routes) -> Result<Self> {
         unsafe {
-            let (client, id) = if !mic && route.pid != 0 {
-                (app_client(route.pid)?, None)
+            let (client, id) = if let Some(pid) = pid {
+                if pid == 0 {
+                    return Err(E_INVALIDARG.into());
+                }
+                (app_client(pid)?, None)
             } else {
                 let (c, id) = endpoint(
                     mic,
@@ -272,6 +279,7 @@ impl Drop for Source {
 }
 
 struct Aac {
+    track: usize,
     mft: IMFTransform,
     inputs: Inputs,
     out: Output,
@@ -283,7 +291,7 @@ struct Aac {
     previous: Option<u64>,
 }
 impl Aac {
-    fn new(rate: u32, tx: Sender<AudioPacket>) -> Result<Self> {
+    fn new(track: usize, rate: u32, tx: Sender<AudioPacket>) -> Result<Self> {
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_INPROC_SERVER)?;
             let pcm = MFCreateMediaType()?;
@@ -315,6 +323,7 @@ impl Aac {
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
+                track,
                 mft,
                 inputs,
                 out,
@@ -336,6 +345,7 @@ impl Aac {
                     return;
                 }
                 let mut packet = AudioPacket {
+                    track: self.track,
                     us,
                     len: data.len(),
                     data: [0; 6144],
@@ -394,6 +404,96 @@ impl Aac {
     }
 }
 
+// Each process gets its own queue and noise-filter history. The same list
+// drives idle metering, the settings test and actual capture.
+struct Feed<'a> {
+    mic: bool,
+    pid: Option<u32>,
+    app: Option<&'a Application>,
+    mask: u8,
+    source: Option<Source>,
+    mixer: Mixer,
+    retry: Instant,
+}
+impl<'a> Feed<'a> {
+    fn new(mic: bool, pid: Option<u32>, app: Option<&'a Application>, mask: u8) -> Self {
+        Self {
+            mic,
+            pid,
+            app,
+            mask,
+            source: None,
+            mixer: Mixer::default(),
+            retry: Instant::now(),
+        }
+    }
+
+    fn list(route: &'a Routes) -> Vec<Self> {
+        let r = &route.routing;
+        let mut feeds = vec![Self::new(true, None, None, r.microphone)];
+        if r.apps_only {
+            let roots = apps::resolve(&r.apps);
+            // Bound the number of readers even for many instances of one app.
+            for (i, app) in r.apps.iter().enumerate() {
+                let mut found = false;
+                for &(_, pid) in roots.iter().filter(|(index, _)| *index == i).take(4) {
+                    feeds.push(Self::new(false, Some(pid), Some(app), app.tracks));
+                    found = true;
+                }
+                if !found {
+                    feeds.push(Self::new(false, Some(0), Some(app), app.tracks));
+                }
+            }
+        } else {
+            feeds.push(Self::new(
+                false,
+                route.selected_app.then_some(route.pid),
+                None,
+                r.device,
+            ));
+        }
+        feeds
+    }
+
+    fn enabled(&self, s: Settings) -> bool {
+        if self.mic {
+            s.mic
+        } else {
+            s.device
+        }
+    }
+
+    fn configure(&mut self, mut s: Settings, path: &Path) -> bool {
+        s.mic &= self.mic;
+        s.device &= !self.mic;
+        self.mixer.configure(s, path)
+    }
+
+    fn open(&mut self, route: &Routes) {
+        if let (Some(pid), Some(app)) = (self.pid, self.app) {
+            if !apps::image(pid).is_some_and(|path| path.eq_ignore_ascii_case(&app.path)) {
+                return;
+            }
+        }
+        self.source = Source::open(self.mic, self.pid, route).ok();
+    }
+
+    fn unavailable(&self) -> String {
+        if let Some(app) = self.app {
+            format!(
+                "{} unavailable or overlapping another app. Its input is silent.",
+                app_name(&app.path)
+            )
+        } else if self.mic {
+            "Microphone unavailable. Check Audio settings and Windows permissions.".into()
+        } else if self.pid.is_some() {
+            "Selected app unavailable. Desktop sound stays off.".into()
+        } else {
+            "Device sound unavailable. Check your audio output.".into()
+        }
+    }
+}
+
 pub fn run(
     route: Routes,
     clock: Instant,
@@ -405,49 +505,54 @@ pub fn run(
 ) -> Result<()> {
     let mut listen: Option<Listen> = None;
     let _mf = Media::start()?;
-    let mut aac = Aac::new(rate, tx)?;
-    let mut mixer = Mixer::default();
+    let mut encoders = route
+        .tracks
+        .iter()
+        .map(|&track| Aac::new(track, rate, tx.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut mixes = Mixes::new(&route.tracks);
+    let mut subscribed = route.tracks.iter().fold(0u32, |mask, &i| mask | (1 << i));
     let mut cue = capture_studio::audience::sound::Cue::default();
-    let mut inputs: [Option<Source>; 2] = [None, None];
+    let mut inputs = Feed::list(&route);
     let mut last = None;
     let mut us = 0;
     while !control.stop.load(Relaxed) {
         let s = Settings::load(&control.settings, control.hot.load(Relaxed));
         if last != Some(s) || control.model_updated.swap(false, Relaxed) {
             let previous = last.unwrap_or_default();
-            for (i, on) in [s.device, s.mic].into_iter().enumerate() {
-                if !on {
-                    inputs[i] = None;
-                } else if ![previous.device, previous.mic][i] {
-                    inputs[i] = Source::open(i == 1, &route).ok();
-                    if inputs[i].is_none() {
-                        let _ = notes.try_send(
-                            if i == 1 {
-                                "Microphone unavailable. Check Audio settings and Windows permissions."
-                            } else if route.pid != 0 {
-                                "App sound unavailable. No other apps are being recorded."
-                            } else {
-                                "Device sound unavailable. Check your audio output."
-                            }
-                            .into(),
-                        );
+            if s.device && !previous.device && inputs.len() == 1 {
+                let _ = notes
+                    .try_send("No apps selected. Only microphone and alert audio can play.".into());
+            }
+            for input in &mut inputs {
+                if !input.enabled(s) {
+                    input.source = None;
+                } else if !input.enabled(previous) {
+                    if control.stop.load(Relaxed) {
+                        return Ok(());
                     }
+                    input.open(&route);
+                    if input.source.is_none() {
+                        let _ = notes.try_send(input.unavailable());
+                    }
+                }
+                if !input.configure(s, path) {
+                    let _ = notes.try_send(
+                        "Using standard noise cancelling until the download finishes.".into(),
+                    );
                 }
             }
             if last.is_none() || previous.mic != s.mic || previous.device != s.device {
                 listen = None;
-                if route.listen.is_some() && inputs[1].is_some() {
-                    let loopback = inputs[0].as_ref().and_then(|d| d.id.as_deref());
+                if route.listen.is_some() && inputs[0].source.is_some() {
+                    let loopback = inputs[1..]
+                        .iter()
+                        .find_map(|f| f.source.as_ref()?.id.as_deref());
                     listen = unsafe { Listen::open(&route, loopback) }.ok();
                     if listen.is_none() {
                         let _=notes.try_send("Mic monitoring off. Choose an available output separate from desktop capture.".into());
                     }
                 }
-            }
-            if !mixer.configure(s, path) {
-                let _ = notes.try_send(
-                    "Using standard noise cancelling until the download finishes.".into(),
-                );
             }
             last = Some(s);
         }
@@ -459,36 +564,73 @@ pub fn run(
             thread::sleep(Duration::from_micros(us + 10_000 - now));
             continue;
         }
-        let mut blocks = [[0; SAMPLES]; 2];
-        for i in 0..2 {
-            if let Some(source) = &mut inputs[i] {
-                if source.next(&mut blocks[i]).is_err() {
-                    inputs[i] = None;
-                    let _ = notes.try_send(
-                        "Audio device disconnected. Toggle its switch to reconnect.".into(),
-                    );
+        let requested = control.tracks.load(Relaxed);
+        if requested != subscribed {
+            // Keep each retained AAC encoder and its pending PCM. Only a
+            // newly subscribed mix starts at the current session timestamp.
+            encoders.retain(|e| requested & (1 << e.track) != 0);
+            for track in 0..TRACKS {
+                if requested & (1 << track) != 0 && !encoders.iter().any(|e| e.track == track) {
+                    match Aac::new(track, rate, tx.clone()) {
+                        Ok(encoder) => encoders.push(encoder),
+                        Err(_) => {
+                            let _ = notes.try_send(format!(
+                                "Audio track {} unavailable. This mix is silent.",
+                                track + 1
+                            ));
+                        }
+                    }
                 }
             }
+            mixes = Mixes::new(&encoders.iter().map(|e| e.track).collect::<Vec<_>>());
+            subscribed = requested;
         }
-        let [device, mic] = blocks;
-        let mut block = mixer.mix_with_monitor(device, mic, s, |voice| {
-            if listen
-                .as_ref()
-                .is_some_and(|l| unsafe { l.play(voice).is_err() })
-            {
-                listen = None;
-                let _ = notes.try_send("Listening device disconnected. Capture continues.".into());
+        let mut levels = [0; 2];
+        for input in &mut inputs {
+            let Some(source) = &mut input.source else {
+                continue;
+            };
+            let mut block = [0; SAMPLES];
+            if source.next(&mut block).is_err() {
+                input.source = None;
+                let _ = notes.try_send(input.unavailable());
+                continue;
             }
-        });
-        control.peaks.add(mixer.peaks);
+            if input.mic {
+                levels[1] = input
+                    .mixer
+                    .route_mic(block, s, input.mask, &mut mixes, |voice| {
+                        if listen
+                            .as_ref()
+                            .is_some_and(|l| unsafe { l.play(voice).is_err() })
+                        {
+                            listen = None;
+                            let _ = notes.try_send(
+                                "Listening device disconnected. Capture continues.".into(),
+                            );
+                        }
+                    });
+            } else {
+                levels[0] =
+                    levels[0].max(input.mixer.route_device(block, s, input.mask, &mut mixes));
+            }
+        }
+        control.peaks.add(levels);
         if let Some(next) = control.cue.try_lock().ok().and_then(|mut slot| slot.take()) {
             cue.start(next);
         }
-        cue.mix(&mut block);
-        aac.feed(&block, us)?;
+        let mut alerts = [0; SAMPLES];
+        cue.mix(&mut alerts);
+        mixes.add(route.routing.alerts, &alerts, 100);
+        for ((_, block), encoder) in mixes.drain().zip(&mut encoders) {
+            encoder.feed(&block, us)?;
+        }
         us += 10_000;
     }
-    aac.finish()
+    for encoder in &mut encoders {
+        encoder.finish()?;
+    }
+    Ok(())
 }
 
 /// Read the same inputs as capture, without starting an encoder or playing
@@ -513,11 +655,12 @@ impl Meter {
                 let Ok(_media) = Media::start() else {
                     return false;
                 };
-                let mut inputs: [Option<Source>; 2] = [None, None];
-                let mut mixer = Mixer::default();
+                let mut inputs = Feed::list(&route);
+                if test && settings.device && inputs.len() == 1 {
+                    return false;
+                }
                 let mut last = None;
                 let mut next = Instant::now();
-                let mut retry = [next; 2];
                 let mut deadline = None;
                 while !state.stop.load(Relaxed) {
                     if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -525,17 +668,19 @@ impl Meter {
                     }
                     let settings = Settings::load(&state.settings, false);
                     if last != Some(settings) || state.model_updated.swap(false, Relaxed) {
-                        mixer.configure(settings, &model);
+                        for input in &mut inputs {
+                            input.configure(settings, &model);
+                        }
                         last = Some(settings);
                     }
-                    for (i, enabled) in [settings.device, settings.mic].into_iter().enumerate() {
-                        if !enabled {
-                            inputs[i] = None;
-                            retry[i] = next;
+                    for feed in &mut inputs {
+                        if !feed.enabled(settings) {
+                            feed.source = None;
+                            feed.retry = next;
                             continue;
                         }
-                        if inputs[i].is_none() {
-                            if next < retry[i] {
+                        if feed.source.is_none() {
+                            if next < feed.retry {
                                 continue;
                             }
                             // App loopback activation can take seconds. Don't
@@ -543,11 +688,16 @@ impl Meter {
                             if state.stop.load(Relaxed) {
                                 return true;
                             }
-                            inputs[i] = Source::open(i == 1, &route).ok();
+                            feed.open(&route);
                         }
-                        if let Some(input) = &mut inputs[i] {
+                        if let Some(input) = &mut feed.source {
                             if input.poll().is_ok() {
-                                mixer.meter_input(i, &mut input.queue, settings, &state.peaks);
+                                feed.mixer.meter_input(
+                                    feed.mic as usize,
+                                    &mut input.queue,
+                                    settings,
+                                    &state.peaks,
+                                );
                                 continue;
                             }
                         }
@@ -555,8 +705,8 @@ impl Meter {
                             return false;
                         }
                         // A missing endpoint must not disable the other meter.
-                        inputs[i] = None;
-                        retry[i] = Instant::now() + Duration::from_secs(3);
+                        feed.source = None;
+                        feed.retry = Instant::now() + Duration::from_secs(3);
                     }
                     if test && deadline.is_none() {
                         deadline = Some(Instant::now() + Duration::from_secs(10));

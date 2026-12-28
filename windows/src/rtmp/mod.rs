@@ -88,6 +88,7 @@ pub struct Endpoint {
     key: Vec<u8>,
     legacy_commands: bool,
     codec: Codec,
+    vod: bool,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -126,6 +127,7 @@ impl Endpoint {
             key: key.as_bytes().to_vec(),
             legacy_commands: true,
             codec: Codec::H264,
+            vod: false,
         })
     }
     fn socket(&self, stop: &AtomicBool, attempt: usize) -> Result<TcpStream, PublishError> {
@@ -368,7 +370,37 @@ fn request_publish<S: Socket>(wire: &mut Wire<S>, target: &Endpoint, id: u32) ->
     Ok(())
 }
 
-fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality, codec: Codec) -> io::Result<()> {
+// Twitch uses ordinary AAC on track 0 and Enhanced RTMP AudioMultitrack
+// (OneTrack, mp4a, track ID 1) for the archive, on the same publication.
+fn audio<S: Socket>(
+    wire: &mut Wire<S>,
+    id: u32,
+    time: u32,
+    vod: bool,
+    header: bool,
+    data: &[u8],
+) -> io::Result<()> {
+    let packet_type = u8::from(!header);
+    if vod {
+        wire.write(
+            7,
+            8,
+            id,
+            time,
+            &[0x95, packet_type, b'm', b'p', b'4', b'a', 1],
+            data,
+        )
+    } else {
+        wire.write(4, 8, id, time, &[0xaf, packet_type], data)
+    }
+}
+
+fn metadata<S: Socket>(
+    wire: &mut Wire<S>,
+    id: u32,
+    q: Quality,
+    target: &Endpoint,
+) -> io::Result<()> {
     let mut meta = Amf::new();
     meta.text(b"@setDataFrame");
     meta.text(b"onMetaData");
@@ -377,7 +409,10 @@ fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality, codec: Codec) ->
         ("width", q.width),
         ("height", q.height),
         ("framerate", q.fps),
-        ("videocodecid", fourcc(codec).map_or(7, u32::from_be_bytes)),
+        (
+            "videocodecid",
+            fourcc(target.codec).map_or(7, u32::from_be_bytes),
+        ),
         ("audiocodecid", 10),
         ("audiosamplerate", 48000),
         ("audiosamplesize", 16),
@@ -391,7 +426,11 @@ fn metadata<S: Socket>(wire: &mut Wire<S>, id: u32, q: Quality, codec: Codec) ->
     meta.name("encoder", "Capture Studio");
     meta.end();
     wire.write(5, 18, id, 0, &[], &meta.0)?;
-    wire.write(4, 8, id, 0, &[0xaf, 0], &ASC)
+    audio(wire, id, 0, false, true, &ASC)?;
+    if target.vod {
+        audio(wire, id, 0, true, true, &ASC)?;
+    }
+    Ok(())
 }
 
 fn start<S: Socket>(
@@ -402,7 +441,7 @@ fn start<S: Socket>(
     connect(wire, target).map_err(|e| Stage::Connect.error(e))?;
     let id = create_stream(wire, target).map_err(|e| Stage::Create.error(e))?;
     request_publish(wire, target, id).map_err(|e| Stage::Publish.error(e))?;
-    metadata(wire, id, q, target.codec).map_err(|e| Stage::Media.error(e))?;
+    metadata(wire, id, q, target).map_err(|e| Stage::Media.error(e))?;
     Ok(id)
 }
 
@@ -442,7 +481,7 @@ fn send_media<S: Socket>(
     stats.request_key.store(true, Relaxed);
     let mut base = None;
     let mut started = false;
-    let mut last_time = [0; 2];
+    let mut last_time = [0; 3];
     while !stop.load(Relaxed) {
         wire.poll()?;
         let p = match rx.recv_timeout(Duration::from_millis(200)) {
@@ -457,9 +496,9 @@ fn send_media<S: Socket>(
             continue;
         };
         let ms = (elapsed / 1000) as u32;
-        // The two encoders have different latency. Keep each track monotonic
+        // The encoders have different latency. Keep each track monotonic
         // without pulling audio forward to the latest video timestamp.
-        let track = (p.kind == Kind::Audio) as usize;
+        let track = (p.kind == Kind::Audio) as usize + usize::from(p.vod);
         let time = ms.max(last_time[track]);
         match p.kind {
             Kind::Video if !started => continue,
@@ -468,7 +507,9 @@ fn send_media<S: Socket>(
                 wire.write(6, 9, id, time, &header, &p.data)?;
                 started |= p.kind == Kind::Key;
             }
-            Kind::Audio if started => wire.write(4, 8, id, time, &[0xaf, 1], &p.data)?,
+            Kind::Audio if started && (!p.vod || target.vod) => {
+                audio(&mut wire, id, time, p.vod, false, &p.data)?
+            }
             _ => continue,
         }
         last_time[track] = time;
@@ -608,6 +649,7 @@ pub fn routes(
         let mut target = target.ok_or_else(bad)?;
         target.legacy_commands = d.site == 3;
         target.codec = d.video_codec();
+        target.vod = d.vod_track().is_some();
         if result.iter().flatten().any(|other| {
             other.host.eq_ignore_ascii_case(&target.host)
                 && other.app == target.app

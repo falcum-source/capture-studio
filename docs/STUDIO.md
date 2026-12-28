@@ -115,20 +115,47 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 - **Transparency** sets how much shows through the editor workspace and panels, from 0% (solid) to 100% (clear background). **Dark tint** darkens the editor surfaces. Settings keeps an opaque background so the controls stay readable. At 100% transparency the panel colour disappears. Keep the dialog open to compare the changes around it, then Save or Cancel.
 - Set **Frosted** to **Yes** to blur the view behind the editor. The editor keeps Desktop Acrylic enabled when you open Settings or switch apps. Frosting requires transparency above 0% and a supported Windows 11 build, typically 22H2 or later. If Acrylic is unavailable, the editor uses a solid background. Windows may also show a solid colour while the editor is inactive or to respect power and accessibility settings. Choose **No** for clear transparency. Text, controls, the preview image and the separate Chat and Events windows keep their own opacity. Visible editor windows can appear in monitor recordings.
 - **Recording** selects the local file and replay profile. Use Custom to choose canvas, resolution, frame rate and bitrate separately from the stream. **Multistream** manages destinations for the current scene. **PC check** sets the device tier for the whole studio. Start recording, streaming and buffering from Controls.
-- **Audio** has separate Desktop / app and Microphone tabs. The gear beside each mixer track opens its properties.
+- **Audio** has four tabs. Set up **Sound** and **Microphone**, combine sources in **Tracks**, then choose a track for each destination in **Outputs**. The mixer gears open the matching input settings.
 
 ## Audio mixer
 
-The percentage and dB number both show the volume slider setting. At 100% the gain is 0 dB, at 50% it’s −6.0 dB, and at 0% it’s −∞ dB. Muting a track keeps its slider setting.
+### Play music live and keep it out of Twitch VODs
+
+1. Add your Twitch destination in **Settings → Multistream**. Open your game and music player in separate apps. Two browser tabs in one app share the same audio.
+2. Open **Settings → Audio → Sound**. Turn on **Capture sound**, choose **Apps**, check the game and music player, then click **Done**. You can also add a voice chat app. Enable the microphone on the **Microphone** tab if you want commentary.
+3. In **Tracks**, use these checkboxes for a two-track setup.
+
+   | Source | Track 1 | Track 2 |
+   |---|---|---|
+   | Game, microphone and any voice chat you want saved | On | On |
+   | Music player | On | Off |
+   | Alert sounds | On | Your choice |
+
+4. In **Outputs**, set **Twitch · Live** to **1** and **Twitch VOD** to **2**. Choose **2** for **Recording & replay** if you also want local files without music. Pick a track separately for each other destination. Click **Save settings**.
+5. Check the mixes by making short local recordings with **Recording & replay** set to each track in turn. Use headphones to keep music from reaching the microphone. Check a short Twitch broadcast and its saved video before relying on the split.
+
+**Twitch VOD → Off** uses the live mix for the archive. To exchange the live and VOD numbers, turn VOD off first. Twitch must have past broadcasts enabled to save a VOD. You still need permission to play the music live.
+
+### Choose inputs and tracks
+
+Each of the six tracks is a stereo mix. Sources can feed any number of tracks, including none. A track without sources is silent. Existing setups and newly added apps start on track 1. Streams that share video quality can use different tracks. Each distinct track in use gets one audio encoder. A separate Twitch VOD track adds one audio stream to the upload estimate.
+
+**Sound → Apps** captures up to six programs independently of video layers. Open the apps first. Click **Refresh** if one is missing. The picker includes windows and programs with playback sessions. Capture Studio saves the program paths and looks them up when capture starts. An unavailable app stays silent. Reopen or reselect it before starting a new session. An empty list captures no app or desktop sound.
+
+Windows app capture needs build 20348 or later. Each app includes its child processes, with up to four independent process trees per app. If a selected launcher contains another selected app, Capture Studio skips the overlapping launcher to avoid duplicating audio. Choose the game itself. Changing scenes leaves the audio selection in place. Stop capture to edit apps, devices or tracks.
+
+### Mixer and device controls
+
+The percentage and dB number both show the volume slider setting. At 100% the gain is 0 dB, at 50% it’s −6.0 dB, and at 0% it’s −∞ dB. Muting an input keeps its slider setting. In Apps mode the speaker controls all chosen apps together and its meter shows the highest input peak.
 
 Play audio or speak into an enabled microphone to see the bars move. They show live peaks after filtering and gain. Silence clears the bars. The mixer keeps updating when you switch to another app, even with the video preview off.
 
 Before capture, the studio opens only enabled inputs for metering. Windows may show its microphone indicator. Muting the mic, leaving the studio page or minimizing the window releases the idle mic. Metering alone never saves audio, plays it back or starts a broadcast.
 
 1. Open a device list to refresh it. Choose **Windows default** to follow the default at input start, or choose a named device to keep that selection. Active virtual devices such as Elgato Wave Link appear in their Windows input or playback list. Use Next for additional devices. A missing pinned device needs reconnecting or replacing. These choices leave Windows defaults alone.
-2. **Desktop / app** captures a display’s selected playback device. With windows or browsers, **Selected app** uses the first visible window or browser in the list and its child processes. Check the name in Audio settings. The audio route stays fixed during capture, even when changing scenes or hiding video layers. **Desktop** includes other programs and notifications on the chosen playback device. This preference persists for future windows. Leave **Device audio noise suppression** off for music or game audio. It filters non-voice sounds.
+2. Under **Sound**, **Selected app** follows the first visible window or browser at capture start. **Desktop** includes every program and notification on the chosen playback device. **Apps** replaces desktop capture to keep sources separate. Leave **Device audio noise suppression** off for music or game audio.
 3. Enable **Capture microphone** and choose an input. Suppression can be Off or Standard (built in). Strong requires Normal or Strong PC mode and downloads a 30 MB model once. Standard runs while it downloads. **Listen through** sends the processed mic to headphones during capture. It starts off. Keep the volume low and use a separate output from desktop capture. Monitoring is blocked if the two resolve to the same output.
-4. In Audio settings, choose **Test levels** to check one enabled track for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
+4. In Audio settings, choose **Test levels** to check the enabled sound inputs or microphone for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
 
 ## Preview performance
 
@@ -170,12 +197,12 @@ In **Settings → Multistream**, click **Edit** beside YouTube or choose **Add o
 
 Use **Settings → PC check** before going live. If the driver rejects the chosen codec, try H.264. Twitch and custom RTMP outputs still use H.264. Add up the bitrate of every destination and allow room for audio and network overhead. A higher bitrate cannot restore detail missing from the source.
 
-To minimize GPU load, set **Recording → Main file** to a matching H.264 stream. **Custom** lets you choose different settings. The studio shares the original sources and audio mix. Different codecs, dimensions, frame rates or bitrates require separate hardware encoding sessions on the same GPU. Local MP4 and replay use H.264 even when following the resolution and rate of a YouTube AV1 or HEVC stream. Opening another hardware session can briefly interrupt frame delivery. If the GPU cannot open the new format, the existing capture continues.
+To minimize GPU load, set **Recording → Main file** to a matching H.264 stream. **Custom** lets you choose different settings. The studio shares the original sources. Each active audio track has its own mix. Different codecs, dimensions, frame rates or bitrates require separate hardware encoding sessions on the same GPU. Local MP4 and replay use H.264 even when following the resolution and rate of a YouTube AV1 or HEVC stream. Opening another hardware session can briefly interrupt frame delivery. If the GPU cannot open the new format, the existing capture continues.
 
 ## Windows outputs and PC check
 
-- Arrange the current scene in the editor. Use **Sources** to add or change a display, window, camera or overlay. Each stream includes the visible layers on its canvas and the studio audio mix. Switching scenes updates both canvases.
-- **Settings → Multistream** lists up to three destinations together. Each row shows the service, resolution, frame rate, codec, bitrate and canvas. The summary estimates upload speed and how many encoders streaming and replay need. Select **Wide 16:9** or **Vertical 9:16** beside **Add output** to choose the next destination’s canvas. The initial choice follows the editor. Enabling a vertical output adds the portrait canvas to the editor. Each canvas keeps its own framing.
+- Arrange the current scene in the editor. Use **Sources** to add or change a display, window, camera or overlay. Each stream includes the visible layers on its canvas and the track selected in **Audio → Outputs**. Switching scenes updates both canvases.
+- **Settings → Multistream** lists up to three destinations together. Each row shows the service, resolution, frame rate, codec, bitrate, audio track and canvas. The summary estimates upload speed and how many encoders streaming and replay need. Select **Wide 16:9** or **Vertical 9:16** beside **Add output** to choose the next destination’s canvas. The initial choice follows the editor. Enabling a vertical output adds the portrait canvas to the editor. Each canvas keeps its own framing.
 - Click a row or **Edit** to change its settings. Type the video bitrate in kbps or use the minus and plus buttons to change it by 1,000 kbps. Click **Outputs** to return to the list. Turn an output off to skip it without losing the setup. Use the trash icon and confirm **Remove** to free a slot. **Save settings** applies your changes and **Cancel** discards them. The studio remembers displays. Reconnect game windows after a restart.
 - Choose the canvas, resolution, frame rate and bitrate separately. With no destinations configured, **Try three-output example** fills in editable sample settings. **Recording** can follow a stream or have its own settings. Replay uses that recording profile. Removing portrait switches destinations to wide and preserves source placements.
 - Open **Settings → PC check** to change **Device tier** for the whole studio. Choose **Potato**, **Normal** or **Strong**, then **Save settings**. You can also run **Check my PC** for a recommendation.
@@ -195,7 +222,7 @@ In **Settings → Recording**, choose a stream profile for the main file or use 
 | Wide + vertical | One 16:9 and one 9:16 file. The second uses the first configured stream on the other canvas if available. Otherwise it uses the main quality with the dimensions swapped. |
 | Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. |
 
-Each file uses the same audio mix and scene. Replay always uses the main profile. The recording shortcut starts and stops the entire file set independently of streaming. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
+Each file uses the same scene and the **Audio → Outputs → Recording & replay** track. Replay always uses the main profile. The recording shortcut starts and stops the entire file set independently of streaming. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
 
 To reduce GPU work, open **Settings → Multistream**. If outputs with the same codec and canvas use different quality settings, **Share encoders · match lowest** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count and upload estimate in Multistream, then review the number of files in Recording before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Settings → PC check** before a live session. Potato mode allows one format.
 
@@ -216,7 +243,7 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 
 ## Record and save replays on Windows
 
-1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
+1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check **Audio → Sound** before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you.
 2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
 4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
@@ -344,5 +371,5 @@ Earlier versions used two switches for all scenes. Previously enabled overlays a
 - **Design** offers Glass, Classic, Neon and Minimal. Glass replaces Modern and fits the card to your text within the area you set on the canvas. Choose an accent or use your own image.
 - All four styles ease in and out in simulation and on stream. The 2–15 second duration includes the entrance and exit. The card stays still in between.
 - **Text & media** lets you change the five colours, select a PNG, and set a title with {name} and {event}. Click **Set title** to apply it. Leave it blank to inherit. Choose Off, Chime or a 16-bit PCM WAV (mono or stereo, 8–192 kHz, up to 5 MiB, first five seconds). Keep linked files in place. Use **Test sound** while idle and keep volume low. Playing sound through a captured device can be heard in a recording.
-- New scenes start without chat or alerts. **Allow combined overlays during Twitch simulcasts** is a separate choice. Review the current platform rules before enabling it. Public graphics go to streamed video and any recording or replay sharing that video. Alert audio goes to the shared mix, including the local recording even with a separate video profile. Disabling an event in the designer hides its pop-up and sound. Its message can still appear in chat.
+- New scenes start without chat or alerts. **Allow combined overlays during Twitch simulcasts** is a separate choice. Review the current platform rules before enabling it. Public graphics go to streamed video and any recording or replay sharing that video. Use **Audio → Tracks → Alert sounds** to choose which mixes hear alerts. Disabling an event in the designer hides its pop-up and sound. Its message can still appear in chat.
 - Chat reuses its text layout between messages. Entry and name animations update at up to 20 fps. Bursts can skip older pop-ups. Moderation cannot erase past video. Keep the studio, Chat and Events windows off the captured display or test **Settings → Preview → Hide studio on primary display** before sharing anything private. A display capture can show those windows even when overlays are off.

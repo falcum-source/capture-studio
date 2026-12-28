@@ -548,7 +548,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     } else {
         crate::screen::CursorMode::Hidden
     };
-    let audio_pid = plan.pid();
+    let audio_pid = plan.audio_pid(doc);
     let mut tracks: Vec<Track<Option<Screen>>> = vec![];
     let sync =
         |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace, switch: Option<&mut Switch>| {
@@ -604,14 +604,16 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let _ = state.preview.device.set(card.device.clone());
     workers.replay(doc, &groups, &mut videos)?;
     let queues = workers.stage(doc, &active, &groups, prepared)?;
-    workers.connect(active, &mut videos, queues);
+    workers.connect(doc, active, &mut videos, queues);
     let clock = Instant::now();
     let _ = state.clock.set(clock);
-    let (audio_tx, audio_rx) = bounded(16);
+    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
+    // More tracks may join when a stream starts during local capture.
+    let capacity = 16 * capture_studio::sound::routing::TRACKS;
+    let (audio_tx, audio_rx) = bounded(capacity);
     let ctrl = state.control.clone();
     let notes = state.notes.clone();
     let audio_rate = groups[0].quality.audio;
-    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
     let sound = state.clone();
     workers.start("sound", move || {
         if audio::run(
@@ -722,9 +724,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 break 'capture;
             }
         }
-        for a in audio_rx.try_iter().take(16) {
+        for a in audio_rx.try_iter().take(capacity) {
             for video in &mut videos {
-                video.audio(a.us, a.bytes());
+                video.sinks.audio(a.track, a.us, a.bytes());
             }
         }
         changed |= poll(&mut tracks, &state);
@@ -787,7 +789,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     while Instant::now() < until {
         for audio in audio_rx.try_iter() {
             for v in &mut videos {
-                v.audio(audio.us, audio.bytes());
+                v.sinks.audio(audio.track, audio.us, audio.bytes());
             }
         }
         for v in videos.iter_mut().filter(|v| !v.drained) {

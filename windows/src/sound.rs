@@ -1,5 +1,6 @@
 //! Fixed 10 ms chunks of interleaved stereo PCM16 at 48 kHz. Destinova's
 //! loopback_mix.rs accumulator and saturating finish, with per-input gains.
+pub mod routing;
 use crate::studio::Studio;
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +17,9 @@ pub const SAMPLES: usize = 960;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Routes {
     pub pid: u32,
+    pub selected_app: bool,
+    pub routing: routing::Routing,
+    pub tracks: Vec<usize>,
     pub desktop: String,
     pub microphone: String,
     pub listen: Option<String>,
@@ -23,7 +27,12 @@ pub struct Routes {
 impl Routes {
     pub fn from_studio(doc: &Studio, window_pid: u32) -> Self {
         Self {
-            pid: if doc.desktop_for_window {
+            selected_app: !doc.desktop_for_window
+                && !doc.routing.apps_only
+                && (window_pid != 0 || doc.scene().app_audio().is_some()),
+            routing: doc.routing.clone(),
+            tracks: doc.active_audio_tracks().collect(),
+            pid: if doc.desktop_for_window || doc.routing.apps_only {
                 0
             } else {
                 window_pid
@@ -191,6 +200,7 @@ pub fn weights(path: &Path) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 pub struct Mixer {
+    single: Option<routing::Mixes>,
     microphone: Option<Noise>,
     strong: Option<Noise>,
     game: [Option<Noise>; 2],
@@ -275,6 +285,42 @@ impl Mixer {
         // Applying gain once to the largest magnitude gives the same peak as capture.
         levels.add_channel(i, (u32::from(peak) * u32::from(s.gains[i]) / 100) as u16);
     }
+    pub fn route_device(
+        &mut self,
+        mut block: [i16; SAMPLES],
+        s: Settings,
+        mask: u8,
+        mixes: &mut routing::Mixes,
+    ) -> u16 {
+        if !s.device {
+            return 0;
+        }
+        self.filter_device(&mut block, s);
+        mixes.add(mask, &block, s.gains[0]);
+        let peak = block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        (u32::from(peak) * u32::from(s.gains[0]) / 100) as u16
+    }
+    pub fn route_mic(
+        &mut self,
+        mut mic: [i16; SAMPLES],
+        s: Settings,
+        mask: u8,
+        mixes: &mut routing::Mixes,
+        monitor: impl FnOnce(&[i16; SAMPLES]),
+    ) -> u16 {
+        if !s.mic {
+            return 0;
+        }
+        self.filter_mic(&mut mic, s);
+        mixes.add(mask, &mic, s.gains[1]);
+        let mut peak = 0;
+        for v in &mut mic {
+            *v = (i32::from(*v) * i32::from(s.gains[1]) / 100) as i16;
+            peak = peak.max(v.unsigned_abs());
+        }
+        monitor(&mic);
+        peak
+    }
     pub fn mix(
         &mut self,
         device: [i16; SAMPLES],
@@ -285,30 +331,20 @@ impl Mixer {
     }
     pub fn mix_with_monitor(
         &mut self,
-        mut device: [i16; SAMPLES],
-        mut mic: [i16; SAMPLES],
+        device: [i16; SAMPLES],
+        mic: [i16; SAMPLES],
         s: Settings,
         monitor: impl FnOnce(&[i16; SAMPLES]),
     ) -> [i16; SAMPLES] {
-        self.filter_device(&mut device, s);
-        self.filter_mic(&mut mic, s);
-        let gains = [
-            if s.device { s.gains[0] as i32 } else { 0 },
-            if s.mic { s.gains[1] as i32 } else { 0 },
-        ];
-        self.peaks = [0; 2];
-        for (out, voice) in device.iter_mut().zip(&mut mic) {
-            let a = *out as i32 * gains[0];
-            let b = *voice as i32 * gains[1];
-            *voice = (b / 100) as i16;
-            self.peaks[0] = self.peaks[0].max((a / 100).unsigned_abs() as u16);
-            self.peaks[1] = self.peaks[1].max(voice.unsigned_abs());
-            *out = ((a + b) / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        }
-        if s.mic {
-            monitor(&mic);
-        }
-        device
+        let mut mixes = self
+            .single
+            .take()
+            .unwrap_or_else(|| routing::Mixes::new(&[0]));
+        self.peaks[0] = self.route_device(device, s, 1, &mut mixes);
+        self.peaks[1] = self.route_mic(mic, s, 1, &mut mixes, monitor);
+        let (_, block) = mixes.drain().next().unwrap();
+        self.single = Some(mixes);
+        block
     }
 }
 #[cfg(test)]

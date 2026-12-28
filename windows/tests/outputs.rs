@@ -254,3 +254,29 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
         }
     }
 }
+
+#[test]
+fn live_toggles_preserve_unique_record_stream_and_twitch_archive_tracks() {
+    let mut doc = youtube();
+    doc.outputs.example();
+    doc.outputs.streams[0].track = 3;
+    doc.outputs.streams[1].track = 0;
+    doc.outputs.streams[1].vod = Some(2);
+    doc.outputs.streams[2].paused = true;
+    doc.outputs.record_track = 5;
+    doc.replay = 0;
+    doc.normalise();
+    let local = Mode::Record.plan(&doc).unwrap();
+    let mut live = Live::new(Mode::Record, &local);
+    live.started = true;
+    assert_eq!(local.audio_track_mask(), 0b100000);
+    let both = live.change(&doc, Mode::Stream, true).unwrap();
+    assert_eq!(both.audio_track_mask(), 0b101101);
+    live.reconfigure(&both);
+    let upload = live.change(&doc, Mode::Record, false).unwrap();
+    assert_eq!(upload.audio_track_mask(), 0b001101);
+    doc.replay = 1;
+    let with_replay = Mode::Stream.plan(&doc).unwrap();
+    assert_eq!(with_replay.audio_track_mask(), 0b101101);
+    assert_eq!(with_replay.groups().len(), upload.groups().len());
+}

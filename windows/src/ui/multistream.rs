@@ -184,7 +184,7 @@ impl View<'_> {
             SITES[d.site]
         };
         let font = if roomy { 17. } else { 15. };
-        let title_y = y - 12.;
+        let title_y = y - if roomy || confirming { 12. } else { 21. };
         self.c.text(left, title_y, name, font, true, WHITE);
         let tag = left + self.c.measure(name, font, true) + 10.;
         self.c.text(
@@ -221,13 +221,21 @@ impl View<'_> {
         } else {
             (Icon::Display, "Wide")
         };
-        let (cx, cy) = if roomy {
-            (toggle.x - 99., y)
+        let audio = if let Some(vod) = d.vod_track() {
+            format!("Track {} / VOD {}", d.track + 1, vod + 1)
         } else {
-            (tag + 78., title_y)
+            format!("Track {}", d.track + 1)
+        };
+        // Keep the entire video profile readable at the smallest window size.
+        // On narrow rows the canvas and audio mix share a third line.
+        let (cx, cy, audio_x, audio_y) = if roomy {
+            (toggle.x - 99., y, tag + 68., title_y)
+        } else {
+            (left + 8., y + 21., left + 92., y + 21.)
         };
         self.c.icon(icon, cx, cy, 17., MUTED);
         self.c.text(cx + 13., cy, layout, 13., false, MUTED);
+        self.c.text(audio_x, audio_y, &audio, 12.5, false, MUTED);
         let invalid = d.site == 3 && !valid_server(d.address());
         let sep = if roomy { "  ·  " } else { " · " };
         let quality = if invalid {
@@ -242,8 +250,9 @@ impl View<'_> {
             )
         };
         let end = if roomy { cx - 18. } else { toggle.x - 5. };
+        let quality_y = if roomy { y + 13. } else { y };
         self.c.fit_text(
-            rect(left, y + 2., end - left, 22.),
+            rect(left, quality_y - 11., end - left, 22.),
             &quality,
             13.,
             false,

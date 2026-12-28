@@ -511,7 +511,7 @@ mod tests {
             Amf::command("_result", 1).send(&mut server, 0).unwrap();
             client.socket.input = Cursor::new(server.socket.sent);
             connect(&mut client, target).unwrap();
-            metadata(&mut client, 7, doc.quality(), target.codec).unwrap();
+            metadata(&mut client, 7, doc.quality(), target).unwrap();
             let sent = &client.socket.sent;
             let includes = |v: &[u8]| sent.windows(v.len()).any(|w| w == v);
             assert_eq!(includes(b"fourCcList"), expected.is_some());
@@ -787,4 +787,100 @@ fn encrypted_publish_checks_the_certificate() {
     w.write(6, 9, id, 0, &[0x17, 1, 0, 0, 0], &[7, 9, 12])
         .unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn shared_video_sends_separate_twitch_live_and_vod_aac_but_only_one_mix_elsewhere() {
+    use super::{metadata, routes, send_media, ASC};
+    use crate::{
+        media::{Counters, Fanout, Kind},
+        studio::Studio,
+    };
+    use std::{
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicBool, Ordering::Relaxed},
+            Arc,
+        },
+        thread,
+    };
+
+    let mut doc = Studio::default();
+    doc.outputs.streams[0].site = 1;
+    doc.outputs.streams[0].track = 3;
+    doc.outputs.streams[0].vod = Some(5);
+    doc.outputs.streams[1].site = 2;
+    doc.outputs.streams[1].track = 5;
+    doc.outputs.streams[1].vod = Some(3);
+    let targets = routes(&doc, |_| Some(b"test".to_vec())).unwrap();
+    assert!(!targets[1].as_ref().unwrap().vod);
+    let twitch = targets[0].as_ref().unwrap();
+    assert!(twitch.vod);
+    let mut fanout = Fanout::new(4_000_000);
+    let mut attach = |track, vod, live| {
+        let stats = Arc::<Counters>::default();
+        stats.live.store(live, Relaxed);
+        let rx = fanout.add_routed(stats.clone(), track, vod);
+        (stats, rx)
+    };
+    let (stats, rx) = attach(3, Some(5), false);
+    let (_, youtube) = attach(5, None, true);
+    let (_, disk) = attach(2, None, true);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut peer = Wire::new(listener.accept().unwrap().0);
+    peer.socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut sender = Wire::new(socket);
+    sender.enlarge().unwrap();
+    metadata(&mut sender, 1, doc.quality(), twitch).unwrap();
+    thread::scope(|scope| {
+        let publish =
+            scope.spawn(|| send_media(sender, 1, twitch, &rx, &stats, &AtomicBool::new(false)));
+        let start = Instant::now();
+        while !stats.request_key.load(Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        assert_eq!(fanout.audio(5, 0, &[99]), 0);
+        fanout.send(Kind::Config, 10_000, 0, &[1]);
+        fanout.send(Kind::Key, 10_000, 0, &[2]);
+        assert_eq!(fanout.audio(3, 32_000, &[30]), 1);
+        assert_eq!(fanout.audio(5, 31_000, &[50]), 2);
+        assert_eq!(fanout.audio(2, 31_000, &[20]), 1);
+        assert_eq!(fanout.audio(0, 31_000, &[0]), 0);
+        drop(fanout);
+        publish.join().unwrap().unwrap();
+    });
+    let config = |prefix: &[u8]| [prefix, &ASC].concat();
+    peer.receive().unwrap(); // Set Chunk Size
+    peer.receive().unwrap(); // metadata
+    for (id, body) in [(4, config(&[0xaf, 0])), (7, config(b"\x95\x00mp4a\x01"))] {
+        peer.receive().unwrap();
+        let ch = peer.channels.iter().find(|c| c.id == id).unwrap();
+        assert_eq!((ch.kind, &ch.body), (8, &body));
+    }
+    peer.receive().unwrap(); // AVC header
+    peer.receive().unwrap(); // keyframe
+    for (id, ms, body) in [
+        (4, 22, &[0xaf, 1, 30][..]),
+        (7, 21, &b"\x95\x01mp4a\x01\x32"[..]),
+    ] {
+        let header = peer.header::<12>().unwrap();
+        assert_eq!(
+            header,
+            [id, 0, 0, ms, 0, 0, body.len() as u8, 8, 1, 0, 0, 0]
+        );
+        let mut bytes = vec![0; body.len()];
+        peer.socket.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, body);
+    }
+    for (receiver, sample) in [(youtube, 50), (disk, 20)] {
+        let packets: Vec<_> = receiver.try_iter().collect();
+        assert_eq!(packets.len(), 3);
+        assert_eq!(packets[2].kind, Kind::Audio);
+        assert!(!packets[2].vod);
+        assert_eq!(packets[2].data.as_slice(), [sample]);
+    }
 }

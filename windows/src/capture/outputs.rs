@@ -117,12 +117,13 @@ impl Workers {
         &mut self,
         recorder: Recorder,
         queue: &mut Fanout,
+        track: usize,
         stats: Arc<Counters>,
         file: Option<(Arc<Files>, usize)>,
     ) -> Result<(), String> {
         stats.live.store(true, Relaxed);
         stats.request_key.store(true, Relaxed);
-        let rx = queue.add(stats.clone());
+        let rx = queue.add_routed(stats.clone(), track, None);
         let notes = self.state.notes.clone();
         self.start("disk", move || match recorder.run(rx) {
             Ok(Some(name)) => {
@@ -177,7 +178,15 @@ impl Workers {
             self.state.notes.clone(),
         )
         .map_err(|e| format!("Can’t buffer replay. {e}"))
-        .and_then(|recorder| self.disk(recorder, &mut videos[index].sinks, stats.clone(), None));
+        .and_then(|recorder| {
+            self.disk(
+                recorder,
+                &mut videos[index].sinks,
+                doc.outputs.record_track,
+                stats.clone(),
+                None,
+            )
+        });
         if let Err(message) = result {
             if !doc.full && doc.outputs.active().next().is_none() {
                 return Err(message);
@@ -212,6 +221,7 @@ impl Workers {
                     self.disk(
                         recorder,
                         queue,
+                        doc.outputs.record_track,
                         files.stats[i].clone(),
                         Some((files.clone(), i)),
                     )?;
@@ -224,7 +234,9 @@ impl Workers {
                 for (g, queue) in groups.iter().zip(&mut queues) {
                     for &slot in &g.slots {
                         let target = targets[slot].take().ok_or("Stream target is missing.")?;
-                        let rx = queue.add(network.stats[slot].clone());
+                        let d = &doc.outputs.streams[slot];
+                        let rx =
+                            queue.add_routed(network.stats[slot].clone(), d.track, d.vod_track());
                         let net = network.clone();
                         let q = g.quality;
                         let (start, ready) = bounded(1);
@@ -248,7 +260,13 @@ impl Workers {
         Ok(queues)
     }
 
-    pub fn connect(&mut self, next: Active, videos: &mut [Video], queues: Vec<Fanout>) {
+    pub fn connect(
+        &mut self,
+        doc: &Studio,
+        next: Active,
+        videos: &mut [Video],
+        queues: Vec<Fanout>,
+    ) {
         if next.network.is_none() {
             if let Some(old) = &self.active.network {
                 old.stop.store(true, Relaxed);
@@ -279,6 +297,10 @@ impl Workers {
             }
             v.sinks.attach(queue);
         }
+        self.state
+            .control
+            .tracks
+            .store(doc.audio_track_mask(), Relaxed);
         self.active = next;
         if let Ok(mut meters) = self.state.meters.lock() {
             *meters = videos
@@ -344,7 +366,7 @@ impl Workers {
                     .unwrap_or_else(|| fresh.next().expect("preflight opened each new format"))
             })
             .collect();
-        self.connect(request.active.clone(), &mut ordered, queues);
+        self.connect(&request.doc, request.active.clone(), &mut ordered, queues);
         for ((g, video), layer) in next.iter().zip(&mut ordered).zip(&request.layers) {
             if groups
                 .iter()
