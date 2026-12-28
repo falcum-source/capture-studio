@@ -2,7 +2,7 @@
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
-    AlertRenderer, Channel, Settings, Tiles,
+    AlertRenderer, Channel, OverlayRouting, Settings, StreamTiles, Tiles,
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
@@ -117,9 +117,9 @@ pub type Banner = Option<Arc<Tiles>>;
 pub fn produce(
     state: Arc<State>,
     settings: Settings,
-    simulcast: bool,
-    tx: Sender<Banner>,
-    pending: Receiver<Banner>,
+    routing: OverlayRouting,
+    tx: Sender<Option<StreamTiles>>,
+    pending: Receiver<Option<StreamTiles>>,
     frames: Receiver<()>,
     network: Arc<crate::capture::Network>,
 ) {
@@ -144,7 +144,7 @@ pub fn produce(
             .board
             .lock()
             .ok()
-            .and_then(|mut b| b.overlay_display(&options, simulcast, visible, now));
+            .and_then(|mut b| routing.display(&mut b, &options, visible, now));
         let images_changed = emotes
             .as_mut()
             .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer));
@@ -191,7 +191,7 @@ pub fn produce(
                 }
                 *tiles = if previewing { next.clone() } else { None };
             }
-            let next = next.and_then(|tiles| tiles.into_stream(options.overlay, simulcast));
+            let next = next.and_then(|tiles| routing.publish(tiles, options.overlay));
             // Clear the last public tile once when a source becomes private.
             // Private animations must not force fresh GPU work on every frame.
             if publishing || next.is_some() {

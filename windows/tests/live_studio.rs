@@ -335,3 +335,76 @@ fn a_running_portrait_output_keeps_its_sources_when_saved_layout_changes() {
     ui.live = None;
     assert!(!ui.capture_vertical());
 }
+
+#[test]
+fn shared_twitch_video_stays_private_and_only_independent_youtube_gets_chat() {
+    use capture_studio::audience::{Board, Event, Line, Tiles};
+    use std::{sync::Arc, time::Instant};
+
+    let mut ui = running(Mode::Stream);
+    ui.doc.tier = 2;
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.scene_mut().add_feed(Feed::Alerts, 2);
+    ui.doc.audience.chat_style.animate = false;
+    ui.doc.outputs.streams[1].site = 3;
+    ui.doc.outputs.streams[1].server = "rtmps://live.twitch.tv/app".into();
+    ui.doc.outputs.streams[2].site = 2;
+    ui.doc.outputs.streams[2].profile.kbps += 1000;
+    ui.doc.outputs.follow = None;
+    ui.doc.outputs.record.kbps += 2000;
+    let plan = Mode::outputs(&ui.doc, true, true).unwrap();
+    ui.live.as_mut().unwrap().reconfigure(&plan);
+    // Saving a different next-start setup must not change who gets these frames.
+    ui.doc.outputs.streams[1].paused = true;
+    assert!(ui.youtube_chat());
+    let live = ui.live.as_ref().unwrap();
+    let routes = live.overlays;
+    let [shared, youtube, local] = live.groups.as_slice() else {
+        panic!()
+    };
+    assert_eq!(shared.slots, [0, 1]);
+    assert_eq!(youtube.slots, [2]);
+    assert!(local.slots.is_empty());
+    let mut board = Board::default();
+    board.apply(Event::Message(Line::example()));
+    let mut settings = ui.doc.audience_settings();
+    for consent in [false, true, false] {
+        settings.overlay.simulcast = consent;
+        let display = routes
+            .display(&mut board, &settings, false, Instant::now())
+            .unwrap();
+        assert!(display.alert.is_none());
+        let next = routes
+            .publish(Arc::new(Tiles::new(&display, None)), settings.overlay)
+            .unwrap();
+        assert_eq!(next.for_group(shared).is_some(), consent);
+        assert!(next.for_group(local).is_none());
+        let tile = next.for_group(youtube).unwrap();
+        assert!(tile.chat.is_some() && tile.alerts.is_none());
+    }
+    board.apply(Event::Clear(1));
+    assert!(routes
+        .display(&mut board, &settings, true, Instant::now())
+        .is_none());
+
+    ui.doc.outputs.streams[1].paused = false;
+    ui.doc.outputs.streams[2].paused = true;
+    ui.live
+        .as_mut()
+        .unwrap()
+        .reconfigure(&Mode::Stream.plan(&ui.doc).unwrap());
+    assert!(!ui.youtube_chat());
+    let routes = ui.live.as_ref().unwrap().overlays;
+    let mut twitch_message = Line::example();
+    twitch_message.source = 0;
+    board.apply(Event::Message(twitch_message));
+    assert!(routes
+        .display(&mut board, &settings, false, Instant::now())
+        .is_none());
+    let preview = routes
+        .display(&mut board, &settings, true, Instant::now())
+        .unwrap();
+    assert!(routes
+        .publish(Arc::new(Tiles::new(&preview, None)), settings.overlay)
+        .is_none());
+}

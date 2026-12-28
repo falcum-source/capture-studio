@@ -494,9 +494,20 @@ impl Editor {
     }
 
     pub fn simulcast(&self) -> bool {
-        self.live
-            .as_ref()
-            .map_or_else(|| crate::audience::simulcast(&self.doc), |l| l.simulcast)
+        self.live.as_ref().map_or_else(
+            || crate::audience::simulcast(&self.doc),
+            |l| l.overlays.simulcast,
+        )
+    }
+
+    /// Use the connected destinations even after editing next-start settings.
+    pub fn youtube_chat(&self) -> bool {
+        if let Some(live) = &self.live {
+            return live.overlays.youtube_chat(&live.groups, self.doc.scene());
+        }
+        let groups = self.doc.groups();
+        crate::audience::OverlayRouting::new(&self.doc, &groups)
+            .youtube_chat(&groups, self.doc.scene())
     }
 
     /// Keep a portrait output's readers alive even after the saved settings
