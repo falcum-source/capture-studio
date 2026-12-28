@@ -9,7 +9,6 @@ use crate::{draw::*, editor::*, live::Mode, studio::*};
 const GUTTER: f32 = 4.;
 const MENU_HEIGHT: f32 = 26.;
 const LIST_TOP: f32 = 33.;
-const LIST_ROW: f32 = 28.;
 mod appearance;
 mod audio;
 mod menu;
@@ -429,13 +428,13 @@ impl View<'_> {
                 );
             }
         }
+        let body = rect(r.x + 3., r.y + LIST_TOP, r.w - 6., r.h - LIST_TOP);
+        if !scenes {
+            ui.source_rows = body;
+        }
+        let row_at = |k: usize| rect(body.x, body.y + k as f32 * LIST_ROW, body.w, LIST_ROW);
         for (k, i) in (*offset..n).take(ui.rows).enumerate() {
-            let row = rect(
-                r.x + 3.,
-                r.y + LIST_TOP + k as f32 * LIST_ROW,
-                r.w - 6.,
-                LIST_ROW,
-            );
+            let row = row_at(k);
             let id = if scenes {
                 SourceId::Layer(i)
             } else {
@@ -561,12 +560,7 @@ impl View<'_> {
             }
         }
         if ui.live.is_none() && n < ui.rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
-            let area = rect(
-                r.x + 3.,
-                r.y + LIST_TOP + n as f32 * LIST_ROW,
-                r.w - 6.,
-                LIST_ROW,
-            );
+            let area = row_at(n);
             let a = Action::Open(if scenes {
                 Page::AddScene
             } else {
@@ -586,6 +580,14 @@ impl View<'_> {
                 ACCENT,
             );
             self.hit(area, a);
+        }
+        if !scenes {
+            if let Some((_, y)) = ui.source_drop() {
+                self.c
+                    .fill(rect(body.x + 5., y - 1., body.w - 10., 2.), ACCENT);
+                self.c.dot(body.x + 5., y, 3., ACCENT);
+                self.c.dot(body.r() - 5., y, 3., ACCENT);
+            }
         }
     }
     fn mixer(&mut self, ui: &Editor, r: Rect) {
@@ -831,6 +833,14 @@ impl View<'_> {
                 } else {
                     MINT
                 },
+            );
+        } else if matches!(ui.drag, Some(Drag::SourceRow { .. })) {
+            self.c.fit_text(
+                rect(369., y - 12., b.w - 528., 24.),
+                "Drag to reorder · Top source is in front · Esc to cancel",
+                12.5,
+                false,
+                MUTED,
             );
         } else if ui.page == Page::Studio
             && ui.live.is_none()
