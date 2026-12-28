@@ -1,5 +1,5 @@
-//! Settings for the studio's single capture session. A tab filters the
-//! destination list only. It never switches sources or starts a preview.
+//! Destinations use the active scene. Tabs only filter outputs and set the
+//! default canvas for a new destination.
 use super::*;
 use crate::outputs::{Destination, SLOTS};
 
@@ -46,129 +46,35 @@ impl View<'_> {
         self.hit(r, action);
     }
 
-    fn source_card(&mut self, ui: &Editor, r: Rect) {
-        let scene = ui.preview_doc().scene();
-        let source = scene.stream_source().map(|(_, v)| v);
-        let shared = match source {
-            Some(v) if v.kind == SourceList::Windows && v.session.is_none() => {
-                "Choose a game or window to reconnect".into()
-            }
-            Some(v) => format!("Shared source  ·  {}", v.label()),
-            None if scene.visible_videos().next().is_some() => {
-                format!("Shared scene  ·  {}", scene.name)
-            }
-            None => "Choose a source for both canvases".into(),
-        };
-        let accent = self.c.ink(ACCENT);
-        let bg = mix(RAIL, accent, 7);
-        self.c.round(r, mix(RAIL, accent, 20), 10.);
-        self.c.round(r.inset(1.), bg, 9.);
-        let x = r.x + 16.;
-        let top = r.y + (r.h - 80.) * 0.32;
-        self.c.icon(Icon::Stream, x + 10., top + 11., 21., ACCENT);
-        self.c.text(
-            x + 29.,
-            top + 11.,
-            if ui.stream_vertical {
-                "Vertical stream"
-            } else {
-                "Main stream"
-            },
-            16.,
+    fn scene_summary(&mut self, scene: &Scene, r: Rect) {
+        self.c.icon(Icon::Layers, r.x + 10., r.y + 13., 19., ACCENT);
+        self.c.fit_text(
+            rect(r.x + 28., r.y, r.w - 28., 26.),
+            &format!("Current scene  ·  {}", scene.name),
+            14.,
             true,
             WHITE,
         );
-        let line = rect(x, top + 22., r.w - 205., 22.);
-        self.c.fit_text(line, &shared, 13., false, MUTED);
-        let y = r.b() - 34. - ((r.h - 80.) * 0.32);
-        for (area, list, label) in [
-            (rect(x, y, 104., 31.), SourceList::Displays, "Screen"),
+        let (hint, ink) = if scene.visible_videos().any(|(_, v)| {
+            matches!(v.kind, SourceList::Windows | SourceList::Browser) && v.session.is_none()
+        }) {
             (
-                rect(x + 112., y, 165., 31.),
-                SourceList::Windows,
-                "Game or window",
-            ),
-        ] {
-            let action = Action::Browse(list);
-            let current = source.is_some_and(|v| v.kind == list);
-            let ink = if current { ACCENT } else { WHITE };
-            let colour = if self.over(action) {
-                mix(bg, accent, 21)
-            } else if current {
-                mix(bg, accent, 11)
-            } else {
-                LIGHT
-            };
-            self.c.round(area, colour, 6.);
-            self.c.icon(
-                if list == SourceList::Windows {
-                    Icon::Gamepad
-                } else {
-                    Icon::Display
-                },
-                area.x + 19.,
-                area.cy(),
-                17.,
-                ink,
-            );
-            self.c.text(area.x + 35., area.cy(), label, 13., true, ink);
-            self.hit(area, action);
-        }
-        // Static canvas diagram. No captured pixels in the settings window.
-        let scale = (r.h / 138.).min(1.);
-        let cx = r.r() - 118. * scale;
-        let cy = r.cy();
-        for col in -10..=8 {
-            for row in -5..=5 {
-                let colour = mix(bg, accent, ((col + 10) * 2).min(20) as u32);
-                self.c.dot(
-                    cx + col as f32 * 13. * scale,
-                    cy + row as f32 * 12. * scale,
-                    0.8,
-                    colour,
-                );
-            }
-        }
-        let trace = mix(bg, accent, 45);
-        for side in [-1., 1.] {
-            for branch in [-1., 1.] {
-                let x = |dx: f32| cx + side * dx * scale;
-                let y = cy + branch * 23. * scale;
-                self.c.line(
-                    &[(x(42.), cy), (x(70.), cy), (x(92.), y), (x(103.), y)],
-                    1.,
-                    trace,
-                );
-                self.c.dot(x(103.), y, 2., mix(bg, accent, 82));
-            }
-        }
-        let (w, h) = if ui.stream_vertical {
-            (26., 40.)
+                "Reconnect or hide missing layers in Sources before streaming.",
+                RED,
+            )
+        } else if !scene.layers.iter().any(|layer| layer.visible) {
+            (
+                "This canvas is empty. Add or show a layer in Sources.",
+                MUTED,
+            )
         } else {
-            (40., 26.)
+            (
+                "Streams include all visible layers on this canvas and the studio audio mix.",
+                MUTED,
+            )
         };
-        let project =
-            |x: f32, y: f32, z: f32| (cx + (x - y) * scale, cy + ((x + y) * 0.51 + z) * scale);
-        for (z, luminance, stroke) in [(18., 5, 28), (3., 14, 55), (-12., 25, 100)] {
-            let polygon = [
-                project(-w, -h, z),
-                project(w, -h, z),
-                project(w, h, z),
-                project(-w, h, z),
-                project(-w, -h, z),
-            ];
-            self.c.line(&polygon, 0., mix(bg, accent, luminance));
-            self.c.line(&polygon, 1.35, mix(bg, accent, stroke));
-        }
-        self.c.line(
-            &[
-                project(-8., -13., -12.),
-                project(16., 0., -12.),
-                project(-8., 13., -12.),
-            ],
-            0.,
-            accent,
-        );
+        self.c
+            .fit_text(rect(r.x, r.y + 26., r.w, 22.), hint, 13., false, ink);
     }
 
     fn service_icon(&mut self, x: f32, y: f32, site: usize) {
@@ -248,7 +154,7 @@ impl View<'_> {
         self.c.text(
             r.x,
             r.b() - 4.,
-            "Each output uses the same capture. Give each broadcast its own key.",
+            "Use a different stream key for each broadcast.",
             13.,
             false,
             MUTED,
@@ -370,10 +276,8 @@ impl View<'_> {
             );
             self.canvas_tab(tab, side, side == vertical, out.on_canvas(side).count());
         }
-        let extra = (r.h - 394.).max(0.);
-        let card = rect(x, r.y + 46., w, 94. + extra * 0.42);
-        self.source_card(ui, card);
-        let head = card.b() + 24.;
+        self.scene_summary(doc.scene(), rect(x, r.y + 48., w, 48.));
+        let head = r.y + 126.;
         self.c.text(x, head, "Outputs", 16., true, WHITE);
         let used = out.on_canvas(false).count() + out.on_canvas(true).count();
         let enabled = out.on_canvas(vertical).filter(|(_, d)| d.enabled()).count();
@@ -401,20 +305,18 @@ impl View<'_> {
                 MUTED,
             );
         }
-        let list = rect(x, head + 23., w, r.b() - 80. - (head + 23.));
-        let height = list.h / out.on_canvas(vertical).count().max(2) as f32;
+        let list = rect(x, head + 24., w, r.b() - 50. - (head + 24.));
+        let height = (list.h / out.on_canvas(vertical).count().max(1) as f32).min(76.);
         for (n, (i, d)) in out.on_canvas(vertical).enumerate() {
             let row = rect(x, list.y + height * n as f32, w, height - 4.);
             self.output_row(row, i, d, ui.removing_output == Some(i));
         }
         if out.on_canvas(vertical).next().is_none() {
             self.c.round(list, CARD, 8.);
-            let msg = if vertical {
-                "Send the same capture in portrait"
-            } else if used == 0 {
+            let msg = if used == 0 {
                 "Choose your first destination"
             } else {
-                "Send the same capture in landscape"
+                "No outputs on this canvas"
             };
             self.c
                 .centre(rect(x, list.cy() - 47., w, 25.), msg, 15., true, WHITE);
@@ -434,14 +336,6 @@ impl View<'_> {
                         Action::Example,
                         false,
                     );
-                } else {
-                    self.c.centre(
-                        rect(x, list.cy() + 15., w, 24.),
-                        "All outputs use the same screen or game and audio mix.",
-                        13.,
-                        false,
-                        MUTED,
-                    );
                 }
             } else {
                 self.c.centre(
@@ -453,30 +347,18 @@ impl View<'_> {
                 );
             }
         }
-        let y = r.b() - 73.;
-        self.c.text(x, y + 17., "Device tier", 13., true, WHITE);
-        self.segments(
-            rect(x + 86., y, w - 235., 34.),
-            &TIERS,
-            doc.tier,
-            Action::Tier,
-        );
-        self.button(
-            rect(right - 140., y, 140., 34.),
-            Some(Icon::Chart),
-            "Check my PC",
-            if ui.checking {
-                Action::Open(Page::Hardware)
-            } else {
-                Action::CheckPc
-            },
-            false,
-        );
+        let y = r.b() - 28.;
+        if out.active().next().is_none() {
+            if used > 0 {
+                self.c.text(x, y, "All outputs are off", 13., false, MUTED);
+            }
+            return;
+        }
         let groups = doc.groups();
         let count = groups.len();
         let limited = doc.tier == 0 && count > 1;
         let info = if limited {
-            "Potato supports one format. Try Normal.".into()
+            "Potato allows one format. See PC check.".into()
         } else {
             format!(
                 "{count} {}  ·  {:.2} Mbps upload",
@@ -484,9 +366,8 @@ impl View<'_> {
                 doc.upload_kbps() as f32 / 1000.
             )
         };
-        self.c.text(
-            x,
-            y + 52.,
+        self.c.fit_text(
+            rect(x, y - 14., w - 230., 28.),
             &info,
             13.,
             false,
@@ -498,7 +379,7 @@ impl View<'_> {
             })
         }) {
             self.button(
-                rect(right - 221., y + 38., 221., 28.),
+                rect(right - 221., y - 15., 221., 30.),
                 None,
                 "Share encoders · match lowest",
                 Action::MatchQuality,
