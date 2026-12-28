@@ -382,16 +382,18 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             lpfnWndProc: Some(procedure),
             ..Default::default()
         });
+        // A message-only window has no drawable children. Use the same
+        // visible EDIT style as Settings, off screen and without focus.
         let owner = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class,
             w!(""),
-            WINDOW_STYLE::default(),
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
+            WS_POPUP | WS_VISIBLE,
+            -32000,
+            -32000,
+            200,
+            32,
+            None,
             None,
             instance,
             None,
@@ -419,7 +421,17 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
             ..Default::default()
         };
         for edit in fields {
-            SetWindowPos(edit, None, 0, 0, 200, 32, SWP_NOZORDER | SWP_NOACTIVATE)?;
+            let font = GetStockObject(DEFAULT_GUI_FONT);
+            SendMessageW(edit, WM_SETFONT, WPARAM(font.0 as _), LPARAM(0));
+            SetWindowPos(
+                edit,
+                None,
+                0,
+                0,
+                200,
+                32,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
             for text in [w!(""), w!("Test")] {
                 SetWindowTextW(edit, text)?;
                 paint_edit(edit, dc, &bounds);
@@ -427,8 +439,14 @@ fn native_fields_keep_text_and_an_opaque_background() -> Result<()> {
                 let pixels = std::slice::from_raw_parts(dest.cast::<u32>(), 200 * 32);
                 assert!(pixels.iter().all(|p| p >> 24 == 255));
                 assert_eq!(pixels.last(), Some(&0xff14161b));
-                assert_eq!(pixels.iter().any(|&p| p != 0xff14161b), !text.is_empty());
+                assert_eq!(
+                    pixels.iter().any(|&p| p != 0xff14161b),
+                    !text.is_empty(),
+                    "field {}",
+                    GetDlgCtrlID(edit)
+                );
             }
+            let _ = ShowWindow(edit, SW_HIDE);
         }
         SelectObject(dc, previous);
         let _ = DeleteObject(image);
