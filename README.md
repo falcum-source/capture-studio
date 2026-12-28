@@ -44,7 +44,7 @@ Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions*
 
 Click **×** to close a panel. Open **Windows** at the top and select its name to bring it back. For example, choose **Windows → Scene Transitions** to reopen the effect picker. Closing the picker keeps the selected transition. The **Windows** menu is also available while recording or streaming, including when **Controls** is closed.
 
-The layout is saved between sessions. **Windows → Reset layout** returns all five panels to the bottom row in their original order. Choose **Windows → Chat** or **Windows → Stream events** to open a side panel.
+The layout is saved between sessions. **Windows → Reset layout** returns all five panels to the bottom row in their original order. Choose **Windows → Stream stats**, **Chat** or **Stream events** to open a side panel.
 
 ## Select and group sources
 
@@ -335,12 +335,19 @@ If an older copy cannot check for updates, finish recording and close all copies
 
 ## Audience, chat and alerts
 
-Choose **Windows → Chat** and **Windows → Stream events** to open the two docks. They start side by side on the right. **Twitch chat** and **YouTube chat** are also available in **Windows**. You can open them while recording or streaming, even when **Controls** is closed.
+Choose **Windows → Stream stats**, **Chat** or **Stream events**. Each opens independently on the right. **Twitch chat** and **YouTube chat** are also available in **Windows**. You can open them while recording or streaming, even when **Controls** is closed.
 
 - **Stack panels** by dragging one title over the top or bottom of another panel. Keep the pointer near the middle of its width. Release when the highlight runs horizontally across the panel.
 - **Place panels side by side** by dragging a title to the left or right edge of a panel or the studio. Release on the vertical highlight.
 - **Resize** by dragging a vertical divider to change column widths or a horizontal divider to change the height split. **−** and **+** also adjust the width of the whole column. Press **Esc** during a drag to cancel.
 - Drag a title away from the docks to float a panel. Click its dock icon to restore it. The studio remembers positions, stacks and sizes. **Windows → Reset layout** closes the side panels and restores the bottom row.
+
+**Stream stats** fits beside a game or above Chat. Drag its title to another monitor or use the pop-out button for a small resizable window. The panel stays out of the scene. You can leave Chat and Stream events closed.
+
+- Select **All**, **YouTube** or **Twitch** at the top. Hover over the graph to see the closest reading and its local time. **All** adds the available concurrent counts at each reading, including both YouTube broadcasts. A dash means no count was reported. Someone watching on two platforms can count twice.
+- Watching now, average, peak and the graph use the same filter. Capture Studio samples steady counts about every 30 seconds and records changes between readings. The graph holds the last 2,880 readings. Average and peak cover the full session. Taller windows also show YouTube's reported video views when available.
+- Estimated revenue includes new paid activity received during this session. It uses 70% of YouTube Super Chats and Super Stickers, $0.01 per Twitch Bit and half of $4.99, $9.99 or $24.99 per reported Twitch sub, renewal or gift. Missing tiers use the first tier. Currencies stay separate. Ads, local prices, actual revenue splits and taxes can change payouts.
+- Stats use the same **Accounts** connection as Chat. Stream keys alone cannot provide viewer counts. Each stream starts a fresh session. Closing the stats panel during a stream keeps the history in memory. Simulation uses separate sample data.
 
 Chat shows the newest message at the bottom. Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
 
