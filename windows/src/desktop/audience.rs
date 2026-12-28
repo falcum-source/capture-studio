@@ -330,10 +330,11 @@ impl Window {
                 self.ui.audience.pairing = true;
                 let cancel = Cancel::default();
                 self.guests.pairing = Some((cancel.clone(), rx));
+                let manage = self.ui.audience.permissions;
                 if std::thread::Builder::new()
                     .name("Twitch sign-in".into())
                     .spawn(move || {
-                        pair(client, cancel, |result| {
+                        pair(client, cancel, manage, |result| {
                             if tx.try_send(result).is_ok() {
                                 let _ = PostMessageW(HWND(hwnd as _), PAIRED, WPARAM(0), LPARAM(0));
                             }
@@ -418,6 +419,7 @@ impl Window {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let cancel = Cancel::default();
         let task = cancel.clone();
+        let manage = self.ui.audience.permissions;
         let hwnd = self.h.0 as usize;
         let worker = std::thread::Builder::new()
             .name("YouTube consent".into())
@@ -431,7 +433,7 @@ impl Window {
                     if bytes.len() > 65536 {
                         return Err("Choose a Google desktop client JSON under 64 KB.");
                     }
-                    let result = link(&bytes, task, |url| {
+                    let result = link(&bytes, task, manage, |url| {
                         windows::Win32::UI::Shell::ShellExecuteW(
                             None,
                             w!("open"),

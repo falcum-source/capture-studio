@@ -14,6 +14,7 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Permissions,
     ChatSection(usize),
     NameMenu(NameSetting),
     NamePick(NameSetting, usize),
@@ -60,6 +61,9 @@ pub enum Command {
 
 #[derive(Default)]
 pub struct Desk {
+    pub permissions: bool,
+    pub feeds: [super::controls::FeedView; 4],
+    pub feed_revision: u64,
     pub board: Shared,
     pub(super) listener: Option<super::network::Connection>,
     pub(super) scene_chat: Option<Box<super::preview::SceneChat>>,
@@ -135,6 +139,10 @@ impl Editor {
         let open = self.audience.name_menu;
         self.dismiss_name_menu();
         match cmd {
+            Permissions => {
+                self.audience.permissions = !self.audience.permissions;
+                return Effect::Redraw;
+            }
             NameMenu(field) => {
                 if self.page == Page::Audience(Tab::ChatDesign)
                     && self.audience.chat_section == 2

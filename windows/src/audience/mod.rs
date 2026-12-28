@@ -2,6 +2,7 @@
 //! Only the newest messages and alerts stay in memory, never in the settings.
 pub mod chat;
 use chat::{Author, ChatStyle, Motion};
+pub mod controls;
 mod desk;
 mod preview;
 mod simulation;
@@ -229,6 +230,8 @@ pub struct Channel {
 
 #[derive(Default)]
 pub struct Board {
+    pub(super) destinations: [String; 3],
+    pub revision: u64,
     pub subscriber_status: [&'static str; 2],
     pub channels: [Channel; 3],
     pub chat: VecDeque<Arc<Line>>,
@@ -295,10 +298,12 @@ impl Board {
             };
         }
         self.subscriber_status = [""; 2];
+        self.destinations = Default::default();
         self.queue.clear();
         self.showing = None;
     }
     pub fn apply(&mut self, event: Event) {
+        self.revision = self.revision.wrapping_add(1);
         match event {
             Event::Message(line) => {
                 if line.source >= 3 || line.id.is_empty() || line.id.len() > 512 {

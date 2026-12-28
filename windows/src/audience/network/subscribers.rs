@@ -51,6 +51,7 @@ fn code(line: &str, state: &str) -> Option<String> {
 pub fn link(
     data: &[u8],
     cancel: Cancel,
+    manage: bool,
     launch: impl FnOnce(&str) -> bool,
 ) -> std::result::Result<Owner, &'static str> {
     const CONFIG: &str = "Choose a Google OAuth desktop client JSON file.";
@@ -73,7 +74,14 @@ pub fn link(
         ("client_id", client),
         ("redirect_uri", &redirect),
         ("response_type", "code"),
-        ("scope", SCOPE),
+        (
+            "scope",
+            if manage {
+                "https://www.googleapis.com/auth/youtube.force-ssl"
+            } else {
+                SCOPE
+            },
+        ),
         ("access_type", "offline"),
         ("prompt", "consent select_account"),
         ("state", &state),
@@ -201,6 +209,15 @@ fn poll(api: &Api, token: &str) -> Result<Value> {
             .call(),
     )
 }
+pub(super) fn access(api: &Api, owner: &Owner) -> Result<Value> {
+    json(api.request("POST", TOKEN).send_form(&[
+        ("client_id", &owner.client),
+        ("client_secret", &owner.secret),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &owner.refresh),
+    ]))
+}
+
 fn monitor(worker: Worker, api: Api, slot: usize, owner: Owner) {
     let mut recent = Recent::default();
     let mut access = String::new();
@@ -208,12 +225,7 @@ fn monitor(worker: Worker, api: Api, slot: usize, owner: Owner) {
     while !worker.cancel.stopped() {
         let result = (|| {
             if Instant::now() >= renew {
-                let body = json(api.request("POST", TOKEN).send_form(&[
-                    ("client_id", &owner.client),
-                    ("client_secret", &owner.secret),
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", &owner.refresh),
-                ]))?;
+                let body = self::access(&api, &owner)?;
                 access = value(&body, "access_token")?.to_owned();
                 renew = Instant::now()
                     + Duration::from_secs(

@@ -101,6 +101,10 @@ pub(super) fn run(worker: Worker, api: Api, mut ids: Vec<String>, key: String) {
                             *cursor = Cursor::new(v.chat);
                         }
                         worker.with(|b| {
+                            if b.destinations[n + 1] != cursor.id {
+                                b.apply(crate::audience::Event::Clear(n + 1));
+                                b.destinations[n + 1].clone_from(&cursor.id);
+                            }
                             b.channels[n + 1] = v.channel;
                             if let Some(status) = cursor.problem {
                                 b.channels[n + 1].status = status;

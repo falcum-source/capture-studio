@@ -13,6 +13,7 @@ mod appearance;
 mod audio;
 mod context;
 pub use context::TRANSFORMS;
+mod feeds;
 mod menu;
 mod panels;
 
@@ -995,15 +996,24 @@ impl Editor {
         self.panel_row = self.doc.panels.row(b);
         v.stage(
             self,
-            rect(GUTTER, bar, b.w - 2. * GUTTER, self.panel_row.top() - bar),
+            rect(
+                self.panel_row.area.x + GUTTER,
+                bar,
+                self.panel_row.area.w - 2. * GUTTER,
+                self.panel_row.top() - bar,
+            ),
         );
-        for panel in crate::panels::Panel::ALL {
+        for panel in crate::panels::windows() {
             if let Some(r) = self.panel_row.slots[panel as usize] {
                 v.workspace_panel(self, panel, r, false);
             }
         }
         if let Some(x) = self.dock_hint {
-            let row = self.panel_row.area;
+            let mut row = self.panel_row.area;
+            if self.pressed.is_some_and(|a| matches!(a, Action::PanelCommand(crate::panels::Command::Drag(p)) if p.feed().is_some())) {
+                row.h = row.b()-30.;
+                row.y = 30.;
+            }
             v.c.fill(rect(x - 2., row.y, 4., row.h), ACCENT);
             v.c.dot(x, row.y + 4., 4., ACCENT);
             v.c.dot(x, row.b() - 4., 4., ACCENT);
