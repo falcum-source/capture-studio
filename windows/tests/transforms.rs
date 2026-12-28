@@ -379,6 +379,15 @@ fn live_layers_use_the_same_crop_in_the_editor_and_video() {
         same(full, after.full);
         close(after.visible.w, full.w * 0.75);
         close(after.visible.h, full.h * 0.75);
+        ui.action(Action::Simulate, "");
+        let mut sample = Canvas::new(1280, 800, 1.);
+        let simulated = ui.draw_layer(&mut sample, ui.stages[0], 0, 0);
+        same(simulated.full, after.full);
+        same(simulated.visible, after.visible);
+        let alpha = |x: f32, y: f32| sample.pixels.pixel(x as u32, y as u32).unwrap().alpha();
+        assert_ne!(alpha(after.visible.cx(), after.visible.cy()), 0);
+        assert_eq!(alpha(after.visible.r() + 2., after.visible.cy()), 0);
+        assert_eq!(alpha(after.visible.cx(), after.visible.b() + 2.), 0);
         let layers = ui.artwork(1280, 720, true).unwrap();
         let [Artwork::Video(1, _), Artwork::Live(_, pos)] = layers.as_slice() else {
             panic!("missing feed")

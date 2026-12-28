@@ -118,12 +118,7 @@ impl Settings {
         }
     }
     pub fn preview(&self, n: usize) -> super::Display {
-        let mut line = Line::example();
-        line.kind = n;
-        line.alert = SAMPLES[n].into();
-        if !matches!(n, 0 | 2 | 4 | 9) {
-            line.text.clear();
-        }
+        let line = Line::sample(n);
         super::Display {
             options: self.resolve(n),
             design: self.design(n),
@@ -133,6 +128,16 @@ impl Settings {
     }
 }
 impl Line {
+    pub(super) fn sample(n: usize) -> Self {
+        let mut line = Self::example();
+        line.kind = n;
+        line.source = usize::from(n == 0 || n >= 6);
+        line.alert = SAMPLES[n].into();
+        if !matches!(n, 0 | 2 | 4 | 9) {
+            line.text.clear();
+        }
+        line
+    }
     pub fn title(&self, design: &Design) -> String {
         if design.title.is_empty() {
             format!("{} {}", self.name, self.alert)

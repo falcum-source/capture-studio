@@ -14,20 +14,14 @@ impl View<'_> {
             true,
         );
         self.c.icon(Icon::Logo, 15., 13., 16., ACCENT);
-        self.c.right(
-            b.r() - 12.,
-            13.,
-            if !ui.auto_updates {
-                concat!("Backup copy  ·  v", env!("CARGO_PKG_VERSION"))
-            } else if matches!(ui.updates, crate::updates::State::Ready(_)) {
-                concat!("Update ready  ·  v", env!("CARGO_PKG_VERSION"))
-            } else {
-                crate::updates::BUILD_LABEL
-            },
-            12.,
-            false,
-            MUTED,
-        );
+        let version = if !ui.auto_updates {
+            concat!("Backup copy  ·  v", env!("CARGO_PKG_VERSION"))
+        } else if matches!(ui.updates, crate::updates::State::Ready(_)) {
+            concat!("Update ready  ·  v", env!("CARGO_PKG_VERSION"))
+        } else {
+            crate::updates::BUILD_LABEL
+        };
+        self.c.right(b.r() - 12., 13., version, 12., false, MUTED);
         for (i, label) in ["File", "Edit", "View", "Tools", "Settings"]
             .iter()
             .enumerate()
@@ -46,6 +40,50 @@ impl View<'_> {
             self.hit(r, a);
         }
         let Some(index) = active else {
+            let right = b.r() - 24. - self.c.measure(version, 12., false);
+            if let Some(sim) = &ui.simulation {
+                let mut x = right - 142.;
+                self.button(
+                    rect(x, 2., 142., 22.),
+                    Some(Icon::Stop),
+                    "Stop simulation",
+                    Action::StopSimulation,
+                    true,
+                );
+                for (show, icon, label, feed) in [
+                    (sim.has_alerts(), Icon::Heart, "Next alert", Feed::Alerts),
+                    (sim.has_chat(), Icon::Chat, "New message", Feed::Chat),
+                ] {
+                    if show {
+                        x -= 138.;
+                        self.button(
+                            rect(x, 2., 134., 22.),
+                            Some(icon),
+                            label,
+                            Action::Sample(feed),
+                            false,
+                        );
+                    }
+                }
+                if x - 12. - self.c.measure("Preview only", 12.5, true) > 320. {
+                    self.c
+                        .right(x - 12., 13., "Preview only", 12.5, true, ACCENT);
+                }
+            } else if ui
+                .doc
+                .scene()
+                .layers
+                .iter()
+                .any(|l| matches!(l.source, Source::Audience(_)))
+            {
+                self.button(
+                    rect(right - 166., 2., 166., 22.),
+                    Some(Icon::Layers),
+                    "Simulate overlays",
+                    Action::Simulate,
+                    false,
+                );
+            }
             return;
         };
         let items: &[(&str, Action)] = match index {

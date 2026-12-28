@@ -449,6 +449,15 @@ impl View<'_> {
                     }
                     self.c.text(x,y+462.,"Alert audio goes to all outputs sharing this mix, including the recording.",12.5,false,MUTED);
                 }
+                if ui.live.is_none() && ui.doc.audience_options().alerts && !rule.disabled {
+                    self.button(
+                        rect(d.x + 22., y + 481., 166., 34.),
+                        Some(Icon::Heart),
+                        "Simulate on canvas",
+                        Action::Simulate,
+                        false,
+                    );
+                }
                 let hint = if !ui.message.is_empty() {
                     ui.message.as_str()
                 } else if audience::simulcast(&ui.doc) && !opts.simulcast {

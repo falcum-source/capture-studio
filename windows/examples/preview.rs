@@ -37,6 +37,7 @@ fn main() {
         ("browser", 920, 560, Page::Browser),
         ("vertical", 1180, 720, Page::Studio),
         ("overlays", 1180, 720, Page::Studio),
+        ("simulation", 1440, 900, Page::Studio),
         (
             "chat",
             1180,
@@ -137,6 +138,10 @@ fn main() {
             ui.source_list = capture_studio::editor::SourceList::Webcams;
             ui.targets = vec!["Integrated camera".into(), "USB camera".into()];
         }
+        if name == "simulation" {
+            ui.action(Action::Simulate, "");
+            ui.preview = capture_studio::editor::Preview::Visible;
+        }
         if matches!(name, "mic" | "devices") {
             ui.audio_tab = 1;
             ui.microphones = vec![
@@ -230,6 +235,9 @@ fn main() {
             c = Canvas::new(756, 512, 1.);
         }
         ui.render(&mut c);
+        if name == "simulation" {
+            ui.preview = capture_studio::editor::Preview::Paused;
+        }
         c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();
     }
 }
