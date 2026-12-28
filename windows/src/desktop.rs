@@ -743,6 +743,10 @@ impl Window {
             self.redraw();
         }
     }
+    // Keep a visible chat test updating while the user types in another app.
+    fn background_status(&self) -> bool {
+        self.capture.is_some() || self.ui.audience.testing
+    }
     unsafe fn timer(&mut self, focused: bool) {
         let minimized = IsIconic(self.h).as_bool();
         if minimized || (!focused && self.ui.testing_audio) {
@@ -754,11 +758,10 @@ impl Window {
             }
             self.meters_active = true;
         }
-        let foreground_status = self.ui.audience.testing
-            || (self.repair_worker.is_some() && self.ui.page == Page::Replay)
+        let foreground_status = (self.repair_worker.is_some() && self.ui.page == Page::Replay)
             || (self.ui.page == Page::Performance && self.ui.performance.encoder.is_empty());
         // Elapsed time and bitrate belong to the visible preview even after Alt+Tab.
-        if !minimized && (self.capture.is_some() || (focused && foreground_status)) {
+        if !minimized && (self.background_status() || (focused && foreground_status)) {
             SetTimer(self.h, STATUS, 1000, None);
         } else {
             let _ = KillTimer(self.h, STATUS);
@@ -766,7 +769,7 @@ impl Window {
     }
     unsafe fn tick(&mut self) {
         if IsIconic(self.h).as_bool()
-            || (self.capture.is_none() && GetForegroundWindow() != self.input_window())
+            || (!self.background_status() && GetForegroundWindow() != self.input_window())
         {
             self.timer(false);
             return;

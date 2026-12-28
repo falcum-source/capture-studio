@@ -161,6 +161,117 @@ fn emit(ws: &mut Socket, source: &str, tag: &str, data: Value) {
 }
 
 #[test]
+fn broadcaster_messages_reach_the_open_test_panel_in_both_chat_formats() {
+    let (connection, _, mut ws) = setup(None, false);
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.audience.streamerbot = Some(StreamerBot::default());
+    ui.audience.board = connection.board.clone();
+    ui.open(Page::Audience(Tab::Chat));
+    ui.audience.testing = true;
+    subscribed(&mut ws);
+    wait(&connection, |b| {
+        b.channels[1].status == "Sign in via Streamer.bot"
+    });
+    assert!(ui.audience.view(false));
+    assert_eq!(ui.audience.snapshot.channels[0].status, "Waiting for chat");
+    assert!(ui.audience.snapshot.lines.is_empty());
+
+    // Both sent from the internal chat as the broadcaster, without server IDs.
+    send(
+        &mut ws,
+        json!({"event":{"source":"Twitch","type":"ChatMessage"},
+        "data":{"internal":true,"text":"test","user":{"id":12,"name":"Host",
+        "login":"host","color":"#12AB34","badges":[{"name":"broadcaster"}]}}}),
+    );
+    send(
+        &mut ws,
+        json!({"event":{"source":"Twitch","type":"ChatMessage"},
+        "data":{"message":{"internal":true,"isMe":true,"msgId":"","displayName":"Host",
+        "userId":"12","message":"testttt"}}}),
+    );
+    emit(&mut ws, "Twitch", "ViewerCountUpdate", json!({"viewers":5}));
+    wait(&connection, |b| b.channels[0].count == Some(5));
+    assert!(ui.audience.view(false));
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.render(&mut canvas);
+    assert!(ui.area(Action::Audience(Command::Test)).is_some());
+    let snapshot = &ui.audience.snapshot;
+    assert_eq!(snapshot.channels[0].status, "Receiving chat");
+    assert_eq!(snapshot.lines.len(), 2);
+    assert_eq!(snapshot.lines[0].text, "testttt");
+    assert_eq!(snapshot.lines[1].text, "test");
+    assert_eq!(snapshot.lines[1].author.colour, Some(0x12ab34));
+    assert!(snapshot.lines[1].author.owner);
+    assert!(snapshot.lines.iter().all(|l| l.name == "Host"));
+    emit(&mut ws, "Twitch", "UserBanned", json!({"targetUserId":12}));
+    wait(&connection, |b| b.chat.is_empty());
+}
+
+#[test]
+fn early_chat_survives_subscribe_and_missing_or_unreadable_chat_is_visible() {
+    let (connection, _, mut ws) = setup(None, false);
+    let sub = receive(&mut ws);
+    assert_eq!(sub["request"], "Subscribe");
+    let data = json!({"messageId":42,"user":{"login":"viewer"},"message":{"text":"first"}});
+    emit(&mut ws, "twitch", "chatMessage", data.clone());
+    send(
+        &mut ws,
+        json!({"id":sub["id"],"status":"ok",
+        "events":{"twitch":["ChatMessage"],"youTube":["SuperChat"]}}),
+    );
+    let accounts = receive(&mut ws);
+    send(
+        &mut ws,
+        json!({"id":accounts["id"],"status":"ok","connected":["twitch","youtube"]}),
+    );
+    wait(&connection, |b| {
+        b.channels[1].status == "Chat subscription missing"
+    });
+    {
+        let b = connection.board.lock().unwrap();
+        assert_eq!(b.channels[0].status, "Receiving chat");
+        assert_eq!(b.chat[0].text, "first");
+        assert_eq!(b.chat[0].name, "viewer");
+    }
+    emit(&mut ws, "Twitch", "ChatMessage", data);
+    emit(&mut ws, "Twitch", "Whisper", json!({"text":"private"}));
+    emit(
+        &mut ws,
+        "Twitch",
+        "ChatMessage",
+        json!({"unknown":"do not display"}),
+    );
+    wait(&connection, |b| {
+        b.channels[0].status == "Unreadable chat message"
+    });
+    assert_eq!(connection.board.lock().unwrap().chat.len(), 1);
+    emit(
+        &mut ws,
+        "Twitch",
+        "ChatMessageDeleted",
+        json!({"messageId":42}),
+    );
+    emit(
+        &mut ws,
+        "Twitch",
+        "ChatMessage",
+        json!({"parts":[{"text":"hey "},{"text":"Kappa"}]}),
+    );
+    emit(
+        &mut ws,
+        "youTube",
+        "Message",
+        json!({"text":"new","user":{"name":"Sky"}}),
+    );
+    wait(&connection, |b| b.channels[1].status == "Receiving chat");
+    let b = connection.board.lock().unwrap();
+    assert_eq!(b.chat.len(), 2);
+    assert_eq!(b.chat[0].text, "hey Kappa");
+    assert_eq!(b.chat[1].text, "new");
+    assert_eq!(b.channels[0].status, "Receiving chat");
+}
+
+#[test]
 fn authenticated_events_reach_overlays_once_and_respect_moderation() {
     let (connection, _, mut ws) = setup(Some("example password"), true);
     let proof = receive(&mut ws);
