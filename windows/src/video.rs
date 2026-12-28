@@ -1,4 +1,4 @@
-//! Single hardware H.264 transform per unique format. Reuse buffers across frames.
+//! Single hardware transform per unique format. Reuse buffers across frames.
 //! Poll async MFT events without blocking WGC.
 use crate::{
     gpu::Processor,
@@ -7,8 +7,10 @@ use crate::{
 };
 use capture_studio::editor::Artwork;
 use capture_studio::{
-    media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
+    codec::Bitstream,
+    media::{Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
+    pacing::{Cadence, CaptureTick},
     studio::Quality,
     transition::Switch,
 };
@@ -17,6 +19,13 @@ use windows::{
     core::{Interface, Result},
     Win32::{Foundation::*, Graphics::Direct3D11::*, Media::MediaFoundation::*},
 };
+
+enum DropReason {
+    Late,
+    Limited,
+    Busy,
+    Invalid,
+}
 
 pub struct Video {
     enc: Encoder,
@@ -30,17 +39,18 @@ pub struct Video {
     streaming: bool,
     q: Quality,
     interval: u64,
-    next: u64,
+    cadence: Cadence,
     last_input: u64,
     last_idr: Option<u64>,
     requested: bool,
     dirty: bool,
     force_after: u64,
     last_pts: Option<u64>,
-    avc: Avc,
+    bitstream: Bitstream,
     cap: RateCap,
     rate: Bandwidth,
     pub sinks: Fanout,
+    pub meter: Arc<Counters>,
     stats: Arc<Counters>,
     pub drained: bool,
 }
@@ -95,17 +105,18 @@ impl Video {
                 2_000_000
             },
             q,
-            next: 0,
+            cadence: Cadence::default(),
             last_input: 0,
             last_idr: None,
             requested: true,
             dirty: true,
             force_after: 0,
             last_pts: None,
-            avc: Avc::default(),
-            cap: RateCap::default(),
+            bitstream: Bitstream::new(group.codec),
+            cap: RateCap::new(!group.slots.is_empty()),
             rate: Bandwidth::new(q.bitrate),
             sinks: Fanout::new(q.bitrate),
+            meter: Arc::default(),
             stats,
             drained: false,
         })
@@ -114,7 +125,35 @@ impl Video {
     // Exercise the same BGRA input and NV12 output as capture, with no
     // desktop, camera or sinks. Never submit the test frame to the encoder.
     pub fn check_frame(&mut self) -> bool {
-        matches!(self.gpu.convert(&[], &[], None), Ok(Some(_)))
+        matches!(self.gpu.convert(&[], &[], None, true), Ok(Some(_)))
+    }
+
+    pub fn set_streaming(&mut self, streaming: bool) {
+        if self.streaming == streaming {
+            return;
+        }
+        self.streaming = streaming;
+        let seconds = if streaming { 2 } else { 4 };
+        self.interval = u64::from(seconds) * 1_000_000;
+        // Some drivers accept a runtime GOP change, others only permit
+        // per-frame key requests. Keep the time-based request path below.
+        unsafe {
+            let _ = self
+                .enc
+                .api
+                .SetValue(&CODECAPI_AVEncMPVGOPSize, &(self.q.fps * seconds).into());
+        }
+        // A newly attached publisher gets its own upload budget. A recording
+        // left behind after disconnect must not inherit network congestion.
+        self.cap = RateCap::new(streaming);
+        self.rate = Bandwidth::new(self.q.bitrate);
+        if !streaming {
+            self.tile = None;
+            self.gpu.finish_switch();
+            let _ = self.gpu.audience(&self.layer, None);
+        }
+        self.dirty = true;
+        self.requested = true;
     }
 
     pub fn begin_switch(&mut self, switch: &Switch) -> Result<()> {
@@ -127,8 +166,8 @@ impl Video {
     }
 
     pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
-        self.finish_switch();
         self.gpu.scene(&layer)?;
+        self.finish_switch();
         self.layer = layer;
         // A missing dynamic plane must not interrupt recording or streaming.
         if self
@@ -166,7 +205,7 @@ impl Video {
     }
 
     fn send(&mut self, s: &IMFSample) -> Result<()> {
-        if self.avc.config.is_empty() {
+        if self.bitstream.config().is_empty() {
             unsafe {
                 if let Ok(ty) = self.enc.mft.GetOutputCurrentType(self.enc.output) {
                     let mut data = [0u8; 8192];
@@ -175,24 +214,25 @@ impl Video {
                         .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut data, Some(&mut len))
                         .is_ok()
                     {
-                        self.avc.sequence(&data[..len as usize]);
+                        self.bitstream.sequence(&data[..len as usize]);
                     }
                 }
             }
         }
         let ok = samples::with_bytes(s, &mut self.scratch, 8 * 1024 * 1024, |data| {
-            self.avc.parse(data)
+            self.bitstream.parse(data)
         })?;
         if !ok {
             self.sinks.wait_for_key();
             self.requested = true;
-            self.stats.dropped.fetch_add(1, Relaxed);
+            self.skip(DropReason::Invalid, 1);
             return Ok(());
         }
-        if self.avc.sample.is_empty() {
+        let (data, key) = self.bitstream.sample();
+        if data.is_empty() {
             return Ok(());
         }
-        if self.avc.config.is_empty() {
+        if self.bitstream.config().is_empty() {
             self.requested = true;
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
@@ -215,15 +255,15 @@ impl Video {
         };
         let us = us.max(self.last_pts.map_or(0, |t| t + 1));
         self.last_pts = Some(us);
-        let key = self.avc.key;
         if key {
             self.last_idr = Some(us);
         }
-        let data = &self.avc.sample;
         self.cap.sent(data.len(), key);
         self.stats.sent.fetch_add(data.len() as u64, Relaxed);
+        self.meter.frames.fetch_add(1, Relaxed);
         if key {
-            self.sinks.send(Kind::Config, us, 0, &self.avc.config);
+            self.sinks
+                .send(Kind::Config, us, 0, self.bitstream.config());
         }
         self.sinks.send(
             if key { Kind::Key } else { Kind::Video },
@@ -241,11 +281,18 @@ impl Video {
             Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                 let id = self.enc.output;
                 unsafe {
-                    let t = self.enc.mft.GetOutputAvailableType(id, 0)?;
-                    if t.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_H264 {
-                        return Err(e);
+                    let codec = self.bitstream.codec();
+                    let mut i = 0;
+                    loop {
+                        let ty = self.enc.mft.GetOutputAvailableType(id, i)?;
+                        if ty.GetGUID(&MF_MT_SUBTYPE)? == crate::hardware::subtype(codec) {
+                            self.enc.mft.SetOutputType(id, &ty, 0)?;
+                            self.bitstream = Bitstream::new(codec);
+                            self.sinks.wait_for_key();
+                            break;
+                        }
+                        i += 1;
                     }
-                    self.enc.mft.SetOutputType(id, &t, 0)?;
                 }
                 self.out = Output::new(&self.enc.mft, id, 4 * 1024 * 1024)?;
                 self.requested = true;
@@ -307,13 +354,22 @@ impl Video {
         self.sinks.send(Kind::Audio, us, 21_333, data);
     }
 
-    fn skip(&self) {
-        self.stats.dropped.fetch_add(1, Relaxed);
+    fn skip(&self, reason: DropReason, count: u64) {
+        for counters in [&self.meter, &self.stats] {
+            let counter = match reason {
+                DropReason::Late => &counters.encoder_late,
+                DropReason::Limited => &counters.encoder_limited,
+                DropReason::Busy => &counters.encoder_busy,
+                DropReason::Invalid => &counters.encoder_invalid,
+            };
+            counter.fetch_add(count, Relaxed);
+            counters.dropped.fetch_add(count, Relaxed);
+        }
     }
 
     pub fn frame(
         &mut self,
-        now: u64,
+        tick: CaptureTick,
         tracks: &[crate::screen::Track<Option<crate::screen::Screen>>],
         changed: bool,
         hot: bool,
@@ -324,15 +380,18 @@ impl Video {
         }
         self.dirty |= changed || switch.is_some();
         let fps = if hot { 30 } else { self.q.fps };
-        let delta = 1_000_000 / fps as u64;
-        if now + 1000 < self.next {
+        let Some(time) = self.cadence.take(tick, fps) else {
             return Ok(());
-        }
-        self.next = if now > self.next + delta {
-            now + delta
-        } else {
-            self.next + delta
         };
+        if time.missed != 0 {
+            self.skip(DropReason::Late, time.missed);
+        }
+        let now = time.us;
+        // Async drivers can signal input credit while other outputs or the
+        // desktop are being polled. Recheck once, without waiting on the GPU.
+        if self.events.is_some() && self.need == 0 {
+            self.pump()?;
+        }
         let (busy, request_key) = self.sinks.feedback();
         self.requested |= request_key;
         let limit = self.rate.update(now, busy, hot);
@@ -353,20 +412,31 @@ impl Video {
         {
             self.requested = true;
         }
-        if !self.dirty && !self.requested && now.saturating_sub(self.last_input) < 1_000_000 {
+        // Keep idle throttling on the low-power and heat-protection path.
+        // A 60 fps profile continues at its selected cadence even when
+        // capture returned no new source pixels on this particular poll.
+        if fps == 30
+            && !self.dirty
+            && !self.requested
+            && now.saturating_sub(self.last_input) < 1_000_000
+        {
             return Ok(());
         }
-        if !room || (self.events.is_some() && self.need == 0) {
-            self.skip();
+        if !room {
+            self.skip(DropReason::Limited, 1);
             return Ok(());
         }
-        let Some(s) = self.gpu.convert(&self.layer, tracks, switch)? else {
-            self.skip();
+        if self.events.is_some() && self.need == 0 {
+            self.skip(DropReason::Busy, 1);
+            return Ok(());
+        }
+        let Some(s) = self.gpu.convert(&self.layer, tracks, switch, self.dirty)? else {
+            self.skip(DropReason::Busy, 1);
             return Ok(());
         };
         unsafe {
             s.SetSampleTime((now * 10) as i64)?;
-            s.SetSampleDuration((delta * 10) as i64)?;
+            s.SetSampleDuration((time.duration_us * 10) as i64)?;
             if self.requested {
                 let _ = self
                     .enc
@@ -384,7 +454,7 @@ impl Video {
             }
             if let Err(e) = result {
                 if e.code() == MF_E_NOTACCEPTING {
-                    self.skip();
+                    self.skip(DropReason::Busy, 1);
                     return Ok(());
                 }
                 return Err(e);
@@ -392,6 +462,9 @@ impl Video {
         }
         if self.requested {
             self.force_after = now + 350_000;
+        }
+        if !self.dirty {
+            self.meter.repeated.fetch_add(1, Relaxed);
         }
         self.requested = false;
         self.dirty = false;

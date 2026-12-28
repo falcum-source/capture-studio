@@ -3,6 +3,7 @@
 use crate::video::Video;
 use capture_studio::{
     check::{check, prepare_outputs, Hardware, Report},
+    codec::Codec,
     outputs::Group,
     studio::{Quality, Studio},
 };
@@ -75,10 +76,18 @@ unsafe fn string(attr: &IMFActivate, key: &GUID) -> String {
     String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())])
 }
 
-unsafe fn encoders() -> Result<Vec<IMFActivate>> {
+pub(crate) fn subtype(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+unsafe fn encoders(codec: Codec) -> Result<Vec<IMFActivate>> {
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: subtype(codec),
     };
     let mut list = std::ptr::null_mut();
     let mut count = 0;
@@ -161,7 +170,14 @@ impl Card {
     pub fn available() -> Result<Vec<Self>> {
         unsafe {
             let factory = CreateDXGIFactory1::<IDXGIFactory1>()?;
-            let candidates = encoders()?;
+            // A card can provide multiple transforms. Keep a single D3D11
+            // device per adapter, including adapters without an AVC transform.
+            let mut candidates = Vec::new();
+            for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+                if let Ok(mut list) = encoders(codec) {
+                    candidates.append(&mut list);
+                }
+            }
             let mut cards = Vec::new();
             for index in 0..32 {
                 let Ok(adapter) = factory.EnumAdapters1(index) else {
@@ -173,16 +189,13 @@ impl Card {
                 if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
                     continue;
                 }
-                for item in &candidates {
-                    if !matches_card(item, &desc) {
-                        continue;
-                    }
-                    let name = string(item, &MFT_FRIENDLY_NAME_Attribute);
-                    let name = if name.is_empty() {
-                        "Hardware H.264".into()
-                    } else {
-                        name
-                    };
+                if candidates.iter().any(|item| matches_card(item, &desc)) {
+                    let len = desc
+                        .Description
+                        .iter()
+                        .position(|&v| v == 0)
+                        .unwrap_or(desc.Description.len());
+                    let name = String::from_utf16_lossy(&desc.Description[..len]);
                     if let Ok(card) = Self::open(&adapter, desc, name) {
                         cards.push(card);
                     }
@@ -199,35 +212,31 @@ impl Card {
         }
     }
     fn hardware(&self) -> Hardware {
-        let desc = &self.desc;
-        let len = desc
-            .Description
-            .iter()
-            .position(|v| *v == 0)
-            .unwrap_or(desc.Description.len());
         Hardware {
-            gpu: String::from_utf16_lossy(&desc.Description[..len]),
-            vram_mb: desc.DedicatedVideoMemory >> 20,
-            encoder: self.name.clone(),
+            gpu: self.name.clone(),
+            vram_mb: self.desc.DedicatedVideoMemory >> 20,
+            encoder: "Media Foundation".into(),
             ..machine()
         }
     }
+
     pub fn start(&self, groups: &[Group]) -> Result<Vec<Encoder>> {
+        groups.iter().map(|g| self.start_group(g)).collect()
+    }
+
+    pub fn start_group(&self, group: &Group) -> Result<Encoder> {
         // Fresh activation objects are essential. Re-activating the same IMFActivate
         // would hand back the same transform for two different output formats.
-        groups
-            .iter()
-            .map(|g| unsafe {
-                let activation = encoders()?
-                    .into_iter()
-                    .find(|item| {
-                        let name = string(item, &MFT_FRIENDLY_NAME_Attribute);
-                        matches_card(item, &self.desc) && (name == self.name || name.is_empty())
-                    })
-                    .ok_or(E_FAIL)?;
-                Encoder::open(activation, &self.manager, g.quality, !g.slots.is_empty())
-            })
-            .collect()
+        unsafe {
+            for item in encoders(group.codec)? {
+                if matches_card(&item, &self.desc) {
+                    if let Ok(enc) = Encoder::open(item, &self.manager, group) {
+                        return Ok(enc);
+                    }
+                }
+            }
+        }
+        Err(E_FAIL.into())
     }
 
     fn supports(&self, groups: &[Group]) -> bool {
@@ -280,7 +289,7 @@ pub unsafe fn video_type(q: Quality, format: GUID) -> Result<IMFMediaType> {
     ty.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
     ty.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     ty.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-    if format == MFVideoFormat_H264 {
+    if format != MFVideoFormat_NV12 {
         ty.SetUINT32(&MF_MT_AVG_BITRATE, q.bitrate)?;
     } else {
         ty.SetUINT32(&MF_MT_DEFAULT_STRIDE, q.width)?;
@@ -291,9 +300,10 @@ impl Encoder {
     unsafe fn open(
         activation: IMFActivate,
         manager: &IMFDXGIDeviceManager,
-        q: Quality,
-        stream: bool,
+        group: &Group,
     ) -> Result<Self> {
+        let q = group.quality;
+        let stream = !group.slots.is_empty();
         let mft: IMFTransform = activation.ActivateObject()?;
         let api: ICodecAPI = match mft.cast() {
             Ok(api) => api,
@@ -333,21 +343,33 @@ impl Encoder {
             &CODECAPI_AVEncMPVGOPSize,
             &(q.fps * if stream { 2 } else { 4 }).into(),
         );
-        let output = video_type(q, MFVideoFormat_H264)?;
-        let mut ok = false;
-        for profile in [
-            eAVEncH264VProfile_High,
-            eAVEncH264VProfile_Main,
-            eAVEncH264VProfile_Base,
-        ] {
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+        // NV12 surfaces stay on the GPU. Ask for the 8-bit 4:2:0
+        // profiles first. Some drivers choose the profile from the input.
+        let profiles: &[Option<i32>] = match group.codec {
+            Codec::H264 => &[
+                Some(eAVEncH264VProfile_High.0),
+                Some(eAVEncH264VProfile_Main.0),
+                Some(eAVEncH264VProfile_Base.0),
+            ],
+            Codec::Hevc => &[Some(eAVEncH265VProfile_Main_420_8.0), None],
+            Codec::Av1 => &[Some(eAVEncAV1VProfile_Main_420_8.0), None],
+        };
+        let mut selected = None;
+        for &profile in profiles {
+            let output = video_type(q, subtype(group.codec))?;
+            if let Some(value) = profile {
+                output.SetUINT32(&MF_MT_MPEG2_PROFILE, value as u32)?;
+            }
             if m.SetOutputType(enc.output, &output, 0).is_ok() {
-                ok = true;
+                selected = Some(profile);
                 break;
             }
         }
-        if !ok {
-            return Err(E_FAIL.into());
+        let profile = selected.ok_or(E_FAIL)?;
+        // CABAC improves entropy coding at the same bit rate and doesn't add
+        // any frame buffering. It is unavailable in the Baseline profile.
+        if group.codec == Codec::H264 && profile != Some(eAVEncH264VProfile_Base.0) {
+            let _ = api.SetValue(&CODECAPI_AVEncH264CABACEnable, &true.into());
         }
         let input = video_type(q, MFVideoFormat_NV12)?;
         m.SetInputType(enc.input, &input, 0)?;
@@ -391,14 +413,24 @@ pub fn probe(doc: &Studio) -> Report {
     let mut best = check(base, doc, |_| false);
     if let Ok(cards) = Card::available() {
         for card in cards {
-            let r = check(card.hardware(), doc, |g| card.supports(g));
+            let mut r = check(card.hardware(), doc, |g| card.supports(g));
+            if r.current_passed || r.suggestion.is_some() {
+                r.hardware.encoder = format!("Hardware {}", Codec::labels(&doc.groups()));
+            }
             if r.suggestion.is_some() {
                 return r;
             }
-            if best.hardware.encoder.is_empty() {
+            if best.hardware.encoder.is_empty() || r.current_passed {
                 best = r;
             }
         }
+    }
+    let groups = doc.groups();
+    if !best.current_passed && groups.iter().any(|g| g.codec != Codec::H264) {
+        best.reason = format!(
+            "No compatible {} setup. Try H.264 or update the graphics driver.",
+            Codec::labels(&groups)
+        );
     }
     best
 }

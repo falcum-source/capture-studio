@@ -1,5 +1,6 @@
 //! Session lifetime and thread boundaries. No desktop painting or UI timers
 //! here. Only compressed media crosses from capture to disk or sockets.
+mod outputs;
 use crate::{
     audio::{self, Control},
     hardware::{Card, Media},
@@ -11,7 +12,7 @@ use capture_studio::{
     editor::{Artwork, Editor},
     live::{Live, Mode},
     media::Counters,
-    outputs::{Group, MAX_FILES, SLOTS},
+    outputs::{Group, SLOTS},
     performance::{kbps, Performance},
     record::Recorder,
     rtmp::{routes, Endpoint, PublishError},
@@ -20,6 +21,8 @@ use capture_studio::{
     transition::{Switch, Timeline},
 };
 use crossbeam_channel::{bounded, Receiver, Sender};
+pub(crate) use outputs::Network;
+use outputs::{Active, Banners, Pending, Prepared, Request};
 use std::{
     path::PathBuf,
     sync::{
@@ -62,26 +65,30 @@ fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     }
     Ok(layers)
 }
+struct Meter {
+    stats: Arc<Counters>,
+    start: Instant,
+}
 pub struct State {
     pub preview: Arc<crate::preview::Feed>,
-    pub board: capture_studio::audience::network::Shared,
     pub display: std::sync::Mutex<capture_studio::audience::Settings>,
     pub control: Arc<Control>,
     pub encoder: OnceLock<String>,
     clock: OnceLock<Instant>,
+    end: OnceLock<Instant>,
     pub temperature: AtomicI32,
     pub stats: Arc<Counters>,
-    files: [Arc<Counters>; MAX_FILES],
-    saved: [OnceLock<String>; MAX_FILES],
+    replay: Arc<Counters>,
+    meters: Mutex<Vec<Meter>>,
     audio_failed: AtomicBool,
-    pub streams: [Arc<Counters>; SLOTS],
-    failures: [OnceLock<PublishError>; SLOTS],
-    retries: [Mutex<Option<(usize, PublishError)>>; SLOTS],
     notes: Sender<String>,
 }
 pub struct Capture {
+    dir: PathBuf,
     pub state: Arc<State>,
-    pub mode: Mode,
+    active: Active,
+    request: Sender<Request>,
+    changing: Option<Pending>,
     pub notes: Receiver<String>,
     layers: Sender<Change>,
     pending: Receiver<Change>,
@@ -110,33 +117,40 @@ impl Capture {
         let initial = overlays(editor, &live.groups)?;
         let (notes, rx) = bounded(16);
         let (layers, commands) = bounded(1);
+        let (request, changes) = bounded(1);
+        let active = Active::default().next(&doc);
         let pending = commands.clone();
         let state = Arc::new(State {
             preview: Arc::default(),
-            board: Default::default(),
             display: std::sync::Mutex::new(doc.audience_settings()),
             control: Arc::default(),
             encoder: OnceLock::new(),
             clock: OnceLock::new(),
+            end: OnceLock::new(),
             temperature: AtomicI32::new(-1),
             stats: Arc::default(),
-            files: Default::default(),
-            saved: Default::default(),
+            replay: Arc::default(),
+            meters: Mutex::default(),
             audio_failed: AtomicBool::new(false),
-            streams: Default::default(),
-            failures: Default::default(),
-            retries: Default::default(),
             notes,
         });
         Settings::from_studio(&doc).store(&state.control.settings);
         let shared = state.clone();
+        let session = Session {
+            dir: dir.clone(),
+            model,
+            initial,
+            commands,
+            changes,
+            active: active.clone(),
+        };
         let worker = thread::Builder::new()
             .name("video".into())
             .spawn(move || {
                 unsafe {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                 }
-                let result = run(&doc, plan, dir, model, initial, commands, shared);
+                let result = run(&doc, plan, session, shared);
                 unsafe {
                     let _ = PostMessageW(HWND(hwnd as _), msg, WPARAM(0), LPARAM(0));
                 }
@@ -145,8 +159,11 @@ impl Capture {
             .map_err(|_| "Could not create the video thread.")?;
         Ok((
             Self {
+                dir,
                 state,
-                mode,
+                active,
+                request,
+                changing: None,
                 notes: rx,
                 layers,
                 pending,
@@ -157,6 +174,44 @@ impl Capture {
             },
             live,
         ))
+    }
+    pub fn board(&self) -> capture_studio::audience::network::Shared {
+        self.active
+            .network
+            .as_ref()
+            .map(|n| n.board.clone())
+            .unwrap_or_default()
+    }
+    pub fn set_output(
+        &mut self,
+        editor: &mut Editor,
+        mode: Mode,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let doc = editor.live.as_ref().ok_or("Capture has stopped.")?.change(
+            &editor.doc,
+            mode,
+            enabled,
+        )?;
+        let layers = overlays(editor, &doc.groups())?;
+        let active = self.active.next(&doc);
+        let (done, result) = bounded(1);
+        self.request
+            .try_send(Request {
+                prepared: Prepared::new(&self.dir, &self.state, &self.active, &active, &doc)?,
+                doc: doc.clone(),
+                active: active.clone(),
+                layers,
+                done,
+            })
+            .map_err(|_| "Capture is busy or has stopped.")?;
+        self.changing = Some(Pending {
+            doc,
+            active,
+            result,
+        });
+        editor.live.as_mut().unwrap().changing = true;
+        Ok(())
     }
     pub fn scene(&self, ui: &Editor, plan: Plan, mut switch: Option<Switch>) -> Result<(), String> {
         if let Some(live) = &ui.live {
@@ -182,7 +237,9 @@ impl Capture {
     }
     pub fn saved(&self) -> Option<String> {
         let names = self
-            .state
+            .active
+            .files
+            .as_ref()?
             .saved
             .iter()
             .filter_map(OnceLock::get)
@@ -197,7 +254,7 @@ impl Capture {
         }
     }
     pub fn save(&self) -> Result<(), &'static str> {
-        let s = &self.state.files[0];
+        let s = &self.state.replay;
         if s.failed.load(Relaxed) {
             return Err("Check space in the recording folder.");
         }
@@ -214,21 +271,48 @@ impl Capture {
         Ok(())
     }
     pub fn update(&mut self, live: &mut Live, report: &mut Performance) {
+        if let Some(result) = self
+            .changing
+            .as_ref()
+            .and_then(|pending| pending.result.try_recv().ok())
+        {
+            let change = self.changing.take().unwrap();
+            live.changing = false;
+            match result {
+                Ok(()) => {
+                    let network_changed =
+                        self.active.network.is_some() != change.active.network.is_some();
+                    self.active = change.active;
+                    live.reconfigure(&change.doc);
+                    if network_changed {
+                        self.last_sent = [0; SLOTS];
+                        report.targets = Default::default();
+                    }
+                }
+                Err(message) => {
+                    let _ = self.state.notes.try_send(message);
+                }
+            }
+        }
+        let end = self.state.end.get().copied().unwrap_or_else(Instant::now);
         if let Some(t) = self.state.clock.get() {
-            live.seconds = t.elapsed().as_secs();
+            live.seconds = end.saturating_duration_since(*t).as_secs();
         }
         live.started = self.state.stats.live.load(Relaxed);
         live.hot = self.state.control.hot.load(Relaxed);
-        live.disk_failed = self.state.files[0].failed.load(Relaxed);
-        live.other_disk_failures = self.state.files[1..]
-            .iter()
-            .filter(|f| f.failed.load(Relaxed))
-            .count();
-        live.replay_failed = self.state.files[0].replay_failed.load(Relaxed);
+        let files = self.active.files.as_ref();
+        live.disk_failed = files.is_some_and(|f| f.stats[0].failed.load(Relaxed));
+        live.other_disk_failures = files.map_or(0, |f| {
+            f.stats[1..]
+                .iter()
+                .filter(|s| s.failed.load(Relaxed))
+                .count()
+        });
+        let replay = &self.state.replay;
+        live.replay_failed = replay.failed.load(Relaxed) || replay.replay_failed.load(Relaxed);
         live.audio_failed = self.state.audio_failed.load(Relaxed);
-        live.buffered = self.state.files[0].buffered.load(Relaxed);
-        live.saving =
-            self.state.files[0].exporting.load(Relaxed) || self.state.files[0].save.load(Relaxed);
+        live.buffered = replay.buffered.load(Relaxed);
+        live.saving = replay.exporting.load(Relaxed) || replay.save.load(Relaxed);
         let bytes = self.state.stats.sent.load(Relaxed);
         let delta = self.last_time.elapsed().as_millis() as u64;
         let refresh = delta >= 250;
@@ -243,17 +327,38 @@ impl Capture {
             }
         }
         report.formats = live.groups.len();
+        report.codecs = capture_studio::codec::Codec::labels(&live.groups);
+        report.recording = live.full;
+        if let Ok(meters) = self.state.meters.lock() {
+            report.encoders = live
+                .groups
+                .iter()
+                .zip(meters.iter())
+                .map(|(g, m)| {
+                    capture_studio::performance::Encoder::measure(
+                        g,
+                        &m.stats,
+                        end.saturating_duration_since(m.start),
+                    )
+                })
+                .collect();
+        }
         report.seconds = live.seconds;
         if let Some(start) = self.state.clock.get() {
-            report.average = kbps(bytes, start.elapsed().as_millis() as u64);
+            report.average = kbps(
+                bytes,
+                end.saturating_duration_since(*start).as_millis() as u64,
+            );
         }
         report.dropped = self.state.stats.dropped.load(Relaxed);
-        report.disk_drops = self
-            .state
-            .files
-            .iter()
-            .map(|s| s.dropped.load(Relaxed))
-            .sum();
+        report.disk_drops = replay.dropped.load(Relaxed)
+            + files.map_or(0, |files| {
+                files
+                    .stats
+                    .iter()
+                    .map(|s| s.dropped.load(Relaxed))
+                    .sum::<u64>()
+            });
         report.rate_refusals = self.state.stats.rate_refusals.load(Relaxed);
         report.heat = Some(self.state.temperature.load(Relaxed)).filter(|n| *n >= 0);
         report.hot = live.hot;
@@ -261,17 +366,20 @@ impl Capture {
         for g in &live.groups {
             for &slot in &g.slots {
                 let t = &mut report.targets[slot];
-                let stats = &self.state.streams[slot];
+                let Some(network) = &self.active.network else {
+                    continue;
+                };
+                let stats = &network.stats[slot];
                 t.active = true;
                 t.connected = stats.live.load(Relaxed);
-                t.failure = self.state.failures[slot].get().copied();
+                t.failure = network.failures[slot].get().copied();
                 if t.failure.is_some() {
                     t.connected = false;
                 }
                 t.retry = if t.connected || t.failure.is_some() {
                     None
                 } else {
-                    self.state.retries[slot].lock().ok().and_then(|r| *r)
+                    network.retries[slot].lock().ok().and_then(|r| *r)
                 };
                 t.service = live.services[slot];
                 t.dropped = stats.dropped.load(Relaxed);
@@ -305,6 +413,9 @@ impl Drop for Capture {
 }
 
 struct Workers {
+    dir: PathBuf,
+    active: Active,
+    banners: Option<Banners>,
     state: Arc<State>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -322,6 +433,9 @@ impl Workers {
 impl Drop for Workers {
     fn drop(&mut self) {
         self.state.control.stop.store(true, Relaxed);
+        if let Some(network) = &self.active.network {
+            network.stop.store(true, Relaxed);
+        }
         for h in self.threads.drain(..) {
             h.thread().unpark();
             let _ = h.join();
@@ -377,26 +491,38 @@ fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
     changed
 }
 
-fn run(
-    doc: &Studio,
-    plan: Plan,
+struct Session {
     dir: PathBuf,
     model: PathBuf,
     initial: Layers,
     commands: Receiver<Change>,
-    state: Arc<State>,
-) -> Result<(), String> {
-    let mut targets = routes(doc, crate::secrets::read)?;
+    changes: Receiver<Request>,
+    active: Active,
+}
+
+fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<(), String> {
+    let Session {
+        dir,
+        model,
+        initial,
+        commands,
+        changes,
+        active,
+    } = session;
+    let prepared = Prepared::new(&dir, &state, &Active::default(), &active, doc)?;
     let _media =
         Media::start().map_err(|_| "Install the Windows Media Feature Pack to capture video.")?;
-    let groups = doc.groups();
-    let fps = groups
+    let mut groups = doc.groups();
+    let mut fps = groups
         .iter()
         .map(|g| g.quality.fps)
         .max()
         .ok_or("Choose a recording or stream output.")?;
     // Drop video senders before joining sinks, including on early returns.
     let mut workers = Workers {
+        dir,
+        active: Active::default(),
+        banners: None,
         state: state.clone(),
         threads: Vec::new(),
     };
@@ -476,43 +602,9 @@ fn run(
         thread::sleep(Duration::from_millis(10));
     }
     let _ = state.preview.device.set(card.device.clone());
-    let writers = Recorder::prepare(&dir, doc, &groups, &state.files, &state.notes)
-        .map_err(|e| format!("Can’t record. {e}"))?;
-    for ((g, video), writer) in groups.iter().zip(&mut videos).zip(writers) {
-        if let (Some(i), Some(recorder)) = (g.recording, writer) {
-            let stats = state.files[i].clone();
-            stats.live.store(true, Relaxed);
-            let rx = video.sinks.add(stats.clone());
-            let shared = state.clone();
-            let full = doc.full;
-            workers.start("disk", move || match recorder.run(rx) {
-                Ok(Some(name)) => {
-                    let _ = shared.saved[i].set(name);
-                }
-                Ok(None) => {
-                    if full {
-                        stats.failed.store(true, Relaxed);
-                    }
-                }
-                Err(_) => {
-                    stats.failed.store(true, Relaxed);
-                    let _ = shared.notes.try_send(format!(
-                        "File {} stopped. Check disk space and folder permissions.",
-                        i + 1
-                    ));
-                }
-            })?;
-        }
-    }
-    for (g, v) in groups.iter().zip(&mut videos) {
-        for &slot in &g.slots {
-            let target = targets[slot].take().ok_or("Stream target is missing.")?;
-            let rx = v.sinks.add(state.streams[slot].clone());
-            let shared = state.clone();
-            let q = g.quality;
-            workers.start("stream", move || stream(target, slot, q, rx, shared))?;
-        }
-    }
+    workers.replay(doc, &groups, &mut videos)?;
+    let queues = workers.stage(doc, &active, &groups, prepared)?;
+    workers.connect(active, &mut videos, queues);
     let clock = Instant::now();
     let _ = state.clock.set(clock);
     let (audio_tx, audio_rx) = bounded(16);
@@ -539,33 +631,10 @@ fn run(
     })?;
     let monitor = state.clone();
     workers.start("heat", move || temperature(monitor))?;
-    let mut banners = None;
-    if doc.outputs.active().next().is_some() && doc.audience.configured() {
-        let shared = state.clone();
-        let (tx, rx) = bounded(1);
-        let pending = rx.clone();
-        // One request at a time. Never block capture on the chat renderer
-        // or accumulate old animation frames if composition falls behind.
-        let (request, frames) = bounded(1);
-        let settings = doc.audience.clone();
-        let simulcast = capture_studio::audience::simulcast(doc);
-        if workers
-            .start("audience", move || {
-                crate::watch::produce(shared, settings, simulcast, tx, pending, frames)
-            })
-            .is_ok()
-        {
-            banners = Some((rx, request));
-        } else {
-            let _ = state
-                .notes
-                .try_send("Couldn’t open chat and alerts.".into());
-        }
-    }
     let mut audience_warning = false;
     let mut transition = None;
-    let mut next = 0;
-    let mut last_hot = false;
+    let timer = capture_studio::pacing::CaptureTimer::default();
+    let mut last_pace = fps;
     let mut startup_deadline = 8_000_000;
     let mut changed = true;
     let mut error = None;
@@ -581,12 +650,7 @@ fn run(
             mut switch,
         }) = commands.try_recv()
         {
-            sync(
-                plan,
-                &mut tracks,
-                if last_hot { 30 } else { fps },
-                switch.as_mut(),
-            );
+            sync(plan, &mut tracks, last_pace, switch.as_mut());
             for (video, layer) in videos.iter_mut().zip(layers) {
                 if video.scene(layer).is_err() {
                     error = Some("The GPU can’t apply this overlay.");
@@ -608,7 +672,25 @@ fn run(
             transition = switch.map(|s| Timeline::new(s, transition.as_ref()));
             changed = true;
         }
-        if let Some(tile) = banners.as_ref().and_then(|(rx, request)| {
+        if let Ok(request) = changes.try_recv() {
+            let done = request.done.clone();
+            let result = workers.change(&card, &mut groups, &mut videos, request);
+            if result.is_ok() {
+                // A new encoder has no copy of the old scene. Finish the cut
+                // for every output together instead of ignoring a stop request.
+                if transition.take().is_some() {
+                    Track::finish(&mut tracks);
+                    for video in &mut videos {
+                        video.finish_switch();
+                    }
+                    changed = true;
+                }
+                fps = groups.iter().map(|g| g.quality.fps).max().unwrap_or(30);
+                startup_deadline = clock.elapsed().as_micros() as u64 + 8_000_000;
+            }
+            let _ = done.try_send(result);
+        }
+        if let Some(tile) = workers.banners.as_ref().and_then(|(rx, request)| {
             let ready = rx.try_recv().ok();
             let _ = request.try_send(());
             ready
@@ -623,23 +705,17 @@ fn run(
                     let _=state.notes.try_send("This GPU can’t add chat on every output. The private feed stays available.".into());
                 }
             }
-            changed = true;
         }
         let hot = state.control.hot.load(Relaxed);
         let pace = if hot { 30 } else { fps };
-        if hot != last_hot {
+        if pace != last_pace {
             for screen in tracks.iter_mut().filter_map(|t| t.value.as_mut()) {
                 screen.fps(pace);
             }
-            last_hot = hot;
+            last_pace = pace;
         }
         let now = clock.elapsed().as_micros() as u64;
-        let step = 1_000_000 / pace as u64;
-        next = if now > next + step {
-            now + step
-        } else {
-            next + step
-        };
+        let tick = capture_studio::pacing::CaptureTick::at(now, pace);
         for video in &mut videos {
             if video.pump().is_err() {
                 error = Some("Hardware encoding stopped. Check the graphics driver.");
@@ -672,7 +748,7 @@ fn run(
             .zip(progress)
             .map(|(timeline, t)| (&timeline.switch, t));
         for video in &mut videos {
-            if video.frame(now, &tracks, changed, hot, mix).is_err() {
+            if video.frame(tick, &tracks, changed, hot, mix).is_err() {
                 error = Some("The GPU could not encode this layout. Try fewer visible layers.");
                 break 'capture;
             }
@@ -688,12 +764,18 @@ fn run(
             error = Some("No video frames. Check the selected source and try again.");
             break;
         }
-        let remaining = next.saturating_sub(clock.elapsed().as_micros() as u64);
+        let remaining = tick
+            .next_us()
+            .saturating_sub(clock.elapsed().as_micros() as u64);
         if remaining > 0 {
-            thread::sleep(Duration::from_micros(remaining));
+            timer.sleep(remaining);
         }
     }
+    let _ = state.end.set(Instant::now());
     state.control.stop.store(true, Relaxed);
+    if let Some(network) = &workers.active.network {
+        network.stop.store(true, Relaxed);
+    }
     drop(tracks);
     for v in &mut videos {
         if v.end().is_err() {
@@ -744,23 +826,23 @@ fn stream(
     slot: usize,
     q: capture_studio::studio::Quality,
     rx: Receiver<capture_studio::media::Packet>,
-    state: Arc<State>,
+    network: Arc<Network>,
 ) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
-    let stats = &state.streams[slot];
-    let stop = &state.control.stop;
+    let stats = &network.stats[slot];
+    let stop = &network.stop;
     let result = target.publish_with_retries(q, &rx, stats, stop, |attempt, error| {
-        if let Ok(mut retry) = state.retries[slot].lock() {
+        if let Ok(mut retry) = network.retries[slot].lock() {
             *retry = Some((attempt, error));
         }
     });
-    if let Ok(mut retry) = state.retries[slot].lock() {
+    if let Ok(mut retry) = network.retries[slot].lock() {
         *retry = None;
     }
     if let Err(error) = result {
-        let _ = state.failures[slot].set(error);
+        let _ = network.failures[slot].set(error);
         stats.failed.store(true, Relaxed);
     }
 }
