@@ -422,7 +422,6 @@ pub struct Editor {
     pub marker_started: Option<std::time::Instant>,
     pub editing_video: Option<usize>,
     pub browser: BrowserDraft,
-    browser_file: bool,
     pub video_status: [VideoStatus; MAX_LAYERS],
     pub targets: Vec<String>,
     pub finding_sources: bool,
@@ -520,7 +519,6 @@ impl Editor {
             marker_started: None,
             editing_video: None,
             browser: BrowserDraft::default(),
-            browser_file: false,
             video_status: [VideoStatus::Opening; MAX_LAYERS],
             targets: vec![],
             finding_sources: false,
@@ -829,7 +827,6 @@ impl Editor {
     pub fn open(&mut self, page: Page) {
         if self.page == Page::Browser && page != Page::Browser {
             self.browser = BrowserDraft::default();
-            self.browser_file = false;
         }
         if !matches!(page, Page::Targets | Page::Browser) {
             self.editing_video = None;
@@ -1515,12 +1512,9 @@ impl Editor {
                     if self.finding_sources {
                         return Effect::None;
                     }
-                    match self.browser.validate(input) {
-                        Ok(page) => self.browser_kind_changed(&page.url),
-                        Err(message) => {
-                            self.notice(message, true);
-                            return Effect::Redraw;
-                        }
+                    if let Err(message) = self.browser.validate(input) {
+                        self.notice(message, true);
+                        return Effect::Redraw;
                     }
                     self.finding_sources = true;
                     return Effect::OpenBrowser;
