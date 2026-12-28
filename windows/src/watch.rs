@@ -109,6 +109,7 @@ pub fn produce(
     pending: Receiver<Banner>,
 ) {
     let _connection = listen(state.board.clone(), &settings);
+    let mut previewing = false;
     let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
     let mut renderer = capture_studio::audience::chat::ChatRenderer::default();
@@ -129,7 +130,9 @@ pub fn produce(
         let images_changed = emotes
             .as_mut()
             .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer));
-        if images_changed || display != last {
+        let visible = state.preview.enabled.load(Relaxed);
+        if images_changed || display != last || visible != previewing {
+            previewing = visible;
             let previous = last.as_ref().and_then(|d| d.alert.as_ref());
             let current = display.as_ref().and_then(|d| d.alert.as_ref());
             if current != previous {
@@ -153,13 +156,19 @@ pub fn produce(
                     .and_then(|d| d.design.image.as_deref())
                     .and_then(capture_studio::editor::picture);
             }
-            let next = display.as_ref().map(|d| {
-                let mut tiles = Tiles::render(d, art.as_ref(), &mut renderer);
+            let mut next = display
+                .as_ref()
+                .map(|d| Arc::new(Tiles::render(d, art.as_ref(), &mut renderer)));
+            // The editor needs premultiplied RGBA. Keep only the latest tiles
+            // and let every encoder share the converted copy as before.
+            if let Ok(mut tiles) = state.preview.tiles.lock() {
+                *tiles = if previewing { next.clone() } else { None };
+            }
+            if let Some(tiles) = next.as_mut().map(Arc::make_mut) {
                 for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
                     to_bgra(&mut tile.bitmap);
                 }
-                Arc::new(tiles)
-            });
+            }
             let _ = pending.try_recv();
             let _ = tx.try_send(next);
             last = display;

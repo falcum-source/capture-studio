@@ -11,7 +11,7 @@ mod pointer;
 pub use pointer::{CursorMode, Pointer};
 
 /// Logical layers can reference the same exclusive camera or DXGI output.
-/// The preview and encoder each open one handle per distinct visible input.
+/// During capture the preview borrows GPU snapshots from these same inputs.
 #[derive(Default)]
 pub struct Plan {
     pub targets: Vec<(usize, Target)>,
