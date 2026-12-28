@@ -2,7 +2,9 @@
 //! individual windows and displays that cannot be duplicated by this GPU.
 //! Camera inputs supply NV12 and browser visuals use Windows.Graphics.Capture.
 //! All sources leave the frame on the same D3D11 device as the consumer.
+use crate::display_access::{Action, DisplayAccess};
 use capture_studio::editor::SourceList;
+use std::time::Instant;
 mod camera;
 mod display;
 mod pointer;
@@ -428,9 +430,38 @@ enum Source {
     Display(display::Desktop),
     Item(CaptureItem),
     Camera(camera::Camera),
+    Waiting,
+}
+impl Source {
+    fn open(
+        dev: &ID3D11Device,
+        target: &Target,
+        fps: u32,
+        cursor: CursorMode,
+    ) -> Result<(Self, SizeInt32)> {
+        if let Input::Video { id, .. } = &target.input {
+            let camera = camera::Camera::open(dev, id, fps)?;
+            let size = camera.size;
+            return Ok((Self::Camera(camera), size));
+        }
+        match display::Desktop::new(dev, target, cursor) {
+            Ok(output) => {
+                let size = output.size;
+                Ok((Self::Display(output), size))
+            }
+            // Don't start a fallback session on a protected desktop.
+            Err(e) if display::interrupted(&e) => Err(e),
+            Err(_) => {
+                let item = CaptureItem::open(dev, target, fps, cursor)?;
+                let size = item.size;
+                Ok((Self::Item(item), size))
+            }
+        }
+    }
 }
 pub struct Screen {
     source: Source,
+    access: DisplayAccess,
     device: ID3D11Device,
     target: Target,
     fps: u32,
@@ -447,6 +478,7 @@ impl Screen {
             Source::Display(_) => "DXGI",
             Source::Item(_) if self.target.kind() == SourceList::Displays => "Display WGC",
             Source::Item(_) | Source::Camera(_) => self.target.kind().label(),
+            Source::Waiting => "Waiting for desktop",
         }
     }
     /// The compositor already owns a copy. Give both pool slots back to
@@ -461,24 +493,19 @@ impl Screen {
         display::preview_device(target)
     }
     pub fn open(dev: &ID3D11Device, target: &Target, fps: u32, cursor: CursorMode) -> Result<Self> {
-        let (source, size) = if let Input::Video { id, .. } = &target.input {
-            let camera = camera::Camera::open(dev, id, fps)?;
-            let size = camera.size;
-            (Source::Camera(camera), size)
-        } else if let Ok(output) = display::Desktop::new(dev, target, cursor) {
-            let size = output.size;
-            (Source::Display(output), size)
-        } else {
-            let item = CaptureItem::open(dev, target, fps, cursor)?;
-            let size = item.size;
-            (Source::Item(item), size)
-        };
+        let mut target = target.clone();
+        if let Some(monitor) = target.display() {
+            // Resolve "primary" once so recovery stays on this monitor.
+            target.input = Input::Display(monitor.0 as isize);
+        }
+        let (source, size) = Source::open(dev, &target, fps, cursor)?;
         Ok(Self {
             source,
+            access: DisplayAccess::new(Instant::now()),
             size,
             texture: None,
             device: dev.clone(),
-            target: target.clone(),
+            target,
             cursor,
             fps,
         })
@@ -487,7 +514,7 @@ impl Screen {
         match &self.source {
             Source::Display(display) => display.pointer.as_ref(),
             Source::Item(w) => w.pointer.as_ref(),
-            Source::Camera(_) => None,
+            Source::Camera(_) | Source::Waiting => None,
         }
         .filter(|p| p.shown())
     }
@@ -496,6 +523,7 @@ impl Screen {
             Source::Display(display) => display.presented,
             Source::Item(w) => w.presented,
             Source::Camera(camera) => camera.presented,
+            Source::Waiting => false,
         }
     }
     pub fn fps(&mut self, fps: u32) {
@@ -505,12 +533,64 @@ impl Screen {
         self.fps = fps;
     }
     pub fn closed(&self) -> bool {
-        matches!(&self.source,Source::Item(w) if w.closed())
+        self.target.kind() != SourceList::Displays
+            && matches!(&self.source,Source::Item(w) if w.closed())
+    }
+    pub fn recovering(&self) -> bool {
+        matches!(self.source, Source::Waiting) || self.access.awaiting_frame()
+    }
+    fn suspend(&mut self) {
+        // DXGI's last good image is our own copy, usable for encoder repeat
+        // samples. A WGC texture belongs to its frame pool and must go first.
+        if matches!(self.source, Source::Item(_)) {
+            self.texture = None;
+        }
+        self.source = Source::Waiting;
     }
     pub fn acquire(&mut self) -> Result<bool> {
         self.acquire_with_cache(false)
     }
     pub fn acquire_with_cache(&mut self, cached: bool) -> Result<bool> {
+        if self.target.kind() != SourceList::Displays {
+            return self.read_frame(cached);
+        }
+        let now = Instant::now();
+        let running = !matches!(self.source, Source::Waiting);
+        match self.access.poll(now, running, display::active) {
+            Action::Pause => {
+                if running {
+                    self.suspend();
+                }
+                return Ok(false);
+            }
+            Action::Reopen => {
+                // Release duplication before requesting the same output again.
+                self.suspend();
+                match Source::open(&self.device, &self.target, self.fps, self.cursor) {
+                    Ok((source, _)) => self.source = source,
+                    Err(e) if display::interrupted(&e) => return Ok(false),
+                    Err(e) => return Err(e),
+                }
+            }
+            Action::Failed => return Err(E_FAIL.into()),
+            Action::Capture => {}
+        }
+        match self.read_frame(cached) {
+            Ok(got) => {
+                if self.presented() {
+                    self.access.presented();
+                }
+                Ok(got)
+            }
+            Err(e) if display::interrupted(&e) => {
+                self.suspend();
+                self.access.lost(now);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn read_frame(&mut self, cached: bool) -> Result<bool> {
         match &mut self.source {
             Source::Camera(camera) => {
                 let got = camera.acquire()?;
@@ -520,7 +600,11 @@ impl Screen {
                 }
                 Ok(got)
             }
+            Source::Waiting => Ok(false),
             Source::Item(w) => {
+                if self.target.kind() == SourceList::Displays && w.closed() {
+                    return Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_ACCESS_LOST.into());
+                }
                 let got = w.acquire()?;
                 self.size = w.size;
                 self.texture.clone_from(&w.texture);
@@ -534,23 +618,12 @@ impl Screen {
                 Ok(got || (moved && (cached || self.texture.is_some())))
             }
             Source::Display(d) => {
-                match d.acquire() {
-                    Ok(got) => {
-                        if got && self.texture.is_none() {
-                            self.texture = Some(d.image.clone());
-                        }
-                        Ok(got)
-                    }
-                    Err(e)
-                        if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_ACCESS_LOST =>
-                    {
-                        // A mode change can invalidate duplication. Reopen this
-                        // same monitor only. Never silently select another one.
-                        *self = Self::open(&self.device, &self.target, self.fps, self.cursor)?;
-                        Ok(false)
-                    }
-                    Err(e) => Err(e),
+                let got = d.acquire()?;
+                if d.presented && self.texture.as_ref() != Some(&d.image) {
+                    self.size = d.size;
+                    self.texture = Some(d.image.clone());
                 }
+                Ok(got)
             }
         }
     }

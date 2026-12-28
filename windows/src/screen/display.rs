@@ -1,6 +1,7 @@
 //! Use the adapter driving the monitor for idle preview. During recording
 //! the encoder chooses the adapter, so a different one may own the monitor.
 use super::{CursorMode, Pointer, Target};
+use crate::display_access::{classify_update, Update};
 use windows::{
     core::{Interface, Result},
     Graphics::SizeInt32,
@@ -12,8 +13,39 @@ use windows::{
             Dxgi::{Common::*, *},
             Gdi::HMONITOR,
         },
+        System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
     },
 };
+
+// Query our own thread's borrowed desktop handle. Never open or switch to
+// the secure desktop. If the query is unavailable, rely on capture errors.
+pub(super) fn active() -> bool {
+    unsafe {
+        let mut input = FALSE;
+        GetThreadDesktop(GetCurrentThreadId())
+            .and_then(|desktop| {
+                GetUserObjectInformationW(
+                    HANDLE(desktop.0),
+                    UOI_IO,
+                    Some(std::ptr::addr_of_mut!(input).cast()),
+                    std::mem::size_of::<BOOL>() as u32,
+                    None,
+                )
+            })
+            .is_err()
+            || input.as_bool()
+    }
+}
+
+pub(super) fn interrupted(error: &windows::core::Error) -> bool {
+    matches!(
+        error.code(),
+        DXGI_ERROR_ACCESS_LOST
+            | DXGI_ERROR_ACCESS_DENIED
+            | DXGI_ERROR_SESSION_DISCONNECTED
+            | E_ACCESSDENIED
+    )
+}
 
 unsafe fn find(adapter: &IDXGIAdapter, monitor: HMONITOR) -> Option<IDXGIOutput> {
     for index in 0..64 {
@@ -82,7 +114,7 @@ pub(super) struct Desktop {
     context: ID3D11DeviceContext,
     pub image: ID3D11Texture2D,
     pub size: SizeInt32,
-    first: bool,
+    has_image: bool,
     bounds: RECT,
     pub pointer: Option<Pointer>,
     pub presented: bool,
@@ -137,7 +169,7 @@ impl Desktop {
                     Width: mode.Width as i32,
                     Height: mode.Height as i32,
                 },
-                first: true,
+                has_image: false,
                 bounds: rect,
                 pointer: Pointer::new(device, cursor).unwrap_or(None),
                 presented: false,
@@ -153,7 +185,7 @@ impl Desktop {
                 if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
                     // A quiet desktop can still have a moving hardware cursor.
                     // Keep the retained surface and only commit pointer changes.
-                    return Ok(!self.first
+                    return Ok(self.has_image
                         && self.pointer.as_mut().is_some_and(|p| {
                             p.idle_display(self.bounds, self.size, &self.context)
                         }));
@@ -166,12 +198,14 @@ impl Desktop {
                 let moved = self.pointer.as_mut().is_some_and(|p| {
                     p.update(&self.frames, &info, &self.context, self.bounds, self.size)
                 });
-                if info.LastPresentTime == 0 && !self.first {
-                    return Ok(moved);
+                match classify_update(info.LastPresentTime, self.has_image, moved) {
+                    Update::None => return Ok(false),
+                    Update::Pointer => return Ok(true),
+                    Update::Image => {}
                 }
                 let src: ID3D11Texture2D = resource.ok_or(E_FAIL)?.cast()?;
                 self.context.CopyResource(&self.image, &src);
-                self.first = false;
+                self.has_image = true;
                 self.presented = true;
                 Ok(true)
             })();

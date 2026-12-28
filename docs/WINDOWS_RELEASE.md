@@ -1,10 +1,8 @@
-# Capture Studio 0.1.15 for Windows
+# Capture Studio 0.1.16 for Windows
 
-Select any source in **Sources** or on the canvas. Drag it to move it, or drag an edge or corner handle to resize it. Hold **Alt** while dragging a handle to crop that side. Alt-drag outward to restore the hidden area.
+Fixed a display capture issue that could leave both preview canvases black with only the cursor visible after another app requested administrator permission.
 
-- Edit displays, windows, capture devices, webcams, browser pages, pictures, text, chat and alerts.
-- Drag the selected outline to move a source covered by another layer. Each scene saves separate wide and vertical layouts.
-- Use **Fit to canvas** to restore the full main picture. The three dots beside it let you change inputs.
+Windows keeps the secure desktop private. The picture may pause while the prompt is open. Capture Studio reconnects to the same monitor when you approve or cancel the prompt. This also applies to recording and streaming.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle.
 

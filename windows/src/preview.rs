@@ -171,7 +171,10 @@ impl Preview {
             return Err(E_ABORT.into());
         }
         if !screen.acquire_with_cache(self.layout.is_some())? {
-            if self.frame.is_none() && self.opened.elapsed() > Duration::from_secs(5) {
+            if self.frame.is_none()
+                && !screen.recovering()
+                && self.opened.elapsed() > Duration::from_secs(5)
+            {
                 return Err(E_FAIL.into());
             }
             return Ok(false);
