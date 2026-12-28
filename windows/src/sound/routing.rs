@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const TRACKS: usize = 6;
 pub const MAX_APPS: usize = 6;
+const _: () = assert!(MAX_APPS <= std::mem::size_of::<u64>());
 const MASK: u8 = (1 << TRACKS) - 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +13,59 @@ pub struct Application {
     /// Resolve this image again on each capture. Never persist or reuse a PID.
     pub path: String,
     pub tracks: u8,
+    #[serde(default = "unity")]
+    pub gain: u8,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+fn unity() -> u8 {
+    100
+}
+
+impl Application {
+    pub fn new(path: String) -> Self {
+        Self {
+            path,
+            tracks: 1,
+            gain: unity(),
+            muted: false,
+        }
+    }
+
+    pub fn level(&self) -> u8 {
+        if self.muted {
+            0
+        } else {
+            self.gain.min(100)
+        }
+    }
+}
+
+/// One lock-free snapshot per PCM block, shared by every process tree of an
+/// app. The order of the app list is fixed for the duration of a capture.
+#[derive(Default)]
+pub struct AppLevels(std::sync::atomic::AtomicU64);
+
+impl AppLevels {
+    pub fn store(&self, routing: &Routing) {
+        let mut bytes = [0; 8];
+        for (byte, app) in bytes.iter_mut().zip(&routing.apps) {
+            *byte = app.level();
+        }
+        self.0.store(
+            u64::from_le_bytes(bytes),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn load(&self) -> [u8; MAX_APPS] {
+        let bytes = self
+            .0
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes();
+        std::array::from_fn(|i| bytes[i])
+    }
 }
 
 pub fn app_name(path: &str) -> &str {
@@ -56,6 +110,7 @@ impl Routing {
         let mut seen = std::collections::HashSet::new();
         self.apps.retain_mut(|a| {
             a.tracks &= MASK;
+            a.gain = a.gain.min(100);
             !a.path.is_empty()
                 && a.path.len() <= 32768
                 && !a.path.contains(char::is_control)
@@ -116,7 +171,7 @@ use super::SAMPLES;
 
 /// Allocate accumulators only when the subscribed tracks change. Keep the
 /// gain products wide until all sources have contributed, then saturate once.
-pub struct Mixes(Vec<(usize, [i32; SAMPLES])>);
+pub struct Mixes(Vec<(usize, [i64; SAMPLES])>);
 
 impl Mixes {
     pub fn new(tracks: &[usize]) -> Self {
@@ -124,10 +179,20 @@ impl Mixes {
     }
 
     pub fn add(&mut self, mask: u8, pcm: &[i16; SAMPLES], gain: u8) {
+        self.add_scaled(mask, pcm, gain, 100);
+    }
+
+    // Keep both percentages at full resolution until the final sum. Up to
+    // four process trees per app can contribute to the same stereo track.
+    pub(super) fn add_scaled(&mut self, mask: u8, pcm: &[i16; SAMPLES], gain: u8, trim: u8) {
+        let factor = i64::from(gain) * i64::from(trim);
+        if factor == 0 {
+            return;
+        }
         for (i, mix) in &mut self.0 {
             if mask & (1 << *i) != 0 {
                 for (sum, &sample) in mix.iter_mut().zip(pcm) {
-                    *sum += i32::from(sample) * i32::from(gain);
+                    *sum += i64::from(sample) * factor;
                 }
             }
         }
@@ -136,7 +201,8 @@ impl Mixes {
     pub fn drain(&mut self) -> impl Iterator<Item = (usize, [i16; SAMPLES])> + '_ {
         self.0.iter_mut().map(|(track, mix)| {
             let block = std::array::from_fn(|i| {
-                (std::mem::take(&mut mix[i]) / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+                (std::mem::take(&mut mix[i]) / 10_000).clamp(i16::MIN as i64, i16::MAX as i64)
+                    as i16
             });
             (*track, block)
         })

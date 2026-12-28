@@ -140,6 +140,7 @@ impl Capture {
             notes,
         });
         Settings::from_studio(&doc).store(&state.control.settings);
+        state.control.app_levels.store(&doc.routing);
         let shared = state.clone();
         let session = Session {
             dir: dir.clone(),
@@ -241,6 +242,7 @@ impl Capture {
     }
     pub fn audio(&self, doc: &Studio) {
         Settings::from_studio(doc).store(&self.state.control.settings);
+        self.state.control.app_levels.store(&doc.routing);
     }
     pub fn saved(&self) -> Option<String> {
         let names = self

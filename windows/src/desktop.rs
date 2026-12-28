@@ -249,6 +249,7 @@ struct Window {
     meter: Option<crate::audio::Meter>,
     meters_active: bool,
     previous_peaks: [u16; 2],
+    previous_apps: [u16; capture_studio::sound::routing::MAX_APPS],
     patch_pixels: Vec<u8>,
     ui: Editor,
     guests: audience::Guests,
@@ -341,6 +342,7 @@ impl Window {
             meter: None,
             meters_active: false,
             previous_peaks: [0; 2],
+            previous_apps: Default::default(),
             patch_pixels: Vec::new(),
             pending: Default::default(),
             hotkeys: Default::default(),
@@ -691,6 +693,8 @@ impl Window {
         self.ui.testing_audio = false;
         self.ui.peaks = [0, 0];
         self.previous_peaks = [0; 2];
+        self.ui.app_peaks.fill(0);
+        self.previous_apps.fill(0);
         self.meters_active = false;
     }
     // Like the picture preview, meters stay active when another app has focus.
@@ -705,11 +709,12 @@ impl Window {
             }
             return;
         };
+        let doc = self.ui.draft.as_ref().unwrap_or(&self.ui.doc);
         if let Some(meter) = &self.meter {
             settings.store(&meter.control.settings);
+            meter.control.app_levels.store(&doc.routing);
             return;
         }
-        let doc = self.ui.draft.as_ref().unwrap_or(&self.ui.doc);
         self.meter = path()
             .and_then(|dest| {
                 crate::audio::Meter::start(
@@ -765,7 +770,7 @@ impl Window {
     }
 
     unsafe fn meters(&mut self, missed: u64) {
-        let peaks = if let Some(meter) = &mut self.meter {
+        let control = if let Some(meter) = &mut self.meter {
             if let Some(ok) = meter.result() {
                 if self.ui.testing_audio {
                     self.stop_meter();
@@ -774,6 +779,7 @@ impl Window {
                     // failed media startup cannot trigger a repaint loop.
                     self.meters_active = false;
                     self.ui.peaks = [0; 2];
+                    self.ui.app_peaks.fill(0);
                 }
                 self.ui.notice(
                     if ok {
@@ -786,13 +792,17 @@ impl Window {
                 self.redraw();
                 return;
             }
-            meter.control.peaks.read_display(&mut self.previous_peaks)
+            &meter.control
         } else if let Some(c) = &self.capture {
-            c.state.control.peaks.read_display(&mut self.previous_peaks)
+            &c.state.control
         } else {
             return;
         };
-        if !self.ui.update_meters(peaks, missed) {
+        let peaks = control.peaks.read_display(&mut self.previous_peaks);
+        let apps = control.app_peaks.read_display(&mut self.previous_apps);
+        let changed = self.ui.update_meters(peaks, missed);
+        let apps_changed = self.ui.update_app_meters(apps, missed);
+        if !(changed || apps_changed) {
             return;
         }
         if !matches!(
@@ -819,7 +829,13 @@ impl Window {
         };
         let Some(c) = canvas else { return };
         let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
-        if !surface::meters(hwnd, c, self.ui.peaks, &mut self.patch_pixels, composed) {
+        if !surface::meters(
+            hwnd,
+            c,
+            self.ui.peaks.into_iter().chain(self.ui.app_peaks),
+            &mut self.patch_pixels,
+            composed,
+        ) {
             self.redraw();
         }
     }
@@ -843,6 +859,7 @@ impl Window {
             // Discard any peaks accumulated while the window was minimized.
             if self.canvas.is_none() {
                 c.state.control.peaks.read();
+                c.state.control.app_peaks.read();
             }
             self.meters_active = true;
         }
@@ -2197,7 +2214,7 @@ impl Window {
                     };
                     *value = value.saturating_add_signed(delta).clamp(min, max);
                     self.redraw();
-                } else if let Some(Action::Gain(i)) = self
+                } else if let Some(action @ (Action::Gain(_) | Action::AppGain(_))) = self
                     .ui
                     .focus
                     .filter(|a| self.ui.area_in(panel, *a).is_some())
@@ -2206,7 +2223,14 @@ impl Window {
                         self.stop_meter();
                     }
                     let doc = self.ui.draft.as_mut().unwrap_or(&mut self.ui.doc);
-                    doc.gains[i] = doc.gains[i].saturating_add_signed(delta).min(100);
+                    let gain = match action {
+                        Action::AppGain(i) => doc.routing.apps.get_mut(i).map(|app| &mut app.gain),
+                        Action::Gain(i) => doc.gains.get_mut(i),
+                        _ => None,
+                    };
+                    if let Some(gain) = gain {
+                        *gain = gain.saturating_add_signed(delta).min(100);
+                    }
                     if self.ui.draft.is_none() {
                         self.persist();
                     }
@@ -2337,6 +2361,19 @@ impl Window {
                 if self.ui.drag.is_some() {
                     self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
                     self.ui.motion(x, y);
+                    if self.ui.draft.is_none()
+                        && matches!(
+                            self.ui.drag,
+                            Some(Drag::Control {
+                                action: Action::Gain(_) | Action::AppGain(_),
+                                ..
+                            })
+                        )
+                    {
+                        if let Some(c) = &self.capture {
+                            c.audio(&self.ui.doc);
+                        }
+                    }
                     self.redraw();
                 } else if self.ui.hover != hit {
                     self.ui.pressed = None;
