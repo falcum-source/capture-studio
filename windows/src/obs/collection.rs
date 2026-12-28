@@ -236,6 +236,7 @@ impl<'a> Index<'a> {
                     x: dx.clamp(0., 1. - w),
                     y: dy.clamp(0., 0.96),
                     width: w,
+                    crop: Default::default(),
                 };
                 layers.push(Layer {
                     source,

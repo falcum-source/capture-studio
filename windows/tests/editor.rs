@@ -2,6 +2,7 @@ use capture_studio::{
     draw::Canvas,
     editor::{Action, Editor, Effect, Field, Page, Toggle},
     studio::Studio,
+    transform::{Handle, SourceId},
 };
 
 #[test]
@@ -11,18 +12,22 @@ fn editor_resizes_clamps_and_exports_transparent_frames() {
     ui.open(Page::AddText);
     assert_eq!(ui.action(Action::Apply, "Channel name"), Effect::Persist);
     ui.render(&mut canvas);
-    let layer = ui.layer_rects[0][0];
-    assert!(ui.press(Action::SelectLayer(Some(0)), layer.cx(), layer.cy()));
+    let layer = ui.layer_frames[0][0].visible;
+    assert!(ui.press(Action::Select(SourceId::Layer(0)), layer.cx(), layer.cy()));
     ui.motion(9999., 9999.);
     ui.drag = None;
     ui.render(&mut canvas);
-    assert!((ui.layer_rects[0][0].r() - ui.stages[0].r()).abs() < 0.1);
-    assert!((ui.layer_rects[0][0].b() - ui.stages[0].b()).abs() < 0.1);
+    assert!((ui.layer_frames[0][0].visible.r() - ui.stages[0].r()).abs() < 0.1);
+    assert!((ui.layer_frames[0][0].visible.b() - ui.stages[0].b()).abs() < 0.1);
     let overlay = ui.overlay(false).unwrap().unwrap();
     assert_eq!(overlay.pixel(0, 0).unwrap().alpha(), 0);
     assert_eq!(overlay.pixel(1279, 719).unwrap().alpha(), 255);
     ui.action(Action::Lock(0), "");
-    assert!(!ui.press(Action::Resize(0), ui.stages[0].r(), ui.stages[0].b()));
+    assert!(!ui.press(
+        Action::Resize(Handle::BottomRight),
+        ui.stages[0].r(),
+        ui.stages[0].b()
+    ));
     ui.action(Action::Visible(0), "");
     assert!(ui.overlay(false).unwrap().is_none());
 }
@@ -121,7 +126,7 @@ fn selected_video_source_stays_visible_below_a_full_overlay_stack() {
         assert_eq!(ui.page, Page::Studio);
         assert_eq!(ui.target_kind, kind);
         assert_eq!(ui.target, "Test source");
-        assert_eq!(ui.selected, None);
+        assert_eq!(ui.selected, Some(SourceId::Capture));
         assert_eq!(ui.doc.scene().layers, layers);
         let row = ui.area(Action::Targets).unwrap();
         assert_eq!(ui.hit(row.cx(), row.cy()), Some(Action::Targets));
@@ -226,10 +231,10 @@ fn horizontal_is_always_present_and_portrait_has_its_own_positions() {
     assert!((tall.w / tall.h - 9. / 16.).abs() < 0.0001);
     assert_eq!(wide.h, tall.h);
     assert!(tall.x > wide.r());
-    let bounds = ui.layer_rects[1][0];
+    let bounds = ui.layer_frames[1][0].visible;
     let before = ui.doc.scene().layers[0].positions;
     ui.side = 1;
-    assert!(ui.press(Action::SelectLayer(Some(0)), bounds.cx(), bounds.cy()));
+    assert!(ui.press(Action::Select(SourceId::Layer(0)), bounds.cx(), bounds.cy()));
     ui.motion(tall.cx(), tall.cy());
     ui.drag = None;
     let after = ui.doc.scene().layers[0].positions;
@@ -449,8 +454,11 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
         ui.action(Action::Apply, "Overlay");
         ui.render(&mut canvas);
         for side in 0..=1 {
-            let r = ui.layer_rects[side][0];
-            assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::SelectLayer(Some(0))));
+            let r = ui.layer_frames[side][0].visible;
+            assert_eq!(
+                ui.hit(r.cx(), r.cy()),
+                Some(Action::Select(SourceId::Layer(0)))
+            );
             assert_ne!(
                 canvas
                     .pixels
@@ -706,11 +714,11 @@ fn hiding_preview_reclaims_space_and_keeps_scene_contents_and_controls() {
             Action::Open(Page::LayerOptions(0)),
             Action::Gain(1),
             Action::Targets,
-            Action::SelectLayer(Some(0)),
+            Action::Select(SourceId::Layer(0)),
         ] {
             let r = ui.area(a).unwrap();
             assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-            if a == Action::SelectLayer(Some(0)) {
+            if a == Action::Select(SourceId::Layer(0)) {
                 assert!(!ui.press(a, r.cx(), r.cy()));
             }
         }
@@ -1626,24 +1634,24 @@ fn audience_sources_are_independent_editable_scene_layers() {
         assert_eq!(ui.hit(row.cx(), row.cy()), Some(add));
         assert_eq!(ui.action(add, ""), Effect::Persist);
         assert_eq!(ui.page, Page::Studio);
-        assert_eq!(ui.selected, Some(0));
+        assert_eq!(ui.selected, Some(SourceId::Layer(0)));
         ui.render(&mut c);
-        let r = ui.layer_rects[0][0];
+        let r = ui.layer_frames[0][0].visible;
         let portrait = ui.doc.scene().layers[0].positions[1];
-        assert!(ui.press(Action::SelectLayer(Some(0)), r.cx(), r.cy()));
+        assert!(ui.press(Action::Select(SourceId::Layer(0)), r.cx(), r.cy()));
         ui.motion(r.cx() + 30., r.cy() + 10.);
         ui.drag = None;
         ui.render(&mut c);
-        let moved = ui.layer_rects[0][0];
+        let moved = ui.layer_frames[0][0].visible;
         assert_ne!(r, moved);
-        assert!(ui.press(Action::Resize(0), moved.r(), moved.b()));
+        assert!(ui.press(Action::Resize(Handle::BottomRight), moved.r(), moved.b()));
         ui.motion(moved.r() - 45., moved.b());
         ui.drag = None;
         ui.render(&mut c);
-        assert!(ui.layer_rects[0][0].w < moved.w);
+        assert!(ui.layer_frames[0][0].visible.w < moved.w);
         assert_eq!(ui.doc.scene().layers[0].positions[1], portrait);
         ui.action(Action::Lock(0), "");
-        assert!(!ui.press(Action::Resize(0), moved.r(), moved.b()));
+        assert!(!ui.press(Action::Resize(Handle::BottomRight), moved.r(), moved.b()));
         ui.action(Action::Lock(0), "");
         ui.open(Page::AddSource);
         ui.render(&mut c);

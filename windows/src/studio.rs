@@ -51,7 +51,12 @@ impl Feed {
                 1 => (1. - h) / 2.,
                 _ => 0.96 - h,
             };
-            Placement { x, y, width }
+            Placement {
+                x,
+                y,
+                width,
+                crop: Crop::default(),
+            }
         });
         Layer {
             source: Source::Audience(self),
@@ -72,18 +77,21 @@ pub struct Layer {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Placement {
+    // Position of the visible top left and width of the uncropped source.
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    #[serde(default)]
+    pub crop: Crop,
 }
-impl Placement {
-    pub fn area(self, stage: crate::draw::Rect, aspect: f32) -> crate::draw::Rect {
-        let width = (stage.w * self.width).min(stage.h * aspect);
-        let height = width / aspect;
-        let x = (self.x * stage.w).min(stage.w - width);
-        let y = (self.y * stage.h).min(stage.h - height);
-        crate::draw::rect(stage.x + x, stage.y + y, width, height)
-    }
+
+/// Fractions of the original source, independent of preview and output resolution.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 impl Layer {
     pub fn name(&self) -> &str {
@@ -107,6 +115,9 @@ pub struct Scene {
     #[serde(default)]
     pub icon: usize,
     pub name: String,
+    /// None keeps the original centred fit as the captured window changes size.
+    #[serde(default)]
+    pub capture: [Option<Placement>; 2],
     /// Frontmost first. The selected video source is always the base layer.
     pub layers: Vec<Layer>,
 }
@@ -129,6 +140,7 @@ impl Scene {
             obs: None,
             shortcut: None,
             icon: 0,
+            capture: [None; 2],
             layers: vec![],
         }
     }
@@ -403,9 +415,10 @@ impl Studio {
             scene.icon = scene.icon.min(crate::keys::ICONS.len() - 1);
             scene.layers.truncate(MAX_OVERLAYS);
             for item in scene.layers.iter_mut().flat_map(|l| &mut l.positions) {
-                item.width = item.width.clamp(0.04, 1.);
-                item.x = item.x.clamp(0., 1. - item.width);
-                item.y = item.y.clamp(0., 0.96);
+                item.normalise(false);
+            }
+            for item in scene.capture.iter_mut().flatten() {
+                item.normalise(true);
             }
         }
     }
@@ -432,11 +445,13 @@ impl Studio {
                         x: 0.05,
                         y,
                         width: 0.32,
+                        crop: Crop::default(),
                     },
                     Placement {
                         x: 0.1,
                         y,
                         width: 0.80,
+                        crop: Crop::default(),
                     },
                 ],
             },

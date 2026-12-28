@@ -9,7 +9,7 @@ use capture_studio::editor::Artwork;
 use capture_studio::{
     media::{Avc, Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
-    studio::Quality,
+    studio::{Placement, Quality},
 };
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use windows::{
@@ -17,6 +17,13 @@ use windows::{
     Graphics::SizeInt32,
     Win32::{Foundation::*, Graphics::Direct3D11::*, Media::MediaFoundation::*},
 };
+
+#[derive(Clone)]
+pub struct Composition {
+    pub capture: Option<Placement>,
+    pub artwork: Arc<[Artwork]>,
+    pub nv12: bool,
+}
 
 pub struct Video {
     enc: Encoder,
@@ -26,7 +33,7 @@ pub struct Video {
     scratch: Option<IMFMediaBuffer>,
     device: ID3D11Device,
     gpu: Processor,
-    layer: Arc<[Artwork]>,
+    layer: Composition,
     tile: crate::watch::Banner,
     q: Quality,
     interval: u64,
@@ -50,12 +57,11 @@ impl Video {
         size: SizeInt32,
         enc: Encoder,
         group: &Group,
-        layer: Arc<[Artwork]>,
+        layer: Composition,
         stats: Arc<Counters>,
     ) -> Result<Self> {
         let q = group.quality;
-        let mut gpu = Processor::new(device, size, q)?;
-        gpu.scene(&layer)?;
+        let gpu = Processor::new(device, size, q, &layer)?;
         let events = unsafe {
             if enc
                 .mft
@@ -102,13 +108,13 @@ impl Video {
         })
     }
 
-    pub fn scene(&mut self, layer: Arc<[Artwork]>) -> Result<()> {
-        self.gpu.scene(&layer)?;
+    pub fn scene(&mut self, layer: Composition) -> Result<()> {
+        self.gpu.layer(&layer)?;
         self.layer = layer;
         // A missing dynamic plane must not interrupt recording or streaming.
         if self
             .gpu
-            .audience(&self.layer, self.tile.as_deref())
+            .audience(&self.layer.artwork, self.tile.as_deref())
             .is_err()
         {
             self.tile = None;
@@ -120,12 +126,13 @@ impl Video {
     pub fn audience(&mut self, tile: crate::watch::Banner) -> Result<()> {
         if self
             .layer
+            .artwork
             .iter()
             .any(|layer| matches!(layer, Artwork::Live(..)))
         {
             self.tile = None;
             self.dirty = true;
-            self.gpu.audience(&self.layer, tile.as_deref())?;
+            self.gpu.audience(&self.layer.artwork, tile.as_deref())?;
         }
         // Keep the cache up to date even when the current scene has no feed.
         // In particular, never revive an expired alert on a later scene switch.
@@ -330,9 +337,11 @@ impl Video {
             return Ok(());
         }
         if self.gpu.size != size {
-            let mut gpu = Processor::new(&self.device, size, self.q)?;
-            gpu.scene(&self.layer)?;
-            if gpu.audience(&self.layer, self.tile.as_deref()).is_err() {
+            let mut gpu = Processor::new(&self.device, size, self.q, &self.layer)?;
+            if gpu
+                .audience(&self.layer.artwork, self.tile.as_deref())
+                .is_err()
+            {
                 self.tile = None;
             }
             self.gpu = gpu;

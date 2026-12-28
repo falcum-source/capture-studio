@@ -1,4 +1,8 @@
-use crate::{draw::*, studio::*};
+use crate::{
+    draw::*,
+    studio::*,
+    transform::{Frame, Handle, SourceDrag, SourceId},
+};
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
 
@@ -131,8 +135,9 @@ pub enum Action {
     Close,
     Apply,
     SelectScene(usize),
-    SelectLayer(Option<usize>),
-    Resize(usize),
+    Select(SourceId),
+    Resize(Handle),
+    ResetCapture,
     Toggle(Toggle),
     Layout(bool),
     TogglePreview,
@@ -213,11 +218,18 @@ pub struct Hit {
     pub action: Action,
 }
 #[derive(Clone, Copy)]
-pub struct Drag {
-    pub action: Action,
-    pub x: f32,
-    pub y: f32,
-    pub from: Rect,
+pub enum Drag {
+    Control {
+        action: Action,
+        from: Rect,
+    },
+    Source {
+        drag: SourceDrag,
+        original: Option<Placement>,
+        x: f32,
+        y: f32,
+        alt: bool,
+    },
 }
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preview {
@@ -316,7 +328,8 @@ pub struct Editor {
     pub target_offset: usize,
     pub doc: Studio,
     pub page: Page,
-    pub selected: Option<usize>,
+    pub selected: Option<SourceId>,
+    pub capture_aspect: f32,
     pub scene_offset: usize,
     pub source_offset: usize,
     pub rows: usize,
@@ -326,7 +339,7 @@ pub struct Editor {
     pub stages: [Rect; 2],
     pub(crate) popup: Option<Rect>,
     pub side: usize,
-    pub layer_rects: [Vec<Rect>; 2],
+    pub layer_frames: [Vec<Frame>; 2],
     pub drag: Option<Drag>,
     pub message: String,
     pub error: bool,
@@ -399,6 +412,7 @@ impl Editor {
             doc,
             page: Page::Studio,
             selected: None,
+            capture_aspect: 16. / 9.,
             source_offset: 0,
             rows: 4,
             hits: Vec::with_capacity(64),
@@ -407,7 +421,7 @@ impl Editor {
             stages: [Rect::default(); 2],
             popup: None,
             side: 0,
-            layer_rects: Default::default(),
+            layer_frames: Default::default(),
             drag: None,
             message: String::new(),
             error: false,
@@ -508,17 +522,25 @@ impl Editor {
             .map(|h| h.area)
     }
     pub fn next_focus(&mut self, back: bool) {
-        if self.hits.is_empty() {
+        // The same source can have a row, two canvases and several outline
+        // segments. Visit each action only once and skip pointer-only handles.
+        let mut actions = Vec::with_capacity(self.hits.len());
+        for hit in &self.hits {
+            if !matches!(hit.action, Action::Resize(_)) && !actions.contains(&hit.action) {
+                actions.push(hit.action);
+            }
+        }
+        let n = actions.len();
+        if n == 0 {
             return;
         }
-        let n = self.hits.len();
-        let i = self.hits.iter().position(|h| Some(h.action) == self.focus);
+        let i = actions.iter().position(|&a| Some(a) == self.focus);
         let next = if back {
             (i.unwrap_or(0) + n - 1) % n
         } else {
             i.map_or(0, |i| (i + 1) % n)
         };
-        self.focus = Some(self.hits[next].action);
+        self.focus = Some(actions[next]);
     }
     pub fn notice(&mut self, text: &str, error: bool) {
         self.message = text.to_owned();
@@ -536,9 +558,7 @@ impl Editor {
     pub fn select_target(&mut self, kind: SourceList, name: &str) {
         self.target_kind = kind;
         self.target = name.to_owned();
-        self.selected = None;
-        // The base source is listed below the scene's overlays.
-        self.source_offset = (self.doc.scene().layers.len() + 1).saturating_sub(self.rows);
+        self.select_source(SourceId::Capture);
         self.open(Page::Studio);
     }
     pub fn open(&mut self, page: Page) {
@@ -641,6 +661,7 @@ impl Editor {
         self.select_scene(self.doc.active);
     }
     fn select_scene(&mut self, i: usize) {
+        self.drag = None;
         self.doc.active = i;
         self.selected = None;
         self.source_offset = 0;
@@ -664,7 +685,7 @@ impl Editor {
             return Effect::Redraw;
         }
         self.source_offset = 0;
-        self.selected = Some(0);
+        self.selected = Some(SourceId::Layer(0));
         self.open(Page::Studio);
         Effect::Persist
     }
@@ -910,7 +931,7 @@ impl Editor {
                     }
                     Page::AddText => {
                         doc.add_layer(Source::Text(name.to_string()));
-                        self.selected = Some(0);
+                        self.selected = Some(SourceId::Layer(0));
                         self.source_offset = 0;
                     }
                     Page::EditText(i) => {
@@ -925,10 +946,11 @@ impl Editor {
                 self.select_scene(i);
                 return Effect::Persist;
             }
-            SelectLayer(i) => {
-                self.selected = i;
+            Select(id) => {
+                self.select_source(id);
                 return Effect::Redraw;
             }
+            ResetCapture => doc.scene_mut().capture[self.side] = None,
             RetryPreview => {
                 self.preview = Preview::Paused;
                 return Effect::Redraw;
@@ -1086,7 +1108,7 @@ impl Editor {
                     (i + 1).min(doc.scene().layers.len() - 1)
                 };
                 doc.scene_mut().layers.swap(i, other);
-                self.selected = Some(other);
+                self.selected = Some(SourceId::Layer(other));
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
@@ -1096,7 +1118,7 @@ impl Editor {
                     return Effect::None;
                 }
                 self.source_offset = 0;
-                self.selected = Some(0);
+                self.selected = Some(SourceId::Layer(0));
                 self.open(Page::Studio);
                 if !self.doc.audience.configured() {
                     self.notice("Open Chat → Accounts to connect your channels.", false);
@@ -1131,45 +1153,117 @@ impl Editor {
             Effect::Persist
         }
     }
-    pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
-        let from = match a {
-            Action::Gain(_) | Action::Style(_) => {
-                let Some(area) = self.area(a) else {
-                    return false;
-                };
-                area
-            }
-            Action::Resize(i) | Action::SelectLayer(Some(i)) => {
-                self.selected = Some(i);
-                let layer = &self.doc.scene().layers[i];
-                let Some(&r) = self.layer_rects[self.side].get(i) else {
-                    return false;
-                };
-                if layer.locked || !layer.visible || !r.inset(-9.).contains(x, y) {
-                    return false;
+    pub fn select_source(&mut self, id: SourceId) {
+        let row = match id {
+            SourceId::Capture => self.doc.scene().layers.len(),
+            SourceId::Layer(i) => i,
+        };
+        self.selected = Some(id);
+        self.source_offset = self
+            .source_offset
+            .min(row)
+            .max((row + 1).saturating_sub(self.rows));
+    }
+
+    pub fn capture_frame(&self, side: usize) -> Frame {
+        Frame::capture(
+            self.stages[side],
+            self.capture_aspect,
+            self.doc.scene().capture[side],
+        )
+    }
+
+    pub fn editable(&self, id: SourceId, side: usize) -> Option<(Frame, Option<Placement>)> {
+        let scene = self.doc.scene();
+        match id {
+            SourceId::Capture => Some((self.capture_frame(side), scene.capture[side])),
+            SourceId::Layer(i) => {
+                let layer = scene.layers.get(i)?;
+                if !layer.visible || layer.locked {
+                    return None;
                 }
-                r
+                Some((
+                    *self.layer_frames[side].get(i)?,
+                    Some(layer.positions[side]),
+                ))
+            }
+        }
+    }
+
+    pub fn press(&mut self, a: Action, x: f32, y: f32) -> bool {
+        if matches!(a, Action::Gain(_) | Action::Style(_)) {
+            let Some(from) = self.area(a) else {
+                return false;
+            };
+            self.drag = Some(Drag::Control { action: a, from });
+            self.motion(x, y);
+            return true;
+        }
+        if self.page != Page::Studio || self.live.is_some() || !self.doc.preview {
+            return false;
+        }
+        let (id, handle) = match a {
+            Action::Select(id) => {
+                // A Sources row selects without starting a drag. A canvas hit
+                // also chooses the layout before we read its source bounds.
+                let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) else {
+                    return false;
+                };
+                self.side = side;
+                self.select_source(id);
+                (id, None)
+            }
+            Action::Resize(h) => {
+                let Some(id) = self.selected else {
+                    return false;
+                };
+                (id, Some(h))
             }
             _ => return false,
         };
-        self.drag = Some(Drag {
-            action: a,
+        let side = self.side;
+        let stage = self.stages[side];
+        let Some((frame, original)) = self.editable(id, side) else {
+            return false;
+        };
+        if stage.w <= 0. || stage.h <= 0. || !frame.visible.inset(-9.).contains(x, y) {
+            return false;
+        }
+        let crop = original.map(|p| p.crop).unwrap_or_default();
+        let drag = SourceDrag {
+            id,
+            side,
+            stage,
+            frame,
+            crop,
+            handle,
+        };
+        self.drag = Some(Drag::Source {
+            drag,
+            original,
             x,
             y,
-            from,
+            alt: false,
         });
-        self.motion(x, y);
         true
     }
+
+    pub fn set_alt(&mut self, down: bool) {
+        if let Some(Drag::Source { alt, .. }) = &mut self.drag {
+            *alt = down;
+        }
+    }
+
     pub fn motion(&mut self, x: f32, y: f32) {
-        let Some(d) = self.drag else { return };
-        let r = self.stages[self.side];
-        match d.action {
-            Action::Style(slider) => {
+        match self.drag {
+            Some(Drag::Control {
+                action: Action::Style(slider),
+                from,
+            }) => {
                 let Some(doc) = self.draft.as_mut() else {
                     return;
                 };
-                let ratio = ((x - d.from.x) / d.from.w).clamp(0., 1.);
+                let ratio = ((x - from.x) / from.w).clamp(0., 1.);
                 let value = (ratio * 100.).round() as u8;
                 match slider {
                     StyleSlider::Text => doc.appearance.scale = 80 + (ratio * 60.).round() as u8,
@@ -1177,32 +1271,48 @@ impl Editor {
                     StyleSlider::Transparency => doc.appearance.transparency = value,
                 }
             }
-            Action::Gain(i) => {
+            Some(Drag::Control {
+                action: Action::Gain(i),
+                from,
+            }) => {
                 self.draft.as_mut().unwrap_or(&mut self.doc).gains[i] =
-                    (((x - d.from.x) / d.from.w).clamp(0., 1.) * 100.).round() as u8;
+                    (((x - from.x) / from.w).clamp(0., 1.) * 100.).round() as u8;
             }
-            Action::SelectLayer(Some(i)) => {
-                let layer = &mut self.doc.scene_mut().layers[i].positions[self.side];
-                layer.x =
-                    ((d.from.x + x - d.x - r.x) / r.w).clamp(0., (1. - d.from.w / r.w).max(0.));
-                layer.y =
-                    ((d.from.y + y - d.y - r.y) / r.h).clamp(0., (1. - d.from.h / r.h).max(0.));
-            }
-            Action::Resize(i) => {
-                let layer = &mut self.doc.scene_mut().layers[i].positions[self.side];
-                let max = (r.r() - d.from.x).min((r.b() - d.from.y) * d.from.w / d.from.h);
-                layer.width = ((d.from.w + x - d.x).max(0.04 * r.w).min(max) / r.w).clamp(0.01, 1.);
+            Some(Drag::Source {
+                drag,
+                original,
+                x: start_x,
+                y: start_y,
+                alt,
+            }) => {
+                let placement = if x == start_x && y == start_y {
+                    original // A click must leave auto-fit intact.
+                } else {
+                    Some(drag.placement(x - start_x, y - start_y, alt))
+                };
+                let scene = self.doc.scene_mut();
+                match drag.id {
+                    SourceId::Capture => scene.capture[drag.side] = placement,
+                    SourceId::Layer(i) => {
+                        if let (Some(layer), Some(pos)) = (scene.layers.get_mut(i), placement) {
+                            if !layer.locked && layer.visible {
+                                layer.positions[drag.side] = pos;
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
     }
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
-    pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Rect {
+    pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
         if let Source::Audience(feed) = layer.source {
-            let area = layer.positions[side].area(stage, feed.aspect());
+            let frame = layer.positions[side].frame(stage, feed.aspect(), false);
+            let area = frame.visible;
             if layer.visible {
                 let icon = if feed == Feed::Chat {
                     Icon::Chat
@@ -1210,7 +1320,7 @@ impl Editor {
                     Icon::Heart
                 };
                 c.tint(area, 0x101210, 225);
-                let size = (area.h * 0.52).min(18.);
+                let size = (area.h * 0.52).min(18.).min(area.w / 4.);
                 c.icon(icon, area.x + size, area.cy(), size, ACCENT);
                 c.fit_text(
                     rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
@@ -1221,7 +1331,7 @@ impl Editor {
                 );
             }
             c.style = style;
-            return area;
+            return frame;
         }
         let image = match &layer.source {
             Source::Picture(path) => self.image(path),
@@ -1235,17 +1345,16 @@ impl Editor {
             || c.measure(text, 36., true) / 48. + 0.5,
             |p| p.width() as f32 / p.height() as f32,
         );
-        let r = layer.positions[side].area(stage, aspect);
+        let Frame { full, visible } = layer.positions[side].frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {
-                c.image(image, r);
+                c.image_region(image, full, visible);
             } else {
-                c.fill(r, 0x101212);
-                c.centre(
-                    r,
+                c.fill(visible, 0x101212);
+                c.layer_text(
+                    full,
+                    visible,
                     text,
-                    r.h * 0.75,
-                    true,
                     if matches!(layer.source, Source::Text(_)) {
                         WHITE
                     } else {
@@ -1255,7 +1364,7 @@ impl Editor {
             }
         }
         c.style = style;
-        r
+        Frame { full, visible }
     }
     pub fn overlay(&self, vertical: bool) -> Result<Option<Pixmap>, &'static str> {
         let q = self.doc.quality();

@@ -17,6 +17,7 @@ use capture_studio::{
     outputs::{Destination, SLOTS},
     record::{Repair, Repaired},
     studio::{valid_server, Feed, Studio},
+    transform::Handle,
     updates::{Command as Update, State as UpdateState},
 };
 use std::{cell::RefCell, fs, mem::size_of, path::PathBuf};
@@ -936,7 +937,10 @@ impl Window {
         };
         match preview.tick(&mut self.ui.preview_stats, focused, missed) {
             Ok(false) => return,
-            Ok(true) => self.ui.preview = Preview::Visible,
+            Ok(true) => {
+                self.ui.capture_aspect = preview.aspect();
+                self.ui.preview = Preview::Visible;
+            }
             Err(_) => self.failed_preview(),
         }
         let _ = InvalidateRect(self.h, None, false);
@@ -1607,14 +1611,6 @@ impl Window {
         match msg {
             WM_LBUTTONDOWN => {
                 self.ui.focus = None;
-                if self.ui.page == Page::Studio {
-                    for i in 0..=self.ui.doc.vertical as usize {
-                        if self.ui.stages[i].inset(-5.).contains(x, y) {
-                            self.ui.side = i;
-                            break;
-                        }
-                    }
-                }
                 let _ = SetFocus(self.input_window());
                 if let Some(a) = hit {
                     if self.ui.testing_audio && matches!(a, Action::Gain(_)) {
@@ -1622,6 +1618,7 @@ impl Window {
                     }
                     self.ui.pressed = Some(a);
                     if self.ui.press(a, x, y) {
+                        self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
                         SetCapture(self.input_window());
                         self.redraw();
                     } else {
@@ -1637,15 +1634,18 @@ impl Window {
                 if self.ui.drag.is_some() {
                     self.ui.motion(x, y);
                     self.ui.drag = None;
-                    let _ = ReleaseCapture();
                     if self.ui.draft.is_none() {
                         self.persist();
                     }
+                }
+                if GetCapture() == self.input_window() {
+                    let _ = ReleaseCapture();
                 }
                 self.redraw();
             }
             WM_MOUSEMOVE => {
                 if self.ui.drag.is_some() {
+                    self.ui.set_alt(GetKeyState(VK_MENU.0 as i32) < 0);
                     self.ui.motion(x, y);
                     self.redraw();
                 } else if self.ui.hover != hit {
@@ -1716,11 +1716,24 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             // The editor always has a real Windows cursor, independent of
             // the setting that hides the captured copy in the video.
             let mut pt = POINT::default();
-            let mut hand = false;
+            let mut cursor = IDC_ARROW;
             if GetCursorPos(&mut pt).is_ok() && ScreenToClient(h, &mut pt).as_bool() {
-                with_window(|window| hand = window.ui.hit(pt.x as f32 / window.scale, pt.y as f32 / window.scale).is_some());
+                with_window(|window| {
+                    let x = pt.x as f32 / window.scale;
+                    let y = pt.y as f32 / window.scale;
+                    cursor = match window.ui.hit(x, y) {
+                        Some(Action::Resize(Handle::TopLeft | Handle::BottomRight)) => IDC_SIZENWSE,
+                        Some(Action::Resize(Handle::TopRight | Handle::BottomLeft)) => IDC_SIZENESW,
+                        Some(Action::Resize(Handle::Left | Handle::Right)) => IDC_SIZEWE,
+                        Some(Action::Resize(Handle::Top | Handle::Bottom)) => IDC_SIZENS,
+                        Some(Action::Select(id)) if window.ui.stages.iter().any(|r| r.contains(x,y))
+                            && window.ui.editable(id, window.ui.side).is_some() => IDC_SIZEALL,
+                        Some(_) => IDC_HAND,
+                        None => IDC_ARROW,
+                    };
+                });
             }
-            if let Ok(icon) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
+            if let Ok(icon) = LoadCursorW(None, cursor) {
                 SetCursor(icon);
                 return LRESULT(1);
             }

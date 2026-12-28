@@ -2,18 +2,29 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Move, resize and crop a source
+
+With the preview on, click any source in **Sources** or on the canvas. This works for the main video, text, pictures, chat and alerts. Use the three dots beside the main video to change the input.
+
+- Drag the source to move it. If another layer covers it, select it in **Sources** and drag the outline between handles.
+- Drag an edge or corner handle to resize the source proportionally.
+- Hold **Alt** and drag a handle inward to crop that edge. A corner trims both edges. Cropped edges turn orange. Alt-drag outward to restore the hidden area.
+- For the main video, **Fit to canvas** restores the full picture and centres it on the active canvas.
+
+Each scene saves separate wide and vertical layouts. Recordings, replays and streams use the layout for their output. Make edits before starting capture.
+
 ## Windows layout check
 
 1. Under Scenes, choose New scene and enter a name. The three dots offer Rename, Duplicate and Delete.
-2. Under **Add source**, choose **Display capture**, **Window capture**, **Device capture**, **Webcam** or **Browser** for the main picture. Choose **Text**, **Picture**, **Chat overlay** or **Alert overlay** to add a layer to this scene. Drag the overlay on the canvas. Drag its lower right handle to resize it. An overlay’s eye hides that layer from the video. The lock prevents movement, and the menu changes the stacking order.
+2. Under **Add source**, choose **Display capture**, **Window capture**, **Device capture**, **Webcam** or **Browser** for the main picture. Choose **Text**, **Picture**, **Chat overlay** or **Alert overlay** to add a layer to this scene. Try moving, resizing and cropping each source. An overlay’s eye hides that layer from the video. The lock prevents movement, and the menu changes the stacking order.
 3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
 4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
-5. The editor displays the same main source on both canvases. Turning off **Show editor preview** or using the eye beside the main source under **Sources** reclaims the canvas area. Recording and streaming still use the selected source. **Show editor preview** brings the canvas back. You can also change this under **Settings → Preview**. It starts on and remembers your choice. The primary display row only lists monitors. A window row only lists windows. To change the kind of source use **Add source**. Restore minimized windows and choose **Refresh** to rescan. Browse up to six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can still appear black. Drag a text or PNG overlay across the live picture to check placement.
+5. The editor displays the same main source on both canvases. Turning off **Show editor preview** or using the eye beside the main source under **Sources** reclaims the canvas area. Recording and streaming still use the selected source. **Show editor preview** brings the canvas back. You can also change this under **Settings → Preview**. It starts on and remembers your choice. The display picker lists monitors. The window picker lists windows. To change the kind of source use **Add source**. Restore minimized windows and choose **Refresh** to rescan. Browse up to six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can still appear black. Drag a text or PNG overlay across the live picture to check placement.
 6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes and 8 overlay layers per scene. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
 
 ## Video sources
 
-Use **Sources → Add source** to choose one main picture for the session. Switching inputs keeps each scene’s overlays. Click the selected source to change its device or web address. Capture Studio starts on the primary display each time you open it.
+Use **Sources → Add source** to choose one main picture for the session. Switching inputs keeps each scene’s overlays. Click the three dots beside the main video to change its device or web address. Capture Studio starts on the primary display each time you open it.
 
 - **Device capture** selects a connected capture card or other Windows video input. **Webcam** selects a built-in, USB or virtual camera. Windows can list the same device in both pickers. Use **Refresh** after connecting a device. If preview fails, close other camera apps and check Windows camera access for desktop apps. Choose audio separately in the mixer.
 - **Browser** loads an HTTP or HTTPS address at 1280 × 720 using Microsoft Edge WebView2 Runtime. It shows the page alone. Use **Window capture** to show an existing tab with its browser controls. The browser source blocks camera and microphone requests, downloads and pop-ups. The app keeps the URL out of the studio settings. WebView2 has its own local browsing data.
@@ -97,7 +108,7 @@ Direct scene selection, device mute, recording and show studio are unassigned in
 
 ## Record and save replays on Windows
 
-1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the display row under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you. The source resets to the primary display when you restart.
+1. On a PC with Windows 10 version 1903 or later and a hardware H.264 encoder, click the three dots beside the display under **Sources**. Check the Desktop / app tab before recording. For window audio isolation, select **Selected app**. Windows app audio needs build 20348 or later. If selected-app audio is unavailable, the app leaves that track silent and tells you. The source resets to the primary display when you restart.
 2. Open **Settings → Replay**, set 15 seconds and save. Add text to one of two scenes. Start recording. The editor should become a timer with a bitrate readout. Click the microphone or speaker to mute, or open **Audio** to change cleaning while recording. A strong filter downloads once on supported tiers and keeps using the classic filter while it downloads.
 3. Switch scenes with Ctrl + Shift + F7. After 20 seconds use **Save replay** or Ctrl + Shift + F8. You can also right-click the Capture Studio tray icon. Left-click shows the studio. Stop and open the folder icon. Play both MP4s in Videos → Capture Studio. Look for your text, a clean scene switch, the expected audio and a replay that starts on a complete frame. It may include up to one extra segment, normally 4 seconds.
 4. **Start recording** saves the selected set of full local files. **Start replay** only buffers unless you save a clip. Neither starts a stream. The recording shortcut starts and stops a full local recording and leaves an active stream alone.
@@ -158,7 +169,7 @@ Open **Controls → Chat** for a separate chat window. Choose **Accounts** while
 ## Chat and alert sources
 
 1. Choose **Sources → + → Chat overlay** to show recent Twitch and YouTube messages or **Alert overlay** to show events. Each scene can have one of each. The editor uses labels to mark where live content will appear. These labels stay out of the video.
-2. Drag each source to position it and use its bottom-right handle to resize it. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
+2. Drag each source to position it and drag a handle to resize it. Hold **Alt** to crop the edge instead. Wide and vertical positions are saved separately. Use the eye to hide a feed, including during a stream. Use the three dots to change the stacking order, remove a source or open its controls.
 3. Choose **Alert designer** from the alert source menu or **Tools**. Choose Shared defaults first, then select an event to override it. The example stays in the editor.
 
 Earlier versions used two switches for all scenes. Previously enabled overlays are added to each scene with room for them. If a scene is full, remove a layer and add the source you want.

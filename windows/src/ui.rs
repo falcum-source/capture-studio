@@ -1,4 +1,4 @@
-use crate::editor::SourceList;
+use crate::transform::{Handle, SourceId};
 mod audience;
 mod obs;
 mod performance;
@@ -212,7 +212,7 @@ impl View<'_> {
         let wide = 16. / 9.;
         let portrait = 9. / 16.;
         let both = ui.preview_doc().vertical;
-        let gap = if both { 6. } else { 0. };
+        let gap = if both { 16. } else { 0. };
         let aspect = if both { wide + portrait } else { wide };
         let h = (r.h - if both { 40. } else { 20. }).min((r.w - 48. - gap) / aspect);
         let x = r.cx() - (h * aspect + gap) / 2.;
@@ -257,10 +257,18 @@ impl View<'_> {
         }
     }
     fn draw_stage(&mut self, ui: &mut Editor, stage: Rect, side: usize) {
+        let frame = ui.capture_frame(side);
+        let clip = frame.clip(stage);
+        self.hit(clip, Action::Select(SourceId::Capture));
         let c = &mut self.c;
-        use crate::editor::Preview;
         if ui.preview == Preview::Visible && ui.preview_config().is_some() {
-            c.erase(stage);
+            if ui.doc.scene().capture[side].is_some() {
+                // Exposed canvas is black in the recording, even with a transparent editor.
+                c.fill(stage, 0);
+                c.erase(clip);
+            } else {
+                c.erase(stage);
+            }
         } else {
             c.fill(stage, 0x0d0e10);
             let name = match ui.preview {
@@ -308,24 +316,62 @@ impl View<'_> {
             self.hit(area, action);
         }
         let n = ui.doc.scene().layers.len();
-        ui.layer_rects[side].resize(n, Rect::default());
+        ui.layer_frames[side].resize(n, Default::default());
         for i in (0..n).rev() {
-            let area = ui.draw_layer(self.c, stage, i, side);
-            ui.layer_rects[side][i] = area;
+            let frame = ui.draw_layer(self.c, stage, i, side);
+            ui.layer_frames[side][i] = frame;
             if ui.doc.scene().layers[i].visible {
-                self.hit(area, Action::SelectLayer(Some(i)));
+                self.hit(frame.visible, Action::Select(SourceId::Layer(i)));
             }
         }
-        if let Some(i) = ui.selected {
-            let item = &ui.doc.scene().layers[i];
-            if side == ui.side && item.visible && !item.locked {
-                let r = ui.layer_rects[side][i];
-                let (x, y, u, v) = (r.x, r.y, r.r(), r.b());
-                self.c
-                    .line(&[(x, y), (u, y), (u, v), (x, v), (x, y)], 1.5, ACCENT);
-                self.c.fill(rect(u - 5., v - 5., 10., 10.), ACCENT);
-                self.hit(rect(u - 10., v - 10., 20., 20.), Action::Resize(i));
+        if side != ui.side {
+            return;
+        }
+        let Some(id) = ui.selected else { return };
+        let Some((frame, pos)) = ui.editable(id, side) else {
+            return;
+        };
+        let r = frame.visible;
+        let clip = frame.clip(stage);
+        let crop = pos.map(|p| p.crop).unwrap_or_default();
+        let (x, y, u, v) = (clip.x, clip.y, clip.r(), clip.b());
+        for (a, b, trimmed) in [
+            ((x, y), (u, y), crop.top),
+            ((u, y), (u, v), crop.right),
+            ((u, v), (x, v), crop.bottom),
+            ((x, v), (x, y), crop.left),
+        ] {
+            self.c
+                .line(&[a, b], 1.5, if trimmed > 0. { 0xffb358 } else { ACCENT });
+        }
+        // A source selected in the list may be covered by another.
+        // Its outline stays draggable without taking over the interior.
+        let d = 4_f32.min(clip.w).min(clip.h);
+        for area in [
+            rect(x, y, clip.w, d),
+            rect(x, v - d, clip.w, d),
+            rect(x, y, d, clip.h),
+            rect(u - d, y, d, clip.h),
+        ] {
+            self.hits.push(Hit {
+                area,
+                action: Action::Select(id),
+            });
+        }
+        // Leave a move target in the centre of small captions.
+        let hx = (r.w * 0.22).min(8.);
+        let hy = (r.h * 0.22).min(8.);
+        for handle in Handle::ALL {
+            let (x, y) = handle.point(r);
+            if !stage.inset(-1.).contains(x, y) {
+                continue;
             }
+            let action = Action::Resize(handle);
+            let size = (r.w.min(r.h) * 0.4).clamp(4., 9.);
+            let square = rect(x - size / 2., y - size / 2., size, size);
+            self.c.fill(square.inset(-1.), 0x101212);
+            self.c.fill(square, ACCENT);
+            self.hit(rect(x - hx, y - hy, 2. * hx, 2. * hy), action);
         }
     }
     fn list(&mut self, ui: &mut Editor, r: Rect, scenes: bool) {
@@ -385,17 +431,20 @@ impl View<'_> {
                 LIST_ROW,
             );
             let base = !scenes && i == layers.len();
+            let id = if base {
+                SourceId::Capture
+            } else {
+                SourceId::Layer(i)
+            };
             let selected = if scenes {
                 i == doc.active
             } else {
-                ui.selected == Some(i) || base && ui.selected.is_none()
+                ui.selected == Some(id)
             };
             let action = if scenes {
                 Action::SelectScene(i)
-            } else if base {
-                Action::Targets
             } else {
-                Action::SelectLayer(Some(i))
+                Action::Select(id)
             };
             if selected || self.over(action) {
                 self.c
@@ -487,8 +536,7 @@ impl View<'_> {
                     Action::TogglePreview,
                     if ui.doc.preview { ACCENT } else { MUTED },
                 );
-                self.c
-                    .icon(Icon::More, row.r() - 17., row.cy(), 15., ACCENT);
+                self.small(row.r() - 17., row.cy(), Icon::More, Action::Targets, ACCENT);
             } else if !scenes {
                 self.small(
                     row.r() - 77.,
@@ -801,6 +849,32 @@ impl View<'_> {
                     MINT
                 },
             );
+        } else if ui.page == Page::Studio
+            && ui.live.is_none()
+            && ui.doc.preview
+            && ui
+                .selected
+                .and_then(|id| ui.editable(id, ui.side))
+                .is_some()
+        {
+            let reset =
+                ui.selected == Some(SourceId::Capture) && ui.doc.scene().capture[ui.side].is_some();
+            if reset {
+                self.button(
+                    rect(b.r() - 268., y - 14., 110., 28.),
+                    None,
+                    "Fit to canvas",
+                    Action::ResetCapture,
+                    false,
+                );
+            }
+            self.c.fit_text(
+                rect(369., y - 12., b.w - if reset { 646. } else { 528. }, 24.),
+                "Alt-drag a handle to crop",
+                12.5,
+                false,
+                MUTED,
+            );
         } else {
             self.c.right(
                 b.r() - 164.,
@@ -848,7 +922,10 @@ impl Editor {
         let has_art = self.doc.scene().layers.iter().any(|l| l.visible);
         // Include antialiased edges when a popup falls between physical pixels.
         let panel = self.popup.map(|r| c.bounds_px(r.inset(-2.)));
-        self.stages.map(|stage| {
+        std::array::from_fn(|side| {
+            let stage = self.stages[side];
+            let has_art =
+                has_art || (side == self.side && self.selected == Some(SourceId::Capture));
             let bounds @ [x, y, right, bottom] = c.bounds_px(stage);
             if x >= right || y >= bottom {
                 return None;
@@ -928,7 +1005,7 @@ impl Editor {
             v.controls(self, rect(b.w - GUTTER - w4, dock_y, w4, h));
         } else {
             self.stages = [Rect::default(); 2];
-            self.layer_rects.iter_mut().for_each(Vec::clear);
+            self.layer_frames.iter_mut().for_each(Vec::clear);
             let top = GUTTER + bar;
             let h = b.h - top - 36.;
             self.rows = ((h - LIST_TOP - 2.) / LIST_ROW).floor() as usize;

@@ -277,16 +277,32 @@ impl Canvas {
         self.path(p, c, 0.);
     }
     pub fn image(&mut self, image: &Pixmap, r: Rect) {
-        let transform =
-            Transform::from_scale(r.w / image.width() as f32, r.h / image.height() as f32)
-                .post_translate(r.x, r.y)
-                .post_scale(self.scale, self.scale);
-        let paint = tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bilinear,
+        self.image_region(image, r, r);
+    }
+    pub fn image_region(&mut self, image: &Pixmap, full: Rect, visible: Rect) {
+        use tiny_skia::{FilterQuality, Pattern, SpreadMode};
+        let Some(area) = tiny_skia::Rect::from_xywh(visible.x, visible.y, visible.w, visible.h)
+        else {
+            return;
+        };
+        // Map the complete image once, sampling only the visible rectangle.
+        let transform = Transform::from_scale(
+            full.w / image.width() as f32,
+            full.h / image.height() as f32,
+        )
+        .post_translate(full.x, full.y);
+        let paint = Paint {
+            shader: Pattern::new(
+                image.as_ref(),
+                SpreadMode::Pad,
+                FilterQuality::Bilinear,
+                1.,
+                transform,
+            ),
+            anti_alias: false,
             ..Default::default()
         };
-        self.pixels
-            .draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
+        self.pixels.fill_rect(area, &paint, self.transform(), None);
     }
     fn font(&self, bold: bool) -> &FontArc {
         if self.style.font == 2 {
@@ -303,6 +319,22 @@ impl Canvas {
     }
     /// Baseline alignment around a common visual centre, independent of glyph descenders.
     pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, bold: bool, c: Ink) {
+        self.text_in((x, y), text, size, bold, c, self.bounds());
+    }
+    pub fn layer_text(&mut self, full: Rect, visible: Rect, text: &str, c: Ink) {
+        let size = full.h * 0.75;
+        let x = full.cx() - self.measure(text, size, true) / 2.;
+        self.text_in((x, full.cy()), text, size, true, c, visible);
+    }
+    fn text_in(
+        &mut self,
+        (x, y): (f32, f32),
+        text: &str,
+        size: f32,
+        bold: bool,
+        c: Ink,
+        clip: Rect,
+    ) {
         let c = self.ink(c);
         let font = self.font(bold).clone();
         let f = font
@@ -312,7 +344,7 @@ impl Canvas {
             ((y + size * 0.36) * self.scale).round(),
         );
         let w = self.pixels.width() as i32;
-        let h = self.pixels.height() as i32;
+        let [left, top, right, bottom] = self.bounds_px(clip).map(|p| p as i32);
         let dst = self.pixels.data_mut();
         let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
         for ch in text.chars() {
@@ -324,7 +356,7 @@ impl Canvas {
                 outline.draw(|gx, gy, coverage| {
                     let x = gx as i32 + bounds.min.x as i32;
                     let y = gy as i32 + bounds.min.y as i32;
-                    if x < 0 || y < 0 || x >= w || y >= h {
+                    if x < left || y < top || x >= right || y >= bottom {
                         return;
                     }
                     let i = ((y * w + x) * 4) as usize;

@@ -5,7 +5,7 @@ use crate::{
     hardware::{Card, Media},
     screen::{Screen, Target},
     thermal::Thermal,
-    video::Video,
+    video::{Composition, Video},
 };
 use capture_studio::{
     editor::{Artwork, Editor},
@@ -28,10 +28,9 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-
 use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
 
-type Layers = Vec<Arc<[Artwork]>>;
+type Layers = Vec<Composition>;
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     let mut layers: Layers = Vec::with_capacity(groups.len());
     for (i, g) in groups.iter().enumerate() {
@@ -52,7 +51,11 @@ fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
                 capture_studio::audience::to_bgra(bitmap);
             }
         }
-        layers.push(artwork.into());
+        layers.push(Composition {
+            capture: editor.doc.scene().capture[(q.width < q.height) as usize],
+            artwork: artwork.into(),
+            nv12: editor.target_kind.video_device(),
+        });
     }
     Ok(layers)
 }

@@ -17,5 +17,6 @@ pub mod record;
 pub mod rtmp;
 pub mod sound;
 pub mod studio;
+pub mod transform;
 pub mod ui;
 pub mod updates;

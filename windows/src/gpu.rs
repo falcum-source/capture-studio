@@ -1,11 +1,13 @@
 //! One D3D11 video processor per distinct output. The only CPU upload here
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
-use crate::{samples::Inputs, screen::Pointer};
+use crate::{samples::Inputs, screen::Pointer, video::Composition};
 use capture_studio::{
     audience::Tiles,
+    draw::rect,
     editor::Artwork,
     studio::{Quality, MAX_OVERLAYS},
+    transform::Frame,
 };
 const MAX_INPUTS: usize = 2 + MAX_OVERLAYS; // screen, cursor, scene
 use std::mem::ManuallyDrop;
@@ -21,6 +23,16 @@ use windows::{
 };
 
 const POOL: usize = 4;
+
+fn bounds([left, top, right, bottom]: [i32; 4]) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
 fn texture_desc(
     w: u32,
     h: u32,
@@ -73,7 +85,12 @@ pub struct Processor {
 }
 
 impl Processor {
-    pub fn new(device: &ID3D11Device, size: SizeInt32, q: Quality) -> Result<Self> {
+    pub fn new(
+        device: &ID3D11Device,
+        size: SizeInt32,
+        q: Quality,
+        layer: &Composition,
+    ) -> Result<Self> {
         unsafe {
             let vd: ID3D11VideoDevice = device.cast()?;
             let vc: ID3D11VideoContext = device.GetImmediateContext()?.cast()?;
@@ -105,24 +122,6 @@ impl Processor {
                     _bitfield: (1 << 2) | (1 << 4),
                 },
             );
-            let source = RECT {
-                left: 0,
-                top: 0,
-                right: size.Width,
-                bottom: size.Height,
-            };
-            let scale =
-                (q.width as f64 / size.Width as f64).min(q.height as f64 / size.Height as f64);
-            let width = ((size.Width as f64 * scale).round() as i32 & !1).max(2);
-            let height = ((size.Height as f64 * scale).round() as i32 & !1).max(2);
-            let left = ((q.width as i32 - width) / 2) & !1;
-            let top = ((q.height as i32 - height) / 2) & !1;
-            let dest = RECT {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            };
             vc.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
             vc.VideoProcessorSetStreamFrameFormat(
                 &processor,
@@ -134,8 +133,6 @@ impl Processor {
                 0,
                 &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 },
             );
-            vc.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
-            vc.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
             let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
             enumerator.GetVideoProcessorCaps(&mut caps)?;
             let max_inputs = caps
@@ -177,7 +174,7 @@ impl Processor {
                 buf.SetCurrentLength(q.width * q.height * 3 / 2)?;
                 buffers.push(buf);
             }
-            Ok(Self {
+            let mut gpu = Self {
                 device: device.clone(),
                 vd,
                 vc,
@@ -185,8 +182,8 @@ impl Processor {
                 processor,
                 screen: [None, None],
                 layers: Vec::with_capacity(MAX_OVERLAYS),
-                source,
-                dest,
+                source: RECT::default(),
+                dest: RECT::default(),
                 max_inputs,
                 next_layer: None,
                 cursor: None,
@@ -196,7 +193,9 @@ impl Processor {
                 frame: 0,
                 q,
                 size,
-            })
+            };
+            gpu.layer(layer)?;
+            Ok(gpu)
         }
     }
 
@@ -218,11 +217,26 @@ impl Processor {
         Ok(view.ok_or(E_FAIL)?)
     }
 
-    pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
+    pub fn layer(&mut self, layer: &Composition) -> Result<()> {
+        let stage = rect(0., 0., self.q.width as f32, self.q.height as f32);
+        let (width, height) = (self.size.Width, self.size.Height);
+        let frame = Frame::capture(stage, width as f32 / height as f32, layer.capture);
+        let (mut source, dest) = frame.video_rects(stage, width, height);
+        if layer.nv12 {
+            // Device textures share chroma across 2x2 blocks.
+            for axis in 0..2 {
+                source[axis] &= !1;
+                source[axis + 2] = (source[axis + 2] & !1).max(source[axis] + 2);
+            }
+        }
+        // Pointer mapping uses the same clipped rectangles as the screen.
+        self.source = bounds(source);
+        self.dest = bounds(dest);
+        self.set_rect(0, &self.source, &self.dest);
         self.next_layer = None;
         self.layers.clear();
         let mut slot = 1;
-        for layer in scene {
+        for layer in layer.artwork.iter() {
             let view = match layer {
                 Artwork::Static(image) => {
                     let dest = RECT {
@@ -256,18 +270,14 @@ impl Processor {
                 continue;
             };
             if let Some(tile) = tiles.get(*feed) {
-                let [left, top, right, bottom] =
-                    tile.placed(*feed, *position, self.q.width, self.q.height);
-                self.layers[i] = Some(self.upload(
-                    slot,
-                    &tile.bitmap,
-                    RECT {
-                        left,
-                        top,
-                        right,
-                        bottom,
-                    },
-                )?);
+                let Some((source, dest)) =
+                    tile.regions(*feed, *position, self.q.width, self.q.height)
+                else {
+                    continue;
+                };
+                let mut view = self.upload(slot, &tile.bitmap, bounds(dest))?;
+                view.source = bounds(source);
+                self.layers[i] = Some(view);
                 slot += 1;
             }
         }

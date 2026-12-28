@@ -142,22 +142,24 @@ pub fn to_bgra(bitmap: &mut Pixmap) {
 }
 
 impl Tile {
-    pub fn placed(
+    pub fn regions(
         &self,
         feed: crate::studio::Feed,
         position: crate::studio::Placement,
         width: u32,
         height: u32,
-    ) -> [i32; 4] {
-        let area = position.area(rect(0., 0., width as f32, height as f32), feed.aspect());
-        let even = |v: f32| (v.round() as i32) & !1;
-        let w = even(area.w).max(2).min(width as i32);
-        let h = even(area.w * self.bitmap.height() as f32 / self.bitmap.width() as f32)
-            .max(2)
-            .min(height as i32);
-        let x = even(area.x).clamp(0, width as i32 - w);
-        let y = even(area.b() - h as f32).clamp(0, height as i32 - h);
-        [x, y, x + w, y + h]
+    ) -> Option<([i32; 4], [i32; 4])> {
+        let stage = rect(0., 0., width as f32, height as f32);
+        let mut frame = position.frame(stage, feed.aspect(), false);
+        // Fewer than three chat lines occupy only the bottom of the reserved
+        // area. Intersect the actual tile with the crop before mapping pixels.
+        let (w, h) = (self.bitmap.width(), self.bitmap.height());
+        let tile_height = frame.full.w * h as f32 / w as f32;
+        frame.full.y = frame.full.b() - tile_height;
+        frame.full.h = tile_height;
+        frame.visible = frame.clip(frame.full);
+        (frame.visible.h > 0. && frame.visible.w > 0.)
+            .then(|| frame.video_rects(stage, w as i32, h as i32))
     }
     pub fn rect(&self, width: u32, height: u32) -> [i32; 4] {
         let w = if width > height {

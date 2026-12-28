@@ -5,7 +5,8 @@ use crate::screen::{CursorMode, Screen, Target};
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::Editor,
-    studio::Layer,
+    studio::{Layer, Placement},
+    transform::{Frame, SourceId},
     ui::PreviewOverlay,
 };
 use std::time::{Duration, Instant};
@@ -29,7 +30,8 @@ struct Layout {
     overlays: [Option<PreviewOverlay>; 2],
     accent: usize,
     layers: Vec<Layer>,
-    selected: Option<usize>,
+    selected: Option<SourceId>,
+    capture: [Option<Placement>; 2],
     side: usize,
     scale: f32,
 }
@@ -129,6 +131,10 @@ impl Preview {
                 last: None,
             })
         }
+    }
+
+    pub fn aspect(&self) -> f32 {
+        self.screen.size.Width as f32 / self.screen.size.Height as f32
     }
 
     /// True only when the editor needs to recalculate the canvas geometry.
@@ -374,6 +380,7 @@ impl Preview {
                 && s.overlays == overlays
                 && s.accent == accent
                 && s.selected == ui.selected
+                && s.capture == ui.doc.scene().capture
                 && s.side == ui.side
                 && s.layers == *layers
                 && s.scale == c.scale
@@ -415,8 +422,14 @@ impl Preview {
                 let (w, h) = (right - left, bottom - top);
                 let image = self.device.CreateVisual()?;
                 image.SetContent(screen)?;
-                let dest = capture_studio::draw::rect(left as f32, top as f32, w as f32, h as f32)
-                    .fit(size.Width as f32 / size.Height as f32);
+                let stage = capture_studio::draw::rect(left as f32, top as f32, w as f32, h as f32);
+                let frame = Frame::capture(
+                    stage,
+                    size.Width as f32 / size.Height as f32,
+                    ui.doc.scene().capture[i],
+                );
+                let dest = frame.full;
+                let visible = frame.clip(stage);
                 image.SetTransform2(&Matrix3x2 {
                     M11: dest.w / self.scaler.as_ref().map_or(*size, |s| s.size).Width as f32,
                     M22: dest.h / self.scaler.as_ref().map_or(*size, |s| s.size).Height as f32,
@@ -427,10 +440,10 @@ impl Preview {
                 })?;
                 let clipped = self.device.CreateVisual()?;
                 let clip = self.device.CreateRectangleClip()?;
-                clip.SetLeft2(dest.x)?;
-                clip.SetTop2(dest.y)?;
-                clip.SetRight2(dest.r())?;
-                clip.SetBottom2(dest.b())?;
+                clip.SetLeft2(visible.x)?;
+                clip.SetTop2(visible.y)?;
+                clip.SetRight2(visible.r())?;
+                clip.SetBottom2(visible.b())?;
                 clipped.SetClip(&clip)?;
                 let cursor = ui
                     .doc
@@ -476,6 +489,7 @@ impl Preview {
             accent,
             layers: layers.clone(),
             selected: ui.selected,
+            capture: ui.doc.scene().capture,
             side: ui.side,
             scale: c.scale,
         });

@@ -268,8 +268,10 @@ fn all_anchors_visible_in_wide_and_portrait_and_all_controls_reachable() {
         let layer = Feed::Alerts.layer(i);
         for (w, h) in [(720, 1280), (1280, 720)] {
             let position = layer.positions[(w < h) as usize];
-            let [l, t, r, b] =
-                paint(&ui.doc.audience.preview(0)).placed(Feed::Alerts, position, w, h);
+            let [l, t, r, b] = paint(&ui.doc.audience.preview(0))
+                .regions(Feed::Alerts, position, w, h)
+                .unwrap()
+                .1;
             assert!(l >= 0 && t >= 0 && r <= w as i32 && b <= h as i32);
         }
     }
@@ -311,7 +313,9 @@ fn live_chat_and_alerts_use_different_textures_and_canvas_positions() {
             tiles
                 .get(feed)
                 .unwrap()
-                .placed(feed, feed.layer(anchor).positions[side], w, h)
+                .regions(feed, feed.layer(anchor).positions[side], w, h)
+                .unwrap()
+                .1
         };
         let chat = bounds(Feed::Chat, 6);
         let alert = bounds(Feed::Alerts, 1);
