@@ -64,7 +64,11 @@ impl Editor {
         let Some(drag) = self.drag.take() else {
             return false;
         };
-        if let Drag::Source { items, clicked, .. } = drag {
+        if let Drag::Blur { index, initial, .. } = drag {
+            let mut before = self.snapshot();
+            before.layers[index].effects.blur = initial;
+            self.record_edit(before);
+        } else if let Drag::Source { items, clicked, .. } = drag {
             if items.iter().all(|(item, original)| {
                 self.doc.scene().layers[item.id.index()].positions[item.side] == *original
             }) {

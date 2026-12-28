@@ -1,4 +1,10 @@
-# Capture Studio 0.1.57 for Windows
+# Capture Studio 0.1.58 for Windows
+
+- Choose **⋯ → Effects** and drag the **Blur** slider from **0%** to **100%**. Start at **3–5%** for a subtle effect. The old **Light** preset was **25%**.
+- See the undimmed preview as you drag. Press **Esc** while dragging to cancel, or use **←** and **→** on the selected slider for **1%** adjustments. Each drag is one undo step.
+- Low strengths preserve finer detail. Saved scenes keep their blur percentage. Linked sources still share blur across both canvases, and duplicates can have their own settings.
+
+### Also included from 0.1.57
 
 - **Chat** now shows the name and message together in one continuous feed. Long messages wrap, and you can click anywhere on a viewer’s message to moderate it.
 - Chat uses your overlay’s name and message colours. Animated names keep their colours in a still pattern. Your on-stream overlay stays unchanged.

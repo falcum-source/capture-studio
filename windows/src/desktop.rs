@@ -2093,6 +2093,16 @@ impl Window {
             }
             return true;
         }
+        if let Some(Drag::Blur { index, initial, .. }) = self.ui.drag {
+            if key == VK_ESCAPE {
+                self.ui.doc.scene_mut().layers[index].effects.blur = initial;
+                self.ui.drag = None;
+                self.ui.pressed = None;
+                let _ = ReleaseCapture();
+                self.redraw();
+            }
+            return true;
+        }
         if matches!(self.ui.drag, Some(Drag::Panels(_))) {
             if key == VK_ESCAPE {
                 if let Some(Drag::Panels(resize)) = self.ui.drag.take() {
@@ -2202,7 +2212,9 @@ impl Window {
             }
             VK_LEFT | VK_RIGHT => {
                 let delta = if key == VK_LEFT { -5 } else { 5 };
-                if let (Some(Action::Style(kind)), Some(doc)) =
+                if let Some(action) = self.ui.blur_step(key == VK_RIGHT) {
+                    self.act(action);
+                } else if let (Some(Action::Style(kind)), Some(doc)) =
                     (self.ui.focus, self.ui.draft.as_mut())
                 {
                     use capture_studio::editor::StyleSlider::*;
@@ -2249,6 +2261,7 @@ impl Window {
             self.redraw();
         } else if self.ui.finish_drag() && self.ui.draft.is_none() {
             self.persist();
+            self.redraw();
         }
     }
 

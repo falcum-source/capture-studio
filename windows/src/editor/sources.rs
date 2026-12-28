@@ -1,6 +1,38 @@
 use super::*;
 
 impl Editor {
+    pub(super) fn editable_blur(&self, index: usize) -> Option<u8> {
+        if self.page != Page::SourceEffects(index)
+            || self.drag.is_some()
+            || self.live.is_some()
+            || self.draft.is_some()
+        {
+            return None;
+        }
+        let layer = self.doc.scene().layers.get(index)?;
+        (layer.on(self.side) && !layer.row(self.side).locked).then_some(layer.effects.blur)
+    }
+
+    /// Keep keyboard changes on the same undo and persistence path as Reset.
+    pub fn blur_step(&self, increase: bool) -> Option<Action> {
+        let Action::Blur(index) = self.focus? else {
+            return None;
+        };
+        let current = self.editable_blur(index)?;
+        let blur = current
+            .saturating_add_signed(if increase { 1 } else { -1 })
+            .min(100);
+        (blur != current).then(|| {
+            Action::SetEffects(
+                index,
+                Effects {
+                    blur,
+                    ..self.doc.scene().layers[index].effects
+                },
+            )
+        })
+    }
+
     pub fn can_duplicate(&self, index: usize) -> bool {
         let scene = self.doc.scene();
         scene.layers.get(index).is_some_and(|layer| {
