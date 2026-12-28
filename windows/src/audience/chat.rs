@@ -4,6 +4,7 @@ mod render;
 use super::{plain, Line, LineRef};
 use crate::draw::{Canvas, Rect};
 pub use paints::{Paint, ALL_PAINTS, PAINTS};
+pub(crate) use render::fallback_font;
 pub use render::{font_file, ChatRenderer, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

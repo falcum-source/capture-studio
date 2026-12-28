@@ -133,7 +133,7 @@ Drag the top bar of **Settings** to move the window beside the editor or onto an
 - **Preview** and the audio meters target **60 fps** on every PC tier. This also applies if you previously chose Auto, 15 or 30 fps. Recording and streaming keep their own frame rates. Choose Source, 1080p, 720p or 540p for the preview. Scaling preserves proportions, never enlarges and falls back to native size if the GPU rejects scaling. Actual frame delivery depends on the source, Windows and the GPU.
 - **Appearance** starts square. The main, Settings, Chat and Events windows and panels keep square corners. Round button corners is optional. Choose one of six accent colours and Inter, Semibold or Segoe UI. Drag a slider or tab to it and press the arrow keys. Save to apply text sizing from 80–140%, limited by available space.
 - **Transparency** sets how much shows through the editor workspace and panels, from 0% (solid) to 100% (clear background). **Dark tint** darkens the editor surfaces. Settings keeps an opaque background so the controls stay readable. At 100% transparency the panel colour disappears. Keep the dialog open to compare the changes around it, then Save or Cancel.
-- Set **Frosted** to **Yes** and **Transparency** above 0% to blur the windows behind the editor. The blur stays live when you open Settings or switch apps. The Windows title bar still shows which window has focus. Choose **No** for clear transparency. Text, controls, the preview image and the separate Chat and Events windows keep their own opacity. Visible editor windows can appear in monitor recordings.
+- Set **Frosted** to **Yes** and **Transparency** above 0% to blur the windows behind the editor. The blur stays live when you open Settings or switch apps. The Windows title bar still shows which window has focus. Choose **No** for clear transparency. The Chat, Twitch chat and YouTube chat panels follow these settings even when floating. Text, controls, the preview image and the separate Stream events window keep their own opacity. Visible editor windows can appear in monitor recordings.
 - Frosting requires a supported Windows 11 build (typically 22H2 or later) with **Transparency effects** on. If blur is unavailable, high contrast is on or Windows is saving power, the editor uses a solid background.
 - **Recording** selects the local file and replay profile. Use Custom to choose canvas, resolution, frame rate and bitrate separately from the stream. **Multistream** manages destinations for the current scene. **PC check** sets the device tier for the whole studio. Start recording, streaming and buffering from Controls.
 - In **Audio**, select inputs under **Sound** and **Microphone**. Adjust individual programs in **App mixer**, combine sources in **Tracks**, then select a track for each destination in **Outputs**. The mixer gears open the matching input settings.
@@ -351,7 +351,11 @@ Choose **Windows → Chat** and **Windows → Stream events** to open the two do
 - **Resize** by dragging a vertical divider to change column widths or a horizontal divider to change the height split. **−** and **+** also adjust the width of the whole column. Press **Esc** during a drag to cancel.
 - Drag a title away from the docks to float a panel. Click its dock icon to restore it. The studio remembers positions, stacks and sizes. **Windows → Reset layout** closes the side panels and restores the bottom row.
 
-Chat shows the newest message at the bottom. Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
+Chat shows names and messages together in a continuous feed, newest at the bottom. Names and messages use your Chat designer colours. The dock shows a still version of animated name effects. Initials stand in for profile pictures. In **All**, purple dots mark Twitch and red dots mark YouTube. When both YouTube feeds are present, numbers identify the broadcasts.
+
+While idle, click the gear in Chat to open **Appearance**. Raise **Transparency** to see through the feed. Turn **Frosted** on for blur or leave it off for a clear view. The message field stays solid.
+
+Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
 
 Opening a dock or detaching it starts your configured feeds, including before a stream. All docks share the connection. Direct YouTube polling uses API quota. Close the panels and end any connection test to stop idle polling. The Streamer.bot overlay can still listen while visible.
 
@@ -420,7 +424,7 @@ The designer, simulation and visible chat popout target 60 frames per second. St
 - **Import link** reads supported appearance settings from a Cyan Chat v2 URL locally. It accepts Baloo and Segoe UI links. Choose Streamer.bot under **Accounts** or connect your channels under **Direct setup**. Pasted links are never opened or saved. The designer does not run voice or media commands or load third-party name paints.
 - **Reset chat style** restores the defaults and clears the chat filters. **Simulate on canvas** shows how the style looks over your scene.
 
-The Baloo Tammudu 2 fonts are distributed under the [SIL Open Font License](../windows/assets/OFL.txt). The bold face uses the [Cyan Chat v2 font](https://github.com/Johnnycyan/cyan-chat/tree/ce7dddf/src/v2/styles). The variable Latin face comes from Fontsource 6.0.1.
+The chat dock uses [Poppins](https://github.com/google/fonts/tree/main/ofl/poppins). Poppins and Baloo Tammudu 2 are distributed under the [SIL Open Font License](../windows/assets/OFL.txt). The bold face uses the [Cyan Chat v2 font](https://github.com/Johnnycyan/cyan-chat/tree/ce7dddf/src/v2/styles). The variable Latin face comes from Fontsource 6.0.1.
 
 ### Simulate chat and alerts
 

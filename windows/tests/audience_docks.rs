@@ -314,3 +314,109 @@ fn old_columns_stay_independent_and_four_panels_can_share_one_side() {
     assert!(after.slots[Twitch as usize].unwrap().x >= after.area.r());
     assert!(after.slots[Chat as usize].unwrap().b() < after.slots[YouTube as usize].unwrap().y);
 }
+
+#[test]
+fn continuous_chat_uses_overlay_colours_and_the_panels_actual_backdrop() {
+    use capture_studio::studio::Backdrop;
+    let panel = Panel::Chat;
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.audience.chat_style.uniform = true;
+    ui.doc.audience.chat_style.effect = 0;
+    ui.doc.audience.chat_style.colours[0] = 0xffcb78;
+    ui.doc.audience.chat_style.colours[1] = 0x42c7f5;
+    ui.action(Action::Simulate, "");
+    let keys = ui
+        .with_feed(|b| b.chat.iter().map(|l| l.key()).collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(keys.len(), 3);
+    for (floating, backdrop, transparency, alpha) in [
+        (true, Backdrop::Opaque, 100, 255),
+        (true, Backdrop::Clear, 100, 0),
+        (true, Backdrop::Acrylic, 60, 102),
+        (false, Backdrop::Clear, 100, 0),
+        (false, Backdrop::Acrylic, 60, 102),
+    ] {
+        ui.doc.appearance.transparency = transparency;
+        let mut c = Canvas::new(if floating { 900 } else { 1420 }, 620, 1.);
+        c.backdrop = backdrop;
+        if floating {
+            ui.render_panel(panel, &mut c);
+        } else {
+            ui.doc.panels.apply(Command::Dock(panel));
+            ui.render_workspace(&mut c);
+        }
+        let area = |ctrl| {
+            ui.area_in(floating.then_some(panel), Action::FeedControl(panel, ctrl))
+                .unwrap()
+        };
+        let rows = keys
+            .iter()
+            .map(|k| area(Control::Select(*k)))
+            .collect::<Vec<_>>();
+        let input = area(Control::Compose);
+        assert!(rows.last().unwrap().b() <= input.y);
+        assert_eq!(
+            c.pixels
+                .pixel(input.x as u32 + 3, input.cy() as u32)
+                .unwrap()
+                .alpha(),
+            255
+        );
+        for r in &rows {
+            // Check the whole height beside the content, including moderator and
+            // subscriber messages, not just the gap between two lines.
+            for y in r.y as u32..r.b() as u32 {
+                assert_eq!(c.pixels.pixel(r.x as u32 + 3, y).unwrap().alpha(), alpha);
+            }
+        }
+        let r = rows[0];
+        let colours = (r.y as u32..r.b() as u32)
+            .flat_map(|y| (r.x as u32..r.r() as u32).map(move |x| (x, y)))
+            .map(|(x, y)| c.pixels.pixel(x, y).unwrap())
+            .collect::<Vec<_>>();
+        assert!(colours
+            .iter()
+            .any(|p| [p.red(), p.green(), p.blue(), p.alpha()] == [0x42, 0xc7, 0xf5, 255]));
+        assert!(colours
+            .iter()
+            .any(|p| [p.red(), p.green(), p.blue(), p.alpha()] == [0xff, 0xcb, 0x78, 255]));
+        if floating {
+            // All three messages fit inline and meet without card margins.
+            assert!(rows.iter().all(|r| r.h == rows[0].h));
+            assert!(rows.windows(2).all(|pair| pair[0].b() == pair[1].y));
+        }
+    }
+}
+
+#[test]
+fn wrapped_chat_keeps_one_moderation_target_and_a_separate_destination() {
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.action(Action::Simulate, "");
+    let panel = Panel::Chat;
+    let action = |ctrl| Action::FeedControl(panel, ctrl);
+    let key = ui.with_feed(|b| b.chat.back().unwrap().key()).unwrap();
+    let row = action(Control::Select(key));
+    let mut narrow = Canvas::new(327, 540, 1.5);
+    ui.render_panel(panel, &mut narrow);
+    let area = ui.area_in(Some(panel), row).unwrap();
+    assert!(area.h >= 45.);
+    for y in [area.y + 2., area.b() - 2.] {
+        assert_eq!(ui.hit_in(Some(panel), area.cx(), y), Some(row));
+    }
+    let input = ui.area_in(Some(panel), action(Control::Compose)).unwrap();
+    let target = ui
+        .area_in(Some(panel), action(Control::Destination))
+        .unwrap();
+    assert!(area.b() < input.y && input.r() <= target.x);
+    ui.action(action(Control::Filter(1)), "");
+    ui.render_panel(panel, &mut narrow);
+    assert!(ui
+        .area_in(Some(panel), action(Control::Destination))
+        .is_none());
+    ui.action(action(Control::Filter(3)), "");
+    ui.render_panel(panel, &mut narrow);
+    assert!(ui.area_in(Some(panel), row).is_none());
+    assert!(ui.area_in(Some(panel), action(Control::Compose)).is_none());
+}
