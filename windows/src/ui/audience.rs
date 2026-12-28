@@ -151,7 +151,7 @@ impl View<'_> {
                         } else {
                             "Open Accounts to connect Twitch and YouTube through Streamer.bot."
                         }
-                    } else if ui.live.is_none() && !desk.testing {
+                    } else if ui.live.is_none() && !desk.testing && !desk.listening() {
                         "Test your accounts here or start a stream to connect."
                     } else if bot && desk.testing && !alerts {
                         "Send a new message in your channel now. Earlier chat won’t appear here."
@@ -203,6 +203,11 @@ impl View<'_> {
                     && (if alerts { opts.alerts } else { opts.chat });
                 let hint = if ui.live.is_some() && !desk.protected {
                     "Screen capture may include this window. Keep it off the captured display."
+                } else if !alerts
+                    && desk.chat_frame().is_some()
+                    && (!desk.testing || !stats.lines.is_empty())
+                {
+                    "Your Chat overlay keeps updating in the preview when you end the test or close Audience."
                 } else if bot && desk.testing && !alerts {
                     if stats.lines.is_empty() {
                         "Try sending directly from Twitch. For YouTube, check that Streamer.bot is monitoring the broadcast."

@@ -619,6 +619,7 @@ impl Window {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 self.capture = Some(c);
                 self.ui.live = Some(live);
+                self.sync_audience();
                 self.ui.open(Page::Studio);
                 self.tray(true);
                 self.timer(self.focused());
@@ -773,9 +774,9 @@ impl Window {
             self.redraw();
         }
     }
-    // Keep a visible chat test updating while the user types in another app.
+    // Keep the audience panel updating while the user types in another app.
     fn background_status(&self) -> bool {
-        self.capture.is_some() || self.ui.audience.testing
+        self.capture.is_some() || self.ui.audience.listening()
     }
     unsafe fn timer(&mut self, focused: bool) {
         let minimized = IsIconic(self.h).as_bool();
@@ -809,13 +810,14 @@ impl Window {
                 self.redraw();
             }
         }
-        if (self.ui.audience.testing
+        if (self.ui.audience.listening()
             || self
                 .ui
                 .live
                 .as_ref()
                 .is_some_and(|l| l.mode == Mode::Stream))
             && self.view_audience()
+            && matches!(self.ui.page, Page::Audience(_))
         {
             self.redraw();
         }
@@ -860,6 +862,7 @@ impl Window {
         }
         let live = self.ui.live.take();
         self.ui.open(Page::Studio);
+        self.sync_audience();
         self.view_audience();
         match result {
             Err(mut e) => {
@@ -1088,6 +1091,9 @@ impl Window {
             }
             if preview {
                 self.preview_tick(missed);
+                if self.ui.chat_preview_tick(now) {
+                    let _ = InvalidateRect(self.h, None, false);
+                }
             }
             if simulation && self.ui.simulation_tick(now) {
                 self.redraw();
@@ -1256,6 +1262,7 @@ impl Window {
         self.sync_mixer();
         if !settings {
             self.sync_visibility(false);
+            self.sync_audience();
             self.sync_preview();
         }
         let canvas = if settings {

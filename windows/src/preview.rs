@@ -36,7 +36,7 @@ struct Layout {
     accent: usize,
     layers: Vec<Layer>,
     selected: u16,
-    overlay_frame: u64,
+    overlay_frame: (u64, u64, Option<u64>),
     side: usize,
     scale: f32,
 }
@@ -665,11 +665,13 @@ impl Preview {
         let areas = ui.stages.map(|r| c.bounds_px(r));
         let accent = ui.appearance().accent;
         let layers = &ui.doc.scene().layers;
-        let overlay_frame = if self.is_live() {
-            self.live_frame
-        } else {
-            ui.simulation_frame()
-        };
+        // Local chat also changes while the scene geometry is stationary,
+        // including during record-only capture and after a simulation ends.
+        let overlay_frame = (
+            self.live_frame,
+            ui.simulation_frame(),
+            ui.audience.chat_frame(),
+        );
         if self.layout.as_ref().is_some_and(|s| {
             s.areas == areas
                 && s.overlays == overlays
@@ -690,7 +692,6 @@ impl Preview {
                 for (area, surface) in overlays.iter().zip(&self.overlays) {
                     if let (Some(area), Some(surface)) = (area, surface) {
                         if refresh {
-                            // A new sample changes the canvas even if the source hasn't moved.
                             self.paint_overlay(c, surface, area.bounds, None)?;
                             changed = true;
                         } else if let Some(popup) = area.popup {
