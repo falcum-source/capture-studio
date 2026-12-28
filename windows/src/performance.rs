@@ -118,18 +118,16 @@ impl Performance {
             )
         }
     }
+    /// Session counters remain available after stop. The editor supplies
+    /// their time context and samples the process separately.
     pub fn report(&self) -> String {
         let mut text = format!(
-            "Capture Studio {} · Windows\r\n\
-        Duration {} s\r\nCPU {} of PC\r\nMemory {} working set\r\n\
+            "Duration {} s\r\n\
         Encoder {}\r\nDropped frames {} at encoder, {} to disk\r\n\
         Encoded video {} kbps combined, {} kbps session average\r\n\
         Runtime bitrate changes refused by the driver {}\r\n\
         Hottest reported thermal zone {}{}\r\nReplay buffered {} s\r\n",
-            env!("CARGO_PKG_VERSION"),
             self.seconds,
-            self.cpu_label(),
-            self.memory_label(),
             self.encoder_label(),
             self.dropped,
             self.disk_drops,
@@ -177,6 +175,44 @@ impl Performance {
                 );
             }
         }
+        text
+    }
+}
+
+impl crate::editor::Editor {
+    pub fn performance_report(&self) -> String {
+        use crate::editor::Preview;
+        let p = &self.performance;
+        let state = self.live.as_ref().map_or("off", |live| live.label());
+        let preview = match self.preview {
+            Preview::Visible => "visible",
+            Preview::Paused => "paused",
+            Preview::Starting => "starting",
+            Preview::Failed => "unavailable",
+        };
+        let mut text =
+            format!(
+            "Capture Studio {} · Windows\r\nCapture now · {state} · Preview now · {preview}\r\n\
+             CPU {} of PC · Memory {} working set\r\n",
+            env!("CARGO_PKG_VERSION"), p.cpu_label(), p.memory_label()
+        );
+        if self.preview_stats.target != 0 {
+            if self.preview != Preview::Visible || self.preview_stats.shared != self.live.is_some()
+            {
+                text.push_str("\r\nLast preview");
+            } else {
+                text.push_str("\r\nCurrent preview");
+            }
+            text.push_str(&self.preview_stats.report());
+        }
+        if self.live.is_some() {
+            text.push_str("\r\nCurrent capture\r\n");
+        } else if !p.encoder.is_empty() || p.targets.iter().any(|d| d.active) {
+            text.push_str("\r\nLast capture · ended · output states are historical\r\n");
+        } else {
+            return text;
+        }
+        text.push_str(&p.report());
         text
     }
 }
@@ -258,6 +294,58 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        editor::{Editor, Preview},
+        live::{Live, Mode},
+        studio::Studio,
+    };
+
+    #[test]
+    fn export_keeps_old_connections_out_of_the_idle_snapshot() {
+        let mut ui = Editor::new(Studio::default());
+        ui.preview = Preview::Visible;
+        ui.preview_stats.target = 60;
+        ui.preview_stats.source = "Scene";
+        ui.preview_stats.lines = 1440;
+        let idle = ui.performance_report();
+        assert!(idle.contains("Capture now · off · Preview now · visible"));
+        assert!(idle.contains("Current preview · preview only"));
+        assert!(!idle.contains("Encoder") && !idle.contains("Last capture"));
+        ui.performance.encoder = "hardware".into();
+        ui.performance.targets[0] = Destination {
+            active: true,
+            connected: true,
+            ..Default::default()
+        };
+        ui.performance.buffered = 60;
+        ui.performance.recording = true;
+        let report = ui.performance_report();
+        let (current, past) = report.split_once("Last capture · ended").unwrap();
+        assert_eq!(current.trim(), idle.trim());
+        assert!(past.contains("Output 1 · Connected"));
+        assert!(past.contains("Replay buffered 60 s"));
+        ui.preview = Preview::Paused;
+        assert!(ui
+            .performance_report()
+            .contains("Last preview · preview only"));
+    }
+
+    #[test]
+    fn replay_and_shared_preview_have_distinct_report_labels() {
+        let mut ui = Editor::new(Studio::default());
+        let mut live = Live::new(Mode::Buffer, &ui.doc);
+        live.started = true;
+        ui.live = Some(live);
+        ui.preview = Preview::Visible;
+        ui.preview_stats.target = 60;
+        ui.preview_stats.shared = true;
+        let report = ui.performance_report();
+        assert!(report.contains("Capture now · Replay buffer"));
+        assert!(report.contains("Current preview · shared capture"));
+        assert!(report.contains("Current capture"));
+        assert!(!report.contains("Last capture"));
+    }
+
     #[test]
     fn rates_and_missing_measurements_are_honest() {
         assert_eq!(kbps(750_000, 1000), 6000);

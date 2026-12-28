@@ -567,7 +567,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                     .try_send("A source needs reconnecting. Its layer is blank.".into());
             }
             plan.reconcile(tracks, switch, |target| {
-                let input = Screen::open(&card.device, target, pace, cursor);
+                let input = Screen::open(&card.device, target, pace, cursor, None);
                 if input.is_err() {
                     let _ = state
                         .notes

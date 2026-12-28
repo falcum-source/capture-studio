@@ -1,8 +1,14 @@
-# Capture Studio 0.1.55 for Windows
+# Capture Studio 0.1.56 for Windows
 
 - Choose **⋯ → Effects** and drag the **Blur** slider from **0%** to **100%**. Start at **3–5%** for a subtle effect. The old **Light** preset was **25%**.
 - See the undimmed preview as you drag. Press **Esc** while dragging to cancel, or use **←** and **→** on the selected slider for **1%** adjustments. Each drag is one undo step.
 - Low strengths preserve finer detail. Saved scenes keep their blur percentage. Linked sources still share blur across both canvases, and duplicates can have their own settings.
+
+### Also included from 0.1.55
+
+- At source resolution, display preview on supported GPUs skips an extra full-frame copy and updates smaller areas when possible. The preview still targets 60 fps. Stream and recording quality settings stay the same.
+- The studio does less work when switching apps, updating multiple audio meters or showing a scene with only static artwork.
+- **Performance → Save text report** now separates current activity from past captures. It counts pauses of at least 50 ms and shows how long preview polling and window painting took.
 
 ### Also included from 0.1.54
 

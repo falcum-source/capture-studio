@@ -252,6 +252,10 @@ impl Preview {
         self.feed.is_some()
     }
 
+    pub fn needs_poll(&self) -> bool {
+        self.is_live() || self.animation.is_some() || !self.tracks.is_empty()
+    }
+
     pub fn retry_failed(&mut self) {
         if !self.is_live() {
             self.tracks.retain(|t| t.value.screen.is_some());
@@ -259,6 +263,9 @@ impl Preview {
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
+        // A static scene may have slept for minutes. Start a new sampling
+        // interval rather than charging the next input for that time.
+        self.last = None;
         let previous = self.animation.take();
         let mut switch = self.pending.take();
         ui.video_status.fill(VideoStatus::Opening);
@@ -324,7 +331,7 @@ impl Preview {
                     picture.failed(E_FAIL.0);
                 } else if let Some(src) = &frame.texture {
                     if std::mem::take(&mut frame.updated) || picture.frame.is_none() {
-                        redraw |= picture.copy_frame(src, frame.size, frame.camera)?;
+                        redraw |= picture.copy_frame(src, frame.size, frame.camera, None)?;
                         picture.status =
                             VideoStatus::Ready(frame.size.Width as f32 / frame.size.Height as f32);
                         updated = true;
@@ -366,7 +373,6 @@ impl Preview {
                                     .as_ref()
                                     .map_or(screen.size.Height, |s| s.size.Height),
                             );
-                            screen.release_preview();
                             if resize {
                                 picture.status = VideoStatus::Ready(
                                     screen.size.Width as f32 / screen.size.Height as f32,
@@ -416,6 +422,7 @@ impl Preview {
             }
         }
         let stats = &mut ui.preview_stats;
+        stats.target = self.fps;
         if let Some(previous) = self.last.replace(now) {
             stats.add(
                 focused,
@@ -438,7 +445,7 @@ impl Preview {
 impl Picture {
     fn open(&mut self, dev: &ID3D11Device, target: &Target, fps: u32, cursor: CursorMode) {
         self.opened = Instant::now();
-        match Screen::open(dev, target, fps, cursor) {
+        match Screen::open(dev, target, fps, cursor, Some(self.lines)) {
             Ok(screen) => {
                 self.screen = Some(screen);
                 self.status = VideoStatus::Opening;
@@ -480,17 +487,27 @@ impl Picture {
             }
             return Ok(false);
         }
-        let src = screen.texture.as_ref().ok_or(E_FAIL)?.clone();
+        let src = screen.texture.take().ok_or(E_FAIL)?;
         let size = screen.size;
         let yuv = screen.video_device();
-        let resize = self.copy_frame(&src, size, yuv)?;
+        let dirty = screen.dirty_rect();
+        let resize = self.copy_frame(&src, size, yuv, dirty);
+        drop(src);
+        self.screen.as_mut().unwrap().release_preview()?;
+        let resize = resize?;
         unsafe {
             self.move_pointer(None)?;
         }
         Ok(resize)
     }
 
-    fn copy_frame(&mut self, src: &ID3D11Texture2D, size: SizeInt32, yuv: bool) -> Result<bool> {
+    fn copy_frame(
+        &mut self,
+        src: &ID3D11Texture2D,
+        size: SizeInt32,
+        yuv: bool,
+        dirty: Option<RECT>,
+    ) -> Result<bool> {
         let mut resize = self.frame.as_ref().is_none_or(|(_, s)| *s != size);
         unsafe {
             if resize {
@@ -537,6 +554,27 @@ impl Picture {
             {
                 let src = self.scaler.as_ref().map_or(src, |s| &s.image);
                 let surface = &self.frame.as_ref().unwrap().0;
+                // BeginDraw returns the destination origin of the update,
+                // which need not match the source rectangle's coordinates.
+                if let Some(r) = dirty.filter(|_| !resize && self.scaler.is_none()) {
+                    let region = D3D11_BOX {
+                        left: r.left as u32,
+                        top: r.top as u32,
+                        right: r.right as u32,
+                        bottom: r.bottom as u32,
+                        back: 1,
+                        ..Default::default()
+                    };
+                    if update(surface, Some(r), |to, sub, x, y| {
+                        self.context
+                            .CopySubresourceRegion(to, sub, x, y, 0, src, 0, Some(&region))
+                    })
+                    .is_ok()
+                    {
+                        return Ok(false);
+                    }
+                    // Some drivers accept only full-surface updates.
+                }
                 update(surface, None, |to, sub, x, y| {
                     self.context
                         .CopySubresourceRegion(to, sub, x, y, 0, src, 0, None)
