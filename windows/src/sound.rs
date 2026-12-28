@@ -29,7 +29,7 @@ impl Routes {
         Self {
             selected_app: !doc.desktop_for_window
                 && !doc.routing.apps_only
-                && (window_pid != 0 || doc.scene().app_audio().is_some()),
+                && (window_pid != 0 || doc.app_audio().is_some()),
             routing: doc.routing.clone(),
             tracks: doc.active_audio_tracks().collect(),
             pid: if doc.desktop_for_window || doc.routing.apps_only {

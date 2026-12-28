@@ -17,6 +17,7 @@ pub use context::TRANSFORMS;
 mod feeds;
 mod menu;
 mod panels;
+mod sources;
 
 // Keep the Settings menu and the dialog sidebar in the same order.
 const SETTINGS: [(&str, Page, Icon); 10] = [
@@ -282,10 +283,16 @@ impl View<'_> {
             if both {
                 self.c.centre(
                     rect(stage.x, stage.b() + 2., stage.w, 30.),
-                    ["Wide 16:9", "Vertical 9:16"][side],
+                    ["Horizontal 16:9", "Vertical 9:16"][side],
                     12.5,
                     side == ui.side,
                     if side == ui.side { WHITE } else { MUTED },
+                );
+            }
+            if both && ui.live.is_none() {
+                self.hit(
+                    rect(stage.x, stage.y, stage.w, stage.h + 30.),
+                    Action::CanvasSide(side),
                 );
             }
             self.draw_stage(ui, stage, side);
@@ -317,7 +324,7 @@ impl View<'_> {
                 ui.layer_frames[side].clear();
                 return;
             } else {
-                (Action::Open(Page::AddSource), "Add source")
+                (Action::AddOnCanvas(side), "Add source")
             };
             let colour = if self.over(action) { WHITE } else { ACCENT };
             self.c.centre(area, label, 13., true, colour);
@@ -329,10 +336,19 @@ impl View<'_> {
         }
         let n = ui.doc.scene().layers.len();
         ui.layer_frames[side].resize(n, Default::default());
-        for i in (0..n).rev() {
-            let frame = ui.draw_layer(self.c, stage, i, side);
+        ui.layer_frames[side].fill(Default::default());
+        let separate = ui.preview_underlays(side);
+        if separate != 0 {
+            self.c.erase(stage);
+        }
+        for i in ui.doc.scene().order(side).rev() {
+            let frame = if separate & (1 << i) != 0 {
+                ui.art_frame(self.c, stage, i, side)
+            } else {
+                ui.draw_layer(self.c, stage, i, side)
+            };
             ui.layer_frames[side][i] = frame;
-            if ui.live.is_none() && ui.doc.scene().layers[i].visible {
+            if ui.live.is_none() && ui.doc.scene().layers[i].shown(side) {
                 self.hit(
                     frame.clip(stage),
                     Action::Select(ui.doc.scene().layers[i].id(i)),
@@ -409,10 +425,11 @@ impl View<'_> {
     fn list(&mut self, ui: &mut Editor, r: Rect, scenes: bool) {
         let doc = &ui.doc;
         let layers = &doc.scene().layers;
+        let order = doc.scene().order(ui.side);
         let n = if scenes {
             doc.scenes.len()
         } else {
-            layers.len()
+            order.len()
         };
         let (rows, offset) = if scenes {
             (ui.scene_rows, ui.scene_offset)
@@ -426,6 +443,11 @@ impl View<'_> {
         let row_at = |k: usize| rect(body.x, body.y + k as f32 * LIST_ROW, body.w, LIST_ROW);
         for (k, i) in (offset..n).take(rows).enumerate() {
             let row = row_at(k);
+            let i = if scenes {
+                i
+            } else {
+                order.clone().nth(i).unwrap()
+            };
             let id = if scenes {
                 SourceId::Layer(i)
             } else {
@@ -446,7 +468,7 @@ impl View<'_> {
                     .round(row, if selected { SELECTED } else { LIGHT }, 8.);
             }
             let failed = !scenes
-                && layers[i].visible
+                && layers[i].shown(ui.side)
                 && layers[i].video().is_some()
                 && matches!(ui.video_status[i], VideoStatus::Failed(_));
             let colour = if failed {
@@ -468,9 +490,9 @@ impl View<'_> {
                 }
             };
             let label = if scenes {
-                &doc.scenes[i].name
+                std::borrow::Cow::Borrowed(doc.scenes[i].name.as_str())
             } else {
-                layers[i].name()
+                layers[i].label()
             };
             self.c.icon(
                 icon,
@@ -485,7 +507,15 @@ impl View<'_> {
                 95.
             };
             let mut start = row.x + 37.;
-            if let Some(group) = layers.get(i).and_then(|l| l.group).filter(|_| !scenes) {
+            if !scenes && doc.vertical && layers[i].linked() {
+                self.c
+                    .icon(Icon::Layers, row.x + 28., row.cy() + 6., 12., ACCENT);
+            }
+            if let Some(group) = layers
+                .get(i)
+                .and_then(|l| l.row(ui.side).group)
+                .filter(|_| !scenes)
+            {
                 let badge = rect(start - 3., row.cy() - 9., 25., 18.);
                 self.c.round(badge, RAIL, 4.);
                 self.c
@@ -494,7 +524,7 @@ impl View<'_> {
             }
             self.c.fit_text(
                 rect(start, row.y, row.r() - start - reserve, row.h),
-                label,
+                &label,
                 13.5,
                 selected,
                 colour,
@@ -506,7 +536,7 @@ impl View<'_> {
                     self.small(
                         row.r() - 17.,
                         row.cy(),
-                        if layers[i].visible {
+                        if layers[i].shown(ui.side) {
                             Icon::Eye
                         } else {
                             Icon::Hidden
@@ -537,7 +567,7 @@ impl View<'_> {
                 self.small(
                     row.r() - 77.,
                     row.cy(),
-                    if layers[i].visible {
+                    if layers[i].shown(ui.side) {
                         Icon::Eye
                     } else {
                         Icon::Hidden
@@ -548,7 +578,7 @@ impl View<'_> {
                 self.small(
                     row.r() - 47.,
                     row.cy(),
-                    if layers[i].locked {
+                    if layers[i].row(ui.side).locked {
                         Icon::Lock
                     } else {
                         Icon::Unlock
@@ -614,7 +644,7 @@ impl View<'_> {
                 if i == 0 {
                     if doc.routing.apps_only {
                         "Chosen apps"
-                    } else if doc.scene().app_audio().is_some() && !doc.desktop_for_window {
+                    } else if doc.app_audio().is_some() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
                         "Desktop audio"
@@ -950,7 +980,7 @@ impl Editor {
         let dimmed = self.draft.is_none() && self.page.dims_preview();
         let has_art = (self.live.is_none() && self.selected.is_some())
             || self.doc.scene().layers.iter().enumerate().any(|(i, l)| {
-                l.visible
+                (l.shown(0) || l.shown(1))
                     && (l.video().is_none()
                         || !matches!(self.video_status[i], VideoStatus::Ready(_)))
             });
@@ -1127,7 +1157,18 @@ impl View<'_> {
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 498.),
-            AddSource => ("Add source", 534.),
+            AddSource => (
+                if ui.side == 1 {
+                    "Add vertical source"
+                } else if ui.doc.vertical {
+                    "Add horizontal source"
+                } else {
+                    "Add source"
+                },
+                534.,
+            ),
+            HorizontalSources(_) => ("Use from Horizontal", 440.),
+            SourceEffects(_) => ("Source effects", 344.),
             Browser => ("Browser", 526.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),
@@ -1143,7 +1184,14 @@ impl View<'_> {
                     layer.video().is_some() && matches!(ui.video_status[i], VideoStatus::Failed(_));
                 let extra = usize::from(matches!(layer.source, Source::Audience(_)) || refresh)
                     + usize::from(retry);
-                ("Source options", 362. + 54. * extra as f32)
+                (
+                    if layer.linked() && ui.doc.vertical {
+                        "Source options · Linked"
+                    } else {
+                        "Source options"
+                    },
+                    140. + 42. * (6 + extra + usize::from(layer.linked())) as f32,
+                )
             }
             EditText(_) => ("Edit text", 220.),
             EditTransform => ("Edit Transform", 438.),
@@ -1934,7 +1982,11 @@ impl View<'_> {
         } else {
             let option =
                 |v: &mut Self, i: f32, icon: Icon, name: &str, a: Action, enabled: bool| {
-                    let r = mid(4. + i * 54., 50.);
+                    let r = if matches!(ui.page, LayerOptions(_)) {
+                        mid(i * 42., 40.)
+                    } else {
+                        mid(4. + i * 54., 50.)
+                    };
                     if enabled {
                         if v.over(a) {
                             v.c.round(r, LIGHT, 8.);
@@ -2171,7 +2223,18 @@ impl View<'_> {
                     }
                 }
                 LiveAudio => self.audio_properties(ui, &ui.doc, x, y, width),
+                HorizontalSources(offset) => self.horizontal_sources(ui, mid, offset),
+                SourceEffects(i) => self.source_effects(ui, mid, i),
                 AddSource => {
+                    if ui.side == 1 {
+                        self.button(
+                            mid(-4., 38.),
+                            Some(Icon::Layers),
+                            "Use from Horizontal",
+                            Action::Open(HorizontalSources(0)),
+                            true,
+                        );
+                    }
                     let room = ui.doc.scene().overlay_room();
                     let video_room = ui.doc.scene().videos().count() < MAX_VIDEOS;
                     let inputs = [
@@ -2215,9 +2278,12 @@ impl View<'_> {
                         ])
                         .enumerate()
                     {
-                        let row = mid(0. + i as f32 * 47., 46.);
-                        let added =
-                            matches!(a, Action::AddFeed(feed) if ui.doc.scene().has_feed(feed));
+                        let row = if ui.side == 1 {
+                            mid(39. + i as f32 * 43., 42.)
+                        } else {
+                            mid(i as f32 * 47., 46.)
+                        };
+                        let added = matches!(a, Action::AddFeed(feed) if ui.doc.scene().has_feed_on(feed, ui.side));
                         let room = !added
                             && if matches!(a, Action::Browse(_)) {
                                 video_room
@@ -2299,7 +2365,9 @@ impl View<'_> {
                     );
                 }
                 LayerOptions(i) => {
-                    let layer = &ui.doc.scene().layers[i];
+                    let scene = ui.doc.scene();
+                    let layer = &scene.layers[i];
+                    let row = layer.row(ui.side);
                     use crate::audience::Tab;
                     let refresh = layer
                         .video()
@@ -2308,7 +2376,7 @@ impl View<'_> {
                         if let VideoStatus::Failed(code) = ui.video_status[i] {
                             option(
                                 self,
-                                if refresh { 5. } else { 4. },
+                                6. + f32::from(refresh) + f32::from(layer.linked()),
                                 Icon::Display,
                                 &format!("Retry preview  ·  0x{code:08X}"),
                                 Action::RetryPreview,
@@ -2330,7 +2398,10 @@ impl View<'_> {
                             "Alert designer",
                             Action::Open(Audience(Tab::Overlay)),
                         ),
-                        _ => (Icon::Edit, "Edit text", Action::Open(EditText(i))),
+                        Source::Text(_) => (Icon::Edit, "Edit text", Action::Open(EditText(i))),
+                        Source::Picture(_) => {
+                            (Icon::Photo, "Picture", Action::Open(LayerOptions(i)))
+                        }
                     };
                     option(
                         self,
@@ -2338,7 +2409,7 @@ impl View<'_> {
                         icon,
                         label,
                         action,
-                        !matches!(layer.source, Source::Picture(_)) && !layer.locked,
+                        !matches!(layer.source, Source::Picture(_)) && !row.locked,
                     );
                     let extra = if refresh {
                         option(
@@ -2366,7 +2437,7 @@ impl View<'_> {
                             } else {
                                 Action::Simulate
                             },
-                            layer.visible,
+                            row.visible,
                         );
                         1.
                     } else {
@@ -2375,10 +2446,37 @@ impl View<'_> {
                     option(
                         self,
                         1. + extra,
+                        Icon::Copy,
+                        "Duplicate",
+                        Action::DuplicateSource(i),
+                        ui.can_duplicate(i),
+                    );
+                    option(
+                        self,
+                        2. + extra,
+                        Icon::Sliders,
+                        "Effects",
+                        Action::Open(SourceEffects(i)),
+                        !row.locked,
+                    );
+                    if layer.linked() {
+                        option(
+                            self,
+                            3. + extra,
+                            Icon::Layers,
+                            "Make independent",
+                            Action::MakeIndependent(i),
+                            ui.can_duplicate(i),
+                        );
+                    }
+                    let extra = extra + 2. + f32::from(layer.linked());
+                    option(
+                        self,
+                        1. + extra,
                         Icon::Up,
                         "Move forward",
                         Action::Move(i, true),
-                        i > 0 && !layer.locked,
+                        scene.neighbour(i, true, ui.side).is_some() && !row.locked,
                     );
                     option(
                         self,
@@ -2386,7 +2484,7 @@ impl View<'_> {
                         Icon::Down,
                         "Move backward",
                         Action::Move(i, false),
-                        i + 1 < ui.doc.scene().layers.len() && !layer.locked,
+                        scene.neighbour(i, false, ui.side).is_some() && !row.locked,
                     );
                     option(
                         self,
@@ -2394,14 +2492,18 @@ impl View<'_> {
                         Icon::Trash,
                         "Remove source",
                         Action::Open(RemoveLayer(i)),
-                        !layer.locked,
+                        !row.locked,
                     );
                 }
                 RemoveScene | RemoveLayer(_) => {
                     self.c.text(
                         x,
                         y + 16.,
-                        "This removes the layout item. Your files stay on disk.",
+                        if matches!(ui.page, RemoveLayer(i) if ui.doc.scene().layers[i].linked()) {
+                            "The linked source stays on the other canvas."
+                        } else {
+                            "This removes the layout item. Your files stay on disk."
+                        },
                         14.,
                         false,
                         MUTED,

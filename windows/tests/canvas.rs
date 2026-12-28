@@ -197,23 +197,32 @@ fn shift_click_toggles_rows_and_canvas_sources_and_groups_survive_reload() {
     let mut ui = Editor::new(Studio::read(&saved, || panic!()));
     assert_eq!(ui.selection(), 0);
     ui.action(Select(first), "");
-    assert_eq!(ui.selection(), 5);
-    ui.shift_select(SourceId::Video(1), row.cx(), row.cy());
+    assert_eq!(ui.selection(), 1);
+    ui.action(CanvasSide(1), "");
+    assert_eq!(ui.doc.scene().order(1).collect::<Vec<_>>(), [0, 2, 1]);
+    ui.action(Select(first), "");
+    assert_eq!(ui.selection(), 3);
+    ui.shift_select(SourceId::Video(2), row.cx(), row.cy());
     assert_eq!(ui.selection(), 7);
     ui.shift_select(first, row.cx(), row.cy());
-    assert_eq!(ui.selection(), 2);
+    assert_eq!(ui.selection(), 4);
     ui.action(Select(first), "");
     ui.open(Page::RemoveLayer(0));
     ui.action(Delete, "");
-    assert!(ui.doc.scene().layers.iter().all(|l| l.group.is_none()));
+    assert!(ui
+        .doc
+        .scene()
+        .layers
+        .iter()
+        .all(|l| l.row(1).group.is_none()));
     ui.action(Undo, "");
-    assert_eq!(ui.selection(), 5);
+    assert_eq!(ui.selection(), 3);
     assert!(ui.can_ungroup());
     ui.action(Ungroup, "");
     ui.action(Select(first), "");
     assert_eq!(ui.selection(), 1);
     ui.action(Undo, "");
-    assert_eq!(ui.selection(), 5);
+    assert_eq!(ui.selection(), 3);
 }
 
 #[test]
@@ -332,7 +341,8 @@ fn dropping_a_row_is_one_edit_and_shift_select_does_not_reorder() {
     assert_eq!(ui.doc.scene().layers, before);
     assert_eq!(ui.video_status[2], VideoStatus::Ready(1.5));
     ui.action(Redo, "");
-    assert_eq!(ui.doc.scene().layers[0], before[2]);
+    assert_eq!(ui.doc.scene().layers[0].source, before[2].source);
+    assert_eq!(ui.doc.scene().order(1).collect::<Vec<_>>(), [1, 2, 0]);
     assert_eq!(ui.selection(), 3);
 }
 

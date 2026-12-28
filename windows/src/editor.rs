@@ -2,6 +2,7 @@ mod browser;
 pub use browser::*;
 mod history;
 mod selection;
+mod sources;
 mod transforms;
 use crate::{
     draw::*,
@@ -38,6 +39,8 @@ pub enum Page {
     Appearance,
     Replay,
     AddSource,
+    HorizontalSources(usize),
+    SourceEffects(usize),
     SceneOptions,
     AddScene,
     Rename,
@@ -229,6 +232,12 @@ pub enum Action {
     Simulate,
     Sample(Feed),
     StopSimulation,
+    CanvasSide(usize),
+    AddOnCanvas(usize),
+    LinkHorizontal(usize),
+    DuplicateSource(usize),
+    MakeIndependent(usize),
+    SetEffects(usize, Effects),
     Duplicate,
     Delete,
     Scroll(bool, i32),
@@ -732,7 +741,10 @@ impl Editor {
             let Some(layer) = scene.layers.get_mut(i) else {
                 return false;
             };
-            if layer.locked || layer.video().is_none_or(|v| v.kind != input.kind) {
+            if !layer.on(self.side)
+                || layer.row(self.side).locked
+                || layer.video().is_none_or(|v| v.kind != input.kind)
+            {
                 return false;
             }
             layer.source = Source::Video(input);
@@ -741,7 +753,8 @@ impl Editor {
             if scene.videos().count() >= MAX_VIDEOS {
                 return false;
             }
-            self.doc.add_layer(Source::Video(input));
+            self.doc
+                .insert_layer(Source::Video(input), Scope::only(self.side));
             0
         };
         self.record_edit(before);
@@ -949,10 +962,19 @@ impl Editor {
             self.notice("Choose a PNG under 8 MB and 4 megapixels.", true);
             return Effect::Redraw;
         }
+        // An already missing file on the other canvas must not block a new
+        // image. Still reject a file that would evict any loaded picture.
+        let loaded: Vec<_> = self
+            .images
+            .iter()
+            .filter(|(_, image)| image.is_some())
+            .map(|(path, _)| path.clone())
+            .collect();
         let before = self.snapshot();
-        self.doc.add_layer(Source::Picture(path.clone()));
+        self.doc
+            .insert_layer(Source::Picture(path.clone()), Scope::only(self.side));
         self.load_images();
-        if self.image(&path).is_none() || self.images.iter().any(|p| p.1.is_none()) {
+        if self.image(&path).is_none() || loaded.iter().any(|p| self.image(p).is_none()) {
             self.doc.scene_mut().layers.remove(0);
             self.load_images();
             self.notice("Check missing pictures or use smaller images.", true);
@@ -1028,6 +1050,7 @@ impl Editor {
                     | Stop
                     | SaveReplay
                     | TogglePreview
+                    | CanvasSide(_)
                     | RetryPreview
                     | Events
                     | Chat
@@ -1093,6 +1116,38 @@ impl Editor {
         let scene_rows = self.scene_rows;
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
+            CanvasSide(side) | AddOnCanvas(side) => {
+                if draft
+                    || side > usize::from(doc.vertical)
+                    || self.page != Page::Studio
+                    || self.drag.is_some()
+                {
+                    return Effect::None;
+                }
+                self.choose_canvas(side);
+                if matches!(action, AddOnCanvas(_)) {
+                    self.open(Page::AddSource);
+                }
+                return Effect::Redraw;
+            }
+            LinkHorizontal(i) => return self.link_source(i),
+            DuplicateSource(i) | MakeIndependent(i) => {
+                return self.duplicate_source(i, matches!(action, MakeIndependent(_)))
+            }
+            SetEffects(i, effects) => {
+                let Some(layer) = doc
+                    .scene_mut()
+                    .layers
+                    .get_mut(i)
+                    .filter(|l| l.on(self.side) && !l.row(self.side).locked)
+                else {
+                    return Effect::None;
+                };
+                if draft || self.page != Page::SourceEffects(i) {
+                    return Effect::None;
+                }
+                layer.effects = effects.bounded();
+            }
             TransformMenu => return Effect::None,
             Transform(cmd) => return self.transform(cmd),
             Undo | Redo => return self.restore_edit(action == Redo),
@@ -1310,7 +1365,12 @@ impl Editor {
                     }
                     list
                 } else if let ChangeSource(i) = action {
-                    let Some(layer) = doc.scene().layers.get(i).filter(|l| !l.locked) else {
+                    let Some(layer) = doc
+                        .scene()
+                        .layers
+                        .get(i)
+                        .filter(|l| l.on(self.side) && !l.row(self.side).locked)
+                    else {
                         return Effect::None;
                     };
                     let Some(input) = layer.video() else {
@@ -1396,12 +1456,19 @@ impl Editor {
                         if !doc.scene().overlay_room() {
                             return Effect::None;
                         }
-                        doc.add_layer(Source::Text(name.to_string()));
+                        doc.insert_layer(Source::Text(name.to_string()), Scope::only(self.side));
                         self.select_source(SourceId::Layer(0));
                         self.source_offset = 0;
                     }
                     Page::EditText(i) => {
-                        doc.scene_mut().layers[i].source = Source::Text(name.to_owned())
+                        let Some(layer) = doc.scene_mut().layers.get_mut(i).filter(|l| {
+                            l.on(self.side)
+                                && !l.row(self.side).locked
+                                && matches!(l.source, Source::Text(_))
+                        }) else {
+                            return Effect::None;
+                        };
+                        layer.source = Source::Text(name.to_owned());
                     }
                     _ => return Effect::None,
                 }
@@ -1434,11 +1501,10 @@ impl Editor {
                 let Some(SourceId::Video(i)) = self.selected else {
                     return Effect::None;
                 };
-                let Some(layer) = doc
-                    .scene_mut()
-                    .layers
-                    .get_mut(i)
-                    .filter(|l| !l.locked && l.video().is_some())
+                let Some(layer) =
+                    doc.scene_mut().layers.get_mut(i).filter(|l| {
+                        l.on(self.side) && !l.row(self.side).locked && l.video().is_some()
+                    })
                 else {
                     return Effect::None;
                 };
@@ -1470,7 +1536,12 @@ impl Editor {
                 if !vertical {
                     doc.outputs.wide_only();
                     self.stream_vertical = false;
-                    self.side = 0;
+                    if self.side != 0 {
+                        self.side = 0;
+                        self.selected = None;
+                        self.others = 0;
+                        self.source_offset = 0;
+                    }
                 }
                 doc.vertical = vertical;
             }
@@ -1680,7 +1751,20 @@ impl Editor {
                         self.select_scene(i);
                     }
                     Page::RemoveLayer(i) => {
-                        doc.scene_mut().layers.remove(i);
+                        let Some(layer) = doc
+                            .scene_mut()
+                            .layers
+                            .get_mut(i)
+                            .filter(|l| l.on(self.side) && !l.row(self.side).locked)
+                        else {
+                            return Effect::None;
+                        };
+                        if layer.linked() {
+                            layer.keep_side(1 - self.side);
+                        } else {
+                            doc.scene_mut().layers.remove(i);
+                            self.video_status[i..].rotate_left(1);
+                        }
                         doc.scene_mut().prune_groups();
                         self.clear_selection();
                         self.load_images();
@@ -1690,27 +1774,44 @@ impl Editor {
                 self.open(Page::Studio);
                 return Effect::Persist;
             }
-            Visible(i) => {
-                let item = &mut doc.scene_mut().layers[i];
-                if matches!(item.source, Source::Audience(_)) {
-                    self.simulation = None;
+            Visible(i) | Lock(i) => {
+                let Some(item) = doc
+                    .scene_mut()
+                    .layers
+                    .get_mut(i)
+                    .filter(|l| l.on(self.side))
+                else {
+                    return Effect::None;
+                };
+                let mut row = item.row(self.side);
+                if matches!(action, Visible(_)) {
+                    if matches!(item.source, Source::Audience(_)) {
+                        self.simulation = None;
+                    }
+                    row.visible = !row.visible;
+                } else {
+                    row.locked = !row.locked;
                 }
-                item.visible = !item.visible;
-            }
-            Lock(i) => {
-                let item = &mut doc.scene_mut().layers[i];
-                item.locked = !item.locked;
+                item.set_row(self.side, row);
             }
             Move(i, up) => {
-                let to = i.saturating_add_signed(if up { -1 } else { 1 });
+                let Some(to) = doc.scene().neighbour(i, up, self.side) else {
+                    return Effect::None;
+                };
                 return self.move_source(i, to);
             }
             Reorder(from, to) => return self.move_source(from, to),
             AddFeed(feed) => {
                 let anchor = if feed == Feed::Chat { 6 } else { 1 };
-                if self.page != Page::AddSource || !doc.scene_mut().add_feed(feed, anchor) {
+                if self.page != Page::AddSource
+                    || !doc.scene().overlay_room()
+                    || doc.scene().has_feed_on(feed, self.side)
+                {
                     return Effect::None;
                 }
+                let mut layer = feed.layer(anchor);
+                layer.keep_side(self.side);
+                doc.scene_mut().layers.insert(0, layer);
                 self.source_offset = 0;
                 self.select_source(SourceId::Layer(0));
                 self.open(Page::Studio);
@@ -1730,7 +1831,7 @@ impl Editor {
                 let n = if scenes {
                     doc.scenes.len()
                 } else {
-                    doc.scene().layers.len()
+                    doc.scene().order(self.side).len()
                 };
                 *offset = offset
                     .saturating_add_signed(delta as isize)
@@ -1749,16 +1850,18 @@ impl Editor {
         }
     }
     fn move_source(&mut self, from: usize, to: usize) -> Effect {
-        let layers = &mut self.doc.scene_mut().layers;
+        let scene = self.doc.scene_mut();
         if self.draft.is_some()
             || from == to
-            || to >= layers.len()
-            || layers.get(from).is_none_or(|layer| layer.locked)
+            || scene.layers.get(to).is_none_or(|l| !l.on(self.side))
+            || scene
+                .layers
+                .get(from)
+                .is_none_or(|l| !l.on(self.side) || l.row(self.side).locked)
         {
             return Effect::None;
         }
-        // Move the entire layer, including both layouts. Keep cached preview
-        // information with its input until the next paint reconciles readers.
+        // Freeze the other stack before changing the underlying storage order.
         fn move_item<T>(items: &mut [T], from: usize, to: usize) {
             if from < to {
                 items[from..=to].rotate_left(1);
@@ -1766,6 +1869,22 @@ impl Editor {
                 items[to..=from].rotate_right(1);
             }
         }
+        let order = scene.order(1);
+        if self.side == 1 {
+            let mut rows: Vec<_> = order.collect();
+            let a = rows.iter().position(|&i| i == from).unwrap();
+            let b = rows.iter().position(|&i| i == to).unwrap();
+            move_item(&mut rows, a, b);
+            scene.set_vertical_order(rows.into_iter());
+            let id = scene.layers[from].id(from);
+            self.select_source(id);
+            self.open(Page::Studio);
+            return Effect::Persist;
+        }
+        if scene.layers[from].linked() {
+            scene.set_vertical_order(order);
+        }
+        let layers = &mut scene.layers;
         move_item(layers, from, to);
         move_item(&mut self.video_status, from, to);
         for frames in &mut self.layer_frames {
@@ -1784,7 +1903,7 @@ impl Editor {
         match id {
             SourceId::Video(i) | SourceId::Layer(i) => {
                 let layer = scene.layers.get(i)?;
-                if !layer.visible || layer.locked {
+                if !layer.shown(side) || layer.row(side).locked {
                     return None;
                 }
                 Some((
@@ -1814,7 +1933,11 @@ impl Editor {
             if self.in_source_list(panel, x, y) && self.hit_in(panel, x, y) == Some(a) {
                 let from = id.index();
                 let layers = &self.doc.scene().layers;
-                if layers.len() < 2 || layers.get(from).is_none_or(|l| l.locked) {
+                if self.doc.scene().order(self.side).len() < 2
+                    || layers
+                        .get(from)
+                        .is_none_or(|l| !l.on(self.side) || l.row(self.side).locked)
+                {
                     return false;
                 }
                 self.notice("", false);
@@ -1836,7 +1959,7 @@ impl Editor {
                 let Some(side) = self.stages.iter().position(|r| r.contains(x, y)) else {
                     return false; // A Sources row selects without dragging.
                 };
-                self.side = side;
+                self.choose_canvas(side);
                 if !self.is_selected(id.index()) {
                     self.select_source(id);
                 }
@@ -1970,16 +2093,18 @@ impl Editor {
     /// The line and the committed move use the same gap between rows.
     pub(crate) fn source_drop(&self) -> Option<(Action, f32)> {
         let (from, y) = self.row_drag()?;
+        let mut indices = self.doc.scene().order(self.side);
+        let from_row = indices.clone().position(|i| i == from)?;
         let top = self.source_rows.y;
         let row = ((y - top) / LIST_ROW).floor() as usize;
         let index = self.source_offset + row;
         let centre = top + (row as f32 + 0.5) * LIST_ROW;
-        let below = y > centre || (y == centre && index > from);
+        let below = y > centre || (y == centre && index > from_row);
         // The small space below the last complete row is part of its drop zone.
-        let end = (self.source_offset + self.rows).min(self.doc.scene().layers.len());
+        let end = (self.source_offset + self.rows).min(indices.len());
         let gap = (index + usize::from(below)).min(end);
         // Taking the dragged row out shifts every gap below it up by one.
-        let to = gap - usize::from(gap > from);
+        let to = indices.nth(gap - usize::from(gap > from_row))?;
         let line = top + gap.checked_sub(self.source_offset)? as f32 * LIST_ROW;
         (to != from).then_some((Action::Reorder(from, to), line))
     }
@@ -1998,7 +2123,12 @@ impl Editor {
         let Some((_, y)) = self.row_drag() else {
             return false;
         };
-        let max = self.doc.scene().layers.len().saturating_sub(self.rows);
+        let max = self
+            .doc
+            .scene()
+            .order(self.side)
+            .len()
+            .saturating_sub(self.rows);
         let bottom = self.source_rows.y + self.rows as f32 * LIST_ROW;
         if y < self.source_rows.y + 10. && self.source_offset > 0 {
             self.source_offset -= 1;
@@ -2023,7 +2153,90 @@ impl Editor {
 
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
-        self.draw_at(c, stage, i, self.doc.scene().layers[i].positions[side])
+        let layer = &self.doc.scene().layers[i];
+        let pos = layer.positions[side];
+        if !layer.shown(side) {
+            return Frame::default();
+        }
+        if layer.effects.opacity == 0 {
+            let aspect = self.layer_aspect(i, c);
+            return if layer.video().is_some() {
+                pos.video_frame(stage, aspect)
+            } else {
+                pos.frame(stage, aspect, false)
+            };
+        }
+        if layer.video().is_some() || layer.effects == Effects::default() {
+            return self.draw_at(c, stage, i, pos);
+        }
+        let frame = self.art_frame(c, stage, i, side);
+        if let Some((x, y, tile)) = self.art_tile(c, stage, i, side, frame) {
+            let dest = rect(
+                x as f32 / c.scale,
+                y as f32 / c.scale,
+                tile.width() as f32 / c.scale,
+                tile.height() as f32 / c.scale,
+            );
+            c.image(&tile, dest);
+        }
+        frame
+    }
+
+    /// The normal preview flattens artwork above video. Artwork under a
+    /// translucent video needs its own visual in the GPU stack instead.
+    pub fn preview_underlays(&self, side: usize) -> u16 {
+        if self.preview != Preview::Visible {
+            return 0;
+        }
+        let scene = self.doc.scene();
+        let mut translucent = false;
+        let mut separate = 0;
+        for i in scene.order(side) {
+            let layer = &scene.layers[i];
+            if !layer.shown(side) || layer.effects.opacity == 0 {
+                continue;
+            }
+            if layer.video().is_some() {
+                translucent |= layer.effects.opacity < 100;
+            } else if translucent {
+                separate |= 1 << i;
+            }
+        }
+        separate
+    }
+
+    pub(crate) fn art_frame(&self, c: &Canvas, stage: Rect, i: usize, side: usize) -> Frame {
+        self.doc.scene().layers[i].positions[side].frame(stage, self.layer_aspect(i, c), false)
+    }
+
+    /// Filter just this artwork's visible pixels before compositing. No video
+    /// frames or pixels belonging to another layer enter this path.
+    pub fn art_tile(
+        &self,
+        c: &Canvas,
+        stage: Rect,
+        i: usize,
+        side: usize,
+        frame: Frame,
+    ) -> Option<(u32, u32, Pixmap)> {
+        let layer = &self.doc.scene().layers[i];
+        let [x, y, r, b] = c.bounds_px(frame.clip(stage));
+        if x >= r || y >= b || layer.video().is_some() {
+            return None;
+        }
+        let mut tile = Canvas::new(r - x, b - y, c.scale);
+        let dx = x as f32 / c.scale;
+        let dy = y as f32 / c.scale;
+        self.draw_at(
+            &mut tile,
+            rect(stage.x - dx, stage.y - dy, stage.w, stage.h),
+            i,
+            layer.positions[side],
+        );
+        if layer.effects != Effects::default() {
+            layer.effects.apply(&mut tile.pixels);
+        }
+        Some((x, y, tile.pixels))
     }
 
     fn art_metrics<'a>(
@@ -2062,7 +2275,7 @@ impl Editor {
             .scene()
             .layers
             .iter()
-            .filter(|l| l.visible && l.video().is_none())
+            .filter(|l| (l.shown(0) || l.shown(1)) && l.video().is_none())
             .count()
             .max(1);
         let max_width = (4_000_000. * aspect / count as f32).sqrt();
@@ -2070,6 +2283,9 @@ impl Editor {
         let h = (w / aspect).clamp(2., 1080.);
         let mut canvas = Canvas::new(w.ceil() as u32, h.ceil() as u32, 1.);
         self.draw_at(&mut canvas, rect(0., 0., w, h), i, placement);
+        if layer.effects != Effects::default() {
+            layer.effects.apply(&mut canvas.pixels);
+        }
         (canvas.pixels, aspect)
     }
 
@@ -2081,7 +2297,7 @@ impl Editor {
             let status = self.video_status[i];
             let frame = pos.video_frame(stage, self.layer_aspect(i, c));
             let area = frame.clip(stage);
-            if layer.visible && self.preview == Preview::Visible {
+            if self.preview == Preview::Visible {
                 match status {
                     // Opaque video covers any artwork below it. The live
                     // surface itself is supplied by DirectComposition.
@@ -2114,82 +2330,73 @@ impl Editor {
         if let Source::Audience(feed) = layer.source {
             let frame = pos.frame(stage, feed.aspect(), false);
             let area = frame.visible;
-            if layer.visible {
-                let tiles = if let Some(sim) = &self.simulation {
-                    Some(&sim.tiles)
-                } else if feed == Feed::Chat {
-                    self.audience.chat_tiles().or(self.live_tiles.as_deref())
-                } else {
-                    self.live_tiles.as_deref()
-                };
-                if self.live.is_some() || tiles.is_some() {
-                    if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
-                        let content = tile.content_frame(frame, feed, pos.orientation);
-                        c.oriented_image(
-                            &tile.bitmap,
-                            content.full,
-                            content.visible,
-                            pos.orientation,
-                        );
-                    }
-                    c.style = style;
-                    return frame;
+            let tiles = if let Some(sim) = &self.simulation {
+                Some(&sim.tiles)
+            } else if feed == Feed::Chat {
+                self.audience.chat_tiles().or(self.live_tiles.as_deref())
+            } else {
+                self.live_tiles.as_deref()
+            };
+            if self.live.is_some() || tiles.is_some() {
+                if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
+                    let content = tile.content_frame(frame, feed, pos.orientation);
+                    c.oriented_image(&tile.bitmap, content.full, content.visible, pos.orientation);
                 }
-                if feed == Feed::Alerts {
-                    c.oriented_image(
-                        crate::audience::glass::placeholder(),
-                        frame.full,
-                        area,
-                        pos.orientation,
-                    );
-                    c.style = style;
-                    return frame;
-                }
-                let size = (area.h * 0.52).min(18.).min(area.w / 4.);
-                c.icon(Icon::Chat, area.x + size, area.cy(), size, ACCENT);
-                c.fit_text(
-                    rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
-                    feed.label(),
-                    size.min(15.),
-                    true,
-                    WHITE,
-                );
+                c.style = style;
+                return frame;
             }
+            if feed == Feed::Alerts {
+                c.oriented_image(
+                    crate::audience::glass::placeholder(),
+                    frame.full,
+                    area,
+                    pos.orientation,
+                );
+                c.style = style;
+                return frame;
+            }
+            let size = (area.h * 0.52).min(18.).min(area.w / 4.);
+            c.icon(Icon::Chat, area.x + size, area.cy(), size, ACCENT);
+            c.fit_text(
+                rect(area.x + 2. * size, area.y, area.w - 2. * size, area.h),
+                feed.label(),
+                size.min(15.),
+                true,
+                WHITE,
+            );
             c.style = style;
             return frame;
         }
         let (image, text, aspect) = self.art_metrics(c, &layer.source);
         let Frame { full, visible } = pos.frame(stage, aspect, false);
-        if layer.visible {
-            if let Some(image) = image {
-                c.oriented_image(image, full, visible, pos.orientation);
+        if let Some(image) = image {
+            c.oriented_image(image, full, visible, pos.orientation);
+        } else {
+            let colour = if matches!(layer.source, Source::Text(_)) {
+                WHITE
             } else {
-                let colour = if matches!(layer.source, Source::Text(_)) {
-                    WHITE
+                RED
+            };
+            if pos.height == 0.
+                && pos.orientation == crate::transform::Orientation::IDENTITY
+                && full.h <= stage.h
+            {
+                c.fill(visible, 0x101212);
+                c.layer_text(full, visible, text, colour);
+            } else {
+                // Rasterise at the text's own aspect before rotating or stretching.
+                // Bound allocation independently of the size of the cropped area.
+                let h = (if pos.orientation.swaps_axes() {
+                    full.w
                 } else {
-                    RED
-                };
-                if pos.height == 0.
-                    && pos.orientation == crate::transform::Orientation::IDENTITY
-                    && full.h <= stage.h
-                {
-                    c.fill(visible, 0x101212);
-                    c.layer_text(full, visible, text, colour);
-                } else {
-                    // Rasterise at the text's own aspect before rotating or stretching.
-                    // Bound allocation independently of the size of the cropped area.
-                    let h = (if pos.orientation.swaps_axes() {
-                        full.w
-                    } else {
-                        full.h
-                    } * c.scale)
-                        .clamp(48., 1024.)
-                        .min(4096. / aspect);
-                    let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
-                    tile.clear(0x101212);
-                    tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
-                    c.oriented_image(&tile.pixels, full, visible, pos.orientation);
-                }
+                    full.h
+                } * c.scale)
+                    .clamp(48., 1024.)
+                    .min(4096. / aspect);
+                let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
+                tile.clear(0x101212);
+                tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
+                c.oriented_image(&tile.pixels, full, visible, pos.orientation);
             }
         }
         c.style = style;
@@ -2219,27 +2426,28 @@ impl Editor {
         height: u32,
         streaming: bool,
     ) -> Result<Vec<Artwork>, &'static str> {
-        if self.images.iter().any(|p| p.1.is_none()) {
-            return Err("A scene picture is missing. Remove it or restore the file.");
-        }
         let side = (width < height) as usize;
         let mut result = Vec::new();
         let mut canvas: Option<Canvas> = None;
-        for (i, layer) in self.doc.scene().layers.iter().enumerate().rev() {
-            if !layer.visible {
+        for i in self.doc.scene().order(side).rev() {
+            let layer = &self.doc.scene().layers[i];
+            if !layer.shown(side) || layer.effects.opacity == 0 {
                 continue;
+            }
+            if matches!(&layer.source, Source::Picture(path) if self.image(path).is_none()) {
+                return Err("A scene picture is missing. Remove it or restore the file.");
             }
             if layer.video().is_some() {
                 if let Some(c) = canvas.take() {
                     result.push(Artwork::Static(c.pixels));
                 }
-                result.push(Artwork::Video(i, layer.positions[side]));
+                result.push(Artwork::Video(i, layer.positions[side], layer.effects));
             } else if let Source::Audience(feed) = layer.source {
                 if streaming {
                     if let Some(c) = canvas.take() {
                         result.push(Artwork::Static(c.pixels));
                     }
-                    result.push(Artwork::Live(feed, layer.positions[side]));
+                    result.push(Artwork::Live(feed, layer.positions[side], layer.effects));
                 }
             } else {
                 let c = canvas.get_or_insert_with(|| Canvas::new(width, height, 1.));
@@ -2254,7 +2462,7 @@ impl Editor {
 }
 
 pub enum Artwork {
-    Video(usize, Placement),
+    Video(usize, Placement, Effects),
     Static(Pixmap),
-    Live(Feed, Placement),
+    Live(Feed, Placement, Effects),
 }

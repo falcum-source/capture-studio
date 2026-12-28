@@ -361,12 +361,19 @@ impl View<'_> {
         let used = out.streams.iter().filter(|d| d.site != 0).count();
         let enabled = out.active().count();
         let scene = doc.scene();
-        let warning = if scene.visible_videos().any(|(_, v)| {
-            matches!(v.kind, SourceList::Windows | SourceList::Browser) && v.session.is_none()
+        let mut sides = [false; 2];
+        for (_, destination) in out.active() {
+            sides[usize::from(destination.profile.vertical)] = true;
+        }
+        let mut active = (0..2).filter(|&side| sides[side]);
+        let warning = if scene.videos().any(|(i, v)| {
+            matches!(v.kind, SourceList::Windows | SourceList::Browser)
+                && v.session.is_none()
+                && active.clone().any(|side| scene.layers[i].shown(side))
         }) {
             Some("Reconnect or hide missing layers in Sources before streaming.")
-        } else if !scene.layers.iter().any(|layer| layer.visible) {
-            Some("This scene is empty. Add or show a layer in Sources.")
+        } else if active.any(|side| !scene.layers.iter().any(|layer| layer.shown(side))) {
+            Some("An enabled canvas is empty. Add or show a layer in Sources.")
         } else {
             None
         };

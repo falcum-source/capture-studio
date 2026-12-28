@@ -196,7 +196,7 @@ fn browser_requires_a_web_address_and_cancel_keeps_the_current_source() {
         ui.action(Action::Apply, " http://localhost:8000/ "),
         Effect::OpenBrowser
     );
-    assert!(ui.doc.scene().app_audio().is_some());
+    assert!(ui.doc.app_audio().is_some());
 }
 
 #[test]
@@ -250,6 +250,8 @@ fn horizontal_is_always_present_and_portrait_has_its_own_positions() {
     ui.open(Page::AddText);
     ui.action(Action::Apply, "Live from the studio");
     ui.action(Action::Layout(true), "");
+    ui.action(Action::CanvasSide(1), "");
+    ui.action(Action::LinkHorizontal(0), "");
     ui.render(&mut canvas);
     let [wide, tall] = ui.stages;
     assert!((wide.w / wide.h - 16. / 9.).abs() < 0.0001);
@@ -566,6 +568,8 @@ fn gpu_editor_keeps_both_canvases_clear_for_video_and_the_source_control_accessi
         );
         ui.open(Page::AddText);
         ui.action(Action::Apply, "Overlay");
+        ui.action(Action::CanvasSide(1), "");
+        ui.action(Action::LinkHorizontal(0), "");
         ui.render(&mut canvas);
         for side in 0..=1 {
             let r = ui.layer_frames[side][0].visible;
@@ -1919,7 +1923,7 @@ fn audience_sources_are_independent_editable_scene_layers() {
     assert!(ui.overlay(false).unwrap().is_none());
     assert!(matches!(
         ui.artwork(720, 1280, false).unwrap().as_slice(),
-        [Artwork::Video(2, _)]
+        [Artwork::Video(2, _, _)]
     ));
     assert!(ui.doc.audience_options().chat && ui.doc.audience_options().alerts);
     ui.doc.add_layer(Source::Text("Logo".into()));
@@ -1928,13 +1932,20 @@ fn audience_sources_are_independent_editable_scene_layers() {
     assert_eq!(ui.doc.scene().layers, restored.scene().layers);
     for (w, h) in [(720, 1280), (1280, 720)] {
         let artwork = ui.artwork(w, h, true).unwrap();
+        if w < h {
+            assert!(matches!(
+                artwork.as_slice(),
+                [Artwork::Video(3, _, _), Artwork::Static(_)]
+            ));
+            continue;
+        }
         assert!(matches!(
             artwork.as_slice(),
             [
-                Artwork::Video(3, _),
-                Artwork::Live(Feed::Chat, _),
+                Artwork::Video(3, _, _),
+                Artwork::Live(Feed::Chat, _, _),
                 Artwork::Static(_),
-                Artwork::Live(Feed::Alerts, _)
+                Artwork::Live(Feed::Alerts, _, _)
             ]
         ));
     }
@@ -2219,7 +2230,7 @@ fn multistream_starts_on_the_current_canvas_and_preserves_the_composed_scene() {
         let side = usize::from(q.width < q.height);
         assert_eq!(group.slots, [1 - side]);
         let layers = ui.artwork(q.width, q.height, true).unwrap();
-        let [Artwork::Video(3, display), Artwork::Video(2, camera), Artwork::Static(_)] =
+        let [Artwork::Video(3, display, _), Artwork::Video(2, camera, _), Artwork::Static(_)] =
             layers.as_slice()
         else {
             panic!("expected display, camera and overlay in canvas order")

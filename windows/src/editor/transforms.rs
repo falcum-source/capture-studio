@@ -87,14 +87,16 @@ impl Editor {
         } else if self.in_source_list(panel, x, y) {
             let row = ((y - self.source_rows.y) / LIST_ROW) as usize;
             let index = row + self.source_offset;
-            (row < self.rows && index < layers.len()).then_some(index)
+            (row < self.rows)
+                .then(|| self.doc.scene().order(self.side).nth(index))
+                .flatten()
         } else if preview {
             match self.hit(x, y) {
                 Some(Action::Select(id)) => Some(id.index()),
                 Some(Action::Resize(_)) => self.selected.map(SourceId::index),
                 _ => side.and_then(|side| {
-                    layers.iter().enumerate().position(|(i, layer)| {
-                        layer.visible
+                    self.doc.scene().order(side).find(|&i| {
+                        layers[i].shown(side)
                             && self.layer_frames[side]
                                 .get(i)
                                 .is_some_and(|f| f.visible.contains(x, y))
@@ -107,7 +109,7 @@ impl Editor {
         if let Some(i) = source {
             let id = layers[i].id(i);
             if let Some(side) = side {
-                self.side = side;
+                self.choose_canvas(side);
             }
             if !self.is_selected(i) {
                 self.select_source(id);
@@ -130,7 +132,7 @@ impl Editor {
             .layers
             .iter()
             .enumerate()
-            .filter(|(i, l)| self.is_selected(*i) && l.visible && !l.locked)
+            .filter(|(i, l)| self.is_selected(*i) && l.shown(self.side) && !l.row(self.side).locked)
     }
 
     pub fn can_transform(&self, command: TransformCommand) -> bool {
@@ -265,7 +267,7 @@ impl Editor {
                     _ => Placement::overlay(
                         layers[i + 1..]
                             .iter()
-                            .filter(|l| l.video().is_none())
+                            .filter(|l| l.on(side) && l.video().is_none())
                             .count(),
                     )[side],
                 },
