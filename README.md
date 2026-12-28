@@ -20,6 +20,12 @@ Before capture, drag an unlocked source by its name in **Sources**. Release when
 
 Hold near the top or bottom of a long list to scroll. Press **Esc** or drop outside the list to cancel. You can also use **⋯ → Move forward** or **Move backward** to move one row at a time.
 
+## Preview controls
+
+The preview starts on and stays visible while you record, stream or run the replay buffer. The top bar shows the elapsed time and bitrate during capture.
+
+Right-click anywhere in the preview and choose **Disable Preview**. The picture stops updating and the controls stay in place. Click the centered **Enable Preview** button or right-click the same area and choose **Enable Preview**. The choice applies to both canvases and is saved across restarts. Recording, streaming and replay continue either way.
+
 ## Move, resize and crop a source
 
 With the preview on, click a layer in **Sources** or on the canvas. The three dots beside a video layer open **Change source**, which changes only that input and keeps its position and crop.
@@ -37,7 +43,7 @@ Each scene saves separate wide and vertical layouts. Recordings, replays and str
 2. Use **Add source → Display capture**, then add **Webcam → Cam Link 4K** or another camera. Check that the display stays visible and both rows appear. Add text over the camera, then drag the text row below the camera in **Sources**. The camera should cover the overlapping text. The lock prevents movement. The eye hides that layer in the preview, recording, replay and stream, including during capture.
 3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
 4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
-5. Both canvases use the same source list. Turning off **Settings → Preview → Show editor preview** reclaims the canvas area. Recording and streaming still use the visible layers. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
+5. Both canvases use the same source list. Start a short recording. Disable the preview from its right-click menu and turn it back on with the button. Repeat using the menu to enable it. Check the saved video for continuous motion. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
 6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes with up to 8 video layers and 8 overlays per scene. The number of simultaneous inputs your GPU can blend may be lower. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
 
 ## Video sources
@@ -79,7 +85,7 @@ Before capture, the studio opens only enabled inputs for metering. Windows may s
 
 **Performance** shows the last preview session. Keep both windows visible and play moving content for 10 seconds focused and 10 seconds with another window active. Check whether the polling rate is close to 60 Hz. New frames per second can be lower for static content. Missed counts skipped clock deadlines, max is the longest poll gap and the last number is average CPU time from polling through submission for changed cursor visuals. This excludes display scanout and system input delay. Save a text report for comparison. Recording and streaming run on a separate clock.
 
-Menus appear above the live picture on both canvases. The preview keeps updating while Settings, Chat or Events are open, even when another app takes focus. **Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. Minimizing, recording, buffering or streaming still stops the preview. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
+Menus appear above the live picture on both canvases. The preview keeps updating while Settings, Chat or Events are open, even when another app takes focus. **Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. During capture, both canvases share the active sources and follow their frame rates. Minimizing pauses the preview until you restore the window. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
 
 Windows can switch to a protected desktop for an administrator prompt. Display capture may freeze or go black while the prompt is open. After you approve or cancel it, Capture Studio reconnects to the same monitor. To check recovery, move a window across the display and watch both canvases. You can also make a short test recording and check that motion resumes after the prompt.
 
@@ -162,7 +168,7 @@ For a file made with an earlier Capture Studio build, open **Settings → Replay
 3. Save settings, check the scene on each canvas, then click **Start streaming** when ready to publish. The live screen shows the combined upload rate of connected outputs. If the count drops to zero, upload reads zero even while recording or replay continues. **Performance** shows the local encoder rate separately. Windows checks for missing keys, changed custom endpoints and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
 4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to finish all outputs and save the local recording if enabled.
 
-If a stream stops, check the service and output number on the canvas or open **Performance**. A DNS, network or TLS error happens before publishing. Check the connection, server address and PC clock. For **Publish rejected**, check live access and paste only the current stream key in **Settings → Multistream**. The report excludes server URLs, keys and server response text.
+If a stream stops, check the service and output number in the status bar or open **Performance**. A DNS, network or TLS error happens before publishing. Check the connection, server address and PC clock. For **Publish rejected**, check live access and paste only the current stream key in **Settings → Multistream**. The report excludes server URLs, keys and server response text.
 
 The local streaming test uses three FFmpeg listeners on loopback. Run `cargo test --locked --test record -- --include-ignored --nocapture` with FFmpeg and ffprobe. On a Unix development host with OpenSSL, `cargo test --locked --lib encrypted_publish -- --ignored` also tests certificate rejection, the protected handshake, metadata and media delivery. None of these tests contact a streaming platform.
 

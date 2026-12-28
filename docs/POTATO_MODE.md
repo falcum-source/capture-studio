@@ -13,11 +13,13 @@ devices the defaults are simply lower.
    the CPU, no Dart in the frame path.
 4. **The replay buffer lives on disk**, never in RAM: keyframe-aligned pieces of about 4 s, the old ones deleted.
    Check free space before starting.
-5. **No live preview while capturing** (a static "LIVE" screen with the time and bitrate). Showing the capture costs
-   a second decode or a GPU copy.
+5. **Share live capture inputs on Windows.** The preview stays on by default. Share one reusable GPU snapshot
+   per visible input across both canvases, skip busy frames and stop preview copies when disabled or minimized.
+   Never open an extra camera, display reader, decoder or encoder for the live preview. On mobile keep the
+   static status screen during capture.
 6. **Pause editor animation when minimized.** On Windows the visible preview and active mixer meters
    share a 60 Hz timer on every tier, even when another app has focus. Video stays on the GPU. A meter
-   change redraws just its bar. The dB label follows the volume slider. Hide the preview to reduce GPU work. Status, Chat and Events
+   change redraws just its bar. The dB label follows the volume slider. Disable the preview to reduce GPU work. Status, Chat and Events
    check for changes at most once per second in the background. Capture uses its own clock.
 7. **Bounded queues everywhere.** If the network falls behind, drop non-key frames and lower the bitrate. Never let
    memory grow.

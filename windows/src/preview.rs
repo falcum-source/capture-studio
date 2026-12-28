@@ -1,6 +1,7 @@
-//! Visible idle editor, including when another app has focus. Each captured GPU surface feeds both canvases.
+//! Visible studio, including when another app has focus. Each captured GPU surface feeds both canvases.
 //! A changing screen commits a DirectComposition surface, never a WM_PAINT.
 //! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
+mod feed;
 use crate::screen::{CursorMode, Plan, Screen, Target, Track};
 use capture_studio::{
     draw::{Canvas, Rect},
@@ -8,6 +9,8 @@ use capture_studio::{
     studio::Layer,
     ui::PreviewOverlay,
 };
+pub use feed::Feed;
+use std::sync::{atomic::Ordering::Relaxed, Arc};
 use std::time::{Duration, Instant};
 use windows::{
     core::{Interface, Result},
@@ -30,7 +33,7 @@ struct Layout {
     accent: usize,
     layers: Vec<Layer>,
     selected: u16,
-    simulation_frame: u64,
+    overlay_frame: u64,
     side: usize,
     scale: f32,
 }
@@ -48,7 +51,26 @@ struct PointerState {
     revision: u64,
 }
 
+impl From<&crate::screen::Pointer> for PointerState {
+    fn from(pointer: &crate::screen::Pointer) -> Self {
+        Self {
+            x: pointer.x,
+            y: pointer.y,
+            buffer: pointer.sprite.pixels.as_ptr() as usize,
+            revision: pointer.sprite.revision,
+        }
+    }
+}
+
+impl PointerState {
+    fn same_image(self, other: Self) -> bool {
+        self.buffer == other.buffer && self.revision == other.revision
+    }
+}
+
 pub struct Preview {
+    feed: Option<Arc<Feed>>,
+    live_frame: u64,
     device: IDCompositionDevice,
     target: IDCompositionTarget,
     root: IDCompositionVisual,
@@ -106,13 +128,23 @@ unsafe fn update(
 }
 
 impl Preview {
-    pub fn open(h: HWND, plan: &Plan, fps: u32, show_cursor: bool, lines: u32) -> Result<Self> {
+    pub fn open(
+        h: HWND,
+        plan: &Plan,
+        fps: u32,
+        show_cursor: bool,
+        lines: u32,
+        feed: Option<Arc<Feed>>,
+    ) -> Result<Self> {
         unsafe {
             let monitor = plan
                 .targets
                 .iter()
                 .find(|(_, t)| t.kind() == capture_studio::editor::SourceList::Displays);
-            let dev = Screen::preview_device(monitor.map_or(&Target::default(), |(_, t)| t))?;
+            let dev = match &feed {
+                Some(feed) => feed.device.get().ok_or(E_FAIL)?.clone(),
+                None => Screen::preview_device(monitor.map_or(&Target::default(), |(_, t)| t))?,
+            };
             let device: IDCompositionDevice =
                 DCompositionCreateDevice(&dev.cast::<IDXGIDevice>()?)?;
             let context = dev.GetImmediateContext()?;
@@ -124,7 +156,12 @@ impl Preview {
             } else {
                 CursorMode::Hidden
             };
+            if let Some(feed) = &feed {
+                feed.enabled.store(true, Relaxed);
+            }
             Ok(Self {
+                feed,
+                live_frame: 0,
                 device,
                 context,
                 root,
@@ -141,8 +178,21 @@ impl Preview {
         }
     }
 
+    pub fn release_inputs(&mut self) {
+        // Keep the composed image on screen until the recording device is ready.
+        for track in &mut self.tracks {
+            track.value.screen = None;
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.feed.is_some()
+    }
+
     pub fn retry_failed(&mut self) {
-        self.tracks.retain(|t| t.value.screen.is_some());
+        if !self.is_live() {
+            self.tracks.retain(|t| t.value.screen.is_some());
+        }
     }
 
     pub fn sync(&mut self, plan: Plan, ui: &mut Editor) {
@@ -166,9 +216,14 @@ impl Preview {
                 pointer: None,
                 opened: Instant::now(),
             };
-            picture.open(dev, target, fps, cursor);
+            if self.feed.is_none() {
+                picture.open(dev, target, fps, cursor);
+            }
             picture
         });
+        if let Some(feed) = &self.feed {
+            feed.subscribe(self.tracks.iter().map(|t| t.target.clone()));
+        }
         for track in &self.tracks {
             for &i in &track.layers {
                 ui.video_status[i] = track.value.status;
@@ -185,43 +240,76 @@ impl Preview {
         let mut moved = false;
         let mut lines = 0;
         let mut source = "Scene";
-        for track in &mut self.tracks {
+        let mut frames = match &self.feed {
+            Some(feed) => match feed.frames.try_lock() {
+                Ok(frames) => Some(frames),
+                Err(_) => return Ok(false),
+            },
+            None => None,
+        };
+        for (index, track) in self.tracks.iter_mut().enumerate() {
             let picture = &mut track.value;
             let previous = picture.status;
-            if picture.screen.is_none() {
-                let Some(&delay) = [400, 1200, 3000].get(picture.retries) else {
-                    continue;
-                };
-                if picture.opened.elapsed() < Duration::from_millis(delay) {
-                    continue;
-                }
-                picture.retries += 1;
-                picture.open(&self.dev, &track.target, self.fps, self.cursor);
-            }
-            if picture.screen.is_some() {
+            if let Some(frames) = frames.as_mut() {
+                let frame = &mut frames[index];
                 let pointer = picture.pointer;
-                match picture.present() {
-                    Ok(resize) => {
-                        let screen = picture.screen.as_mut().unwrap();
-                        updated |= screen.presented();
-                        moved |= pointer != picture.pointer;
-                        source = screen.backend();
-                        lines = lines.max(
-                            picture
-                                .scaler
-                                .as_ref()
-                                .map_or(screen.size.Height, |s| s.size.Height),
-                        );
-                        screen.release_preview();
-                        if resize {
-                            picture.status = VideoStatus::Ready(
-                                screen.size.Width as f32 / screen.size.Height as f32,
-                            );
-                            picture.retries = 0;
-                            redraw = true;
-                        }
+                if frame.failed {
+                    picture.failed(E_FAIL.0);
+                } else if let Some(src) = &frame.texture {
+                    if std::mem::take(&mut frame.updated) || picture.frame.is_none() {
+                        redraw |= picture.copy_frame(src, frame.size, frame.camera)?;
+                        picture.status =
+                            VideoStatus::Ready(frame.size.Width as f32 / frame.size.Height as f32);
+                        updated = true;
                     }
-                    Err(e) => picture.failed(e.code().0),
+                    unsafe {
+                        picture.move_pointer(Some(frame))?;
+                    }
+                    moved |= pointer != picture.pointer;
+                    source = "Capture";
+                    lines = lines.max(
+                        picture
+                            .scaler
+                            .as_ref()
+                            .map_or(frame.size.Height, |s| s.size.Height),
+                    );
+                }
+            } else {
+                if picture.screen.is_none() {
+                    let Some(&delay) = [400, 1200, 3000].get(picture.retries) else {
+                        continue;
+                    };
+                    if picture.opened.elapsed() < Duration::from_millis(delay) {
+                        continue;
+                    }
+                    picture.retries += 1;
+                    picture.open(&self.dev, &track.target, self.fps, self.cursor);
+                }
+                if picture.screen.is_some() {
+                    let pointer = picture.pointer;
+                    match picture.present() {
+                        Ok(resize) => {
+                            let screen = picture.screen.as_mut().unwrap();
+                            updated |= screen.presented();
+                            moved |= pointer != picture.pointer;
+                            source = screen.backend();
+                            lines = lines.max(
+                                picture
+                                    .scaler
+                                    .as_ref()
+                                    .map_or(screen.size.Height, |s| s.size.Height),
+                            );
+                            screen.release_preview();
+                            if resize {
+                                picture.status = VideoStatus::Ready(
+                                    screen.size.Width as f32 / screen.size.Height as f32,
+                                );
+                                picture.retries = 0;
+                                redraw = true;
+                            }
+                        }
+                        Err(e) => picture.failed(e.code().0),
+                    }
                 }
             }
             if picture.status != previous {
@@ -231,9 +319,20 @@ impl Preview {
                 redraw = true;
             }
         }
+        drop(frames);
         if redraw {
             self.layout = None;
-        } else if updated || moved {
+        }
+        if let Some(feed) = &self.feed {
+            if let Ok(tiles) = feed.tiles.try_lock() {
+                if ui.live_tiles.as_ref().map(Arc::as_ptr) != tiles.as_ref().map(Arc::as_ptr) {
+                    ui.live_tiles.clone_from(&tiles);
+                    self.live_frame = self.live_frame.wrapping_add(1);
+                    redraw = true;
+                }
+            }
+        }
+        if !redraw && (updated || moved) {
             unsafe {
                 self.device.Commit()?;
             }
@@ -298,14 +397,22 @@ impl Picture {
         if !screen.presented() {
             if self.frame.is_some() {
                 unsafe {
-                    self.move_pointer()?;
+                    self.move_pointer(None)?;
                 }
             }
             return Ok(false);
         }
-        let src = screen.texture.as_ref().ok_or(E_FAIL)?;
+        let src = screen.texture.as_ref().ok_or(E_FAIL)?.clone();
         let size = screen.size;
         let yuv = screen.video_device();
+        let resize = self.copy_frame(&src, size, yuv)?;
+        unsafe {
+            self.move_pointer(None)?;
+        }
+        Ok(resize)
+    }
+
+    fn copy_frame(&mut self, src: &ID3D11Texture2D, size: SizeInt32, yuv: bool) -> Result<bool> {
         let mut resize = self.frame.as_ref().is_none_or(|(_, s)| *s != size);
         unsafe {
             if resize {
@@ -351,18 +458,20 @@ impl Picture {
                         .CopySubresourceRegion(to, sub, x, y, 0, src, 0, None)
                 })?;
             }
-            if !resize {
-                self.move_pointer()?;
-            }
         }
         Ok(resize)
     }
 
-    unsafe fn move_pointer(&mut self) -> Result<()> {
-        let Some(screen) = &self.screen else {
-            return Ok(());
+    unsafe fn move_pointer(&mut self, live: Option<&feed::Frame>) -> Result<()> {
+        let cursor = match live {
+            Some(frame) => frame.pointer.zip(frame.sprite.as_ref()),
+            None => self
+                .screen
+                .as_ref()
+                .and_then(Screen::pointer)
+                .map(|p| (PointerState::from(p), &p.sprite)),
         };
-        let Some(pointer) = screen.pointer() else {
+        let Some((next, sprite)) = cursor else {
             if self.pointer.take().is_some() {
                 for cursor in &self.cursors {
                     cursor.visual.SetContent(None)?;
@@ -370,19 +479,10 @@ impl Picture {
             }
             return Ok(());
         };
-        let sprite = &pointer.sprite;
-        let next = PointerState {
-            x: pointer.x,
-            y: pointer.y,
-            buffer: sprite.pixels.as_ptr() as usize,
-            revision: sprite.revision,
-        };
         if self.pointer == Some(next) {
             return Ok(());
         }
-        let upload = self
-            .pointer
-            .is_none_or(|p| p.buffer != next.buffer || p.revision != next.revision);
+        let upload = self.pointer.is_none_or(|p| !p.same_image(next));
         let (w, h) = (sprite.width, sprite.height);
         if self
             .pointer_image
@@ -421,9 +521,19 @@ impl Picture {
                 );
             })?;
         }
+        self.pointer = Some(next);
+        self.position_pointer(upload)
+    }
+
+    unsafe fn position_pointer(&self, upload: bool) -> Result<()> {
+        let (Some(next), Some((image, _, _)), Some((_, size))) =
+            (self.pointer, &self.pointer_image, &self.frame)
+        else {
+            return Ok(());
+        };
         for cursor in &self.cursors {
-            let sx = cursor.dest.w / screen.size.Width as f32;
-            let sy = cursor.dest.h / screen.size.Height as f32;
+            let sx = cursor.dest.w / size.Width as f32;
+            let sy = cursor.dest.h / size.Height as f32;
             if upload {
                 cursor.visual.SetContent(image)?;
             }
@@ -436,7 +546,6 @@ impl Picture {
                 M32: cursor.dest.y + next.y as f32 * sy,
             })?;
         }
-        self.pointer = Some(next);
         Ok(())
     }
 }
@@ -495,7 +604,11 @@ impl Preview {
         let areas = ui.stages.map(|r| c.bounds_px(r));
         let accent = ui.appearance().accent;
         let layers = &ui.doc.scene().layers;
-        let simulation_frame = ui.simulation_frame();
+        let overlay_frame = if self.is_live() {
+            self.live_frame
+        } else {
+            ui.simulation_frame()
+        };
         if self.layout.as_ref().is_some_and(|s| {
             s.areas == areas
                 && s.overlays == overlays
@@ -510,7 +623,7 @@ impl Preview {
             let refresh = self
                 .layout
                 .as_ref()
-                .is_some_and(|s| s.simulation_frame != simulation_frame);
+                .is_some_and(|s| s.overlay_frame != overlay_frame);
             unsafe {
                 let mut changed = false;
                 for (area, surface) in overlays.iter().zip(&self.overlays) {
@@ -536,7 +649,7 @@ impl Preview {
                 }
             }
             if let Some(layout) = &mut self.layout {
-                layout.simulation_frame = simulation_frame;
+                layout.overlay_frame = overlay_frame;
             }
             return Ok(());
         }
@@ -545,7 +658,6 @@ impl Preview {
             self.overlays = [None, None];
             for t in &mut self.tracks {
                 t.value.cursors.clear();
-                t.value.pointer = None;
             }
             for (i, [left, top, right, bottom]) in areas.into_iter().enumerate() {
                 if right <= left || bottom <= top {
@@ -628,7 +740,7 @@ impl Preview {
                 )?;
             }
             for track in &mut self.tracks {
-                track.value.move_pointer()?;
+                track.value.position_pointer(true)?;
             }
             self.device.Commit()?;
         }
@@ -637,7 +749,7 @@ impl Preview {
             overlays,
             accent,
             layers: layers.clone(),
-            simulation_frame,
+            overlay_frame,
             selected: ui.selection(),
             side: ui.side,
             scale: c.scale,
@@ -647,6 +759,10 @@ impl Preview {
 }
 impl Drop for Preview {
     fn drop(&mut self) {
+        if let Some(feed) = &self.feed {
+            feed.enabled.store(false, Relaxed);
+            feed.subscribe(std::iter::empty());
+        }
         unsafe {
             let _ = self.target.SetRoot(None);
             let _ = self.device.Commit();

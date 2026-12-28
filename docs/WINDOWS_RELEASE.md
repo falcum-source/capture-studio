@@ -1,4 +1,4 @@
-# Capture Studio 0.1.31 for Windows
+# Capture Studio 0.1.32 for Windows
 
 - Connect Twitch and YouTube through **Streamer.bot** on the same PC. You can use chat, events and overlays without entering a Twitch client ID, YouTube watch links or a Google API key in Capture Studio.
 - Sign in to your channels in Streamer.bot and start **Servers/Clients → WebSocket Server**. In Capture Studio open **Chat → Accounts**, enter the WebSocket password if needed and choose **Save and test**. Keep Streamer.bot open while streaming.
