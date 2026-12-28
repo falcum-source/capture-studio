@@ -616,11 +616,21 @@ impl Editor {
         self.hit_in(None, x, y)
     }
     pub fn hit_in(&self, panel: Option<Panel>, x: f32, y: f32) -> Option<Action> {
-        self.hits_in(panel)
+        use crate::audience::Command::{NameDismiss, NameMenu, NamePick};
+        let hit = self
+            .hits_in(panel)
             .iter()
             .rev()
             .find(|h| h.area.contains(x, y))
-            .map(|h| h.action)
+            .map(|h| h.action);
+        // Consume outside clicks before they reach a colour picker or Reset.
+        if panel.is_none()
+            && self.audience.name_menu.is_some()
+            && !matches!(hit, Some(Action::Audience(NameMenu(_) | NamePick(..))))
+        {
+            return Some(Action::Audience(NameDismiss));
+        }
+        hit
     }
     pub fn area(&self, action: Action) -> Option<Rect> {
         self.area_in(None, action)
@@ -635,6 +645,7 @@ impl Editor {
         self.next_focus_in(None, back)
     }
     pub fn next_focus_in(&mut self, panel: Option<Panel>, back: bool) {
+        self.dismiss_name_menu();
         // The same source can have a row, two canvases and several outline
         // segments. Visit each action only once and skip pointer-only handles.
         let hits = self.hits_in(panel);
@@ -718,6 +729,7 @@ impl Editor {
             self.current_target = None;
         }
         self.audio_list = None;
+        self.audience.name_menu = None;
         self.page = page;
         if let Page::Audience(tab) = page {
             self.audience.offset = 0;
