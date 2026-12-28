@@ -531,14 +531,18 @@ impl Processor {
             }
         }
         let (source, dest) = (rect(src), rect(dst));
-        batch.push(
-            LayerView {
-                view: self.cached(texture)?,
-                source,
-                dest,
-            },
-            false,
-        );
+        let image = LayerView {
+            view: self.cached(texture)?,
+            source,
+            dest,
+        };
+        if screen.browser() {
+            // Stream zero is the opaque base. Use the same alpha-capable
+            // slots as artwork, including for a browser-only scene.
+            self.overlay(batch, image);
+            return Ok(());
+        }
+        batch.push(image, false);
         if !self.cursor_disabled {
             if let Some(p) = screen.pointer() {
                 if let (Some(tex), Some((crop, to))) = (

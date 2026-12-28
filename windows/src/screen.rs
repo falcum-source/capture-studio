@@ -119,8 +119,14 @@ use windows::{
 enum Input {
     Display(isize),
     Window(isize),
-    Video { id: String, webcam: bool },
-    Browser(GraphicsCaptureItem),
+    Video {
+        id: String,
+        webcam: bool,
+    },
+    Browser {
+        item: GraphicsCaptureItem,
+        fps: Option<u32>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -188,11 +194,11 @@ impl Target {
         }
     }
 
-    pub fn browser(host: &str, pid: u32, item: GraphicsCaptureItem) -> Self {
+    pub fn browser(label: &str, pid: u32, item: GraphicsCaptureItem, fps: Option<u32>) -> Self {
         Self {
-            name: format!("Browser · {host}"),
+            name: format!("Browser · {label}"),
             pid,
-            input: Input::Browser(item),
+            input: Input::Browser { item, fps },
         }
     }
     pub fn kind(&self) -> SourceList {
@@ -201,7 +207,7 @@ impl Target {
             Input::Window(_) => SourceList::Windows,
             Input::Video { webcam: true, .. } => SourceList::Webcams,
             Input::Video { webcam: false, .. } => SourceList::Devices,
-            Input::Browser(_) => SourceList::Browser,
+            Input::Browser { .. } => SourceList::Browser,
         }
     }
     pub fn same_source(&self, other: &Self) -> bool {
@@ -209,7 +215,7 @@ impl Target {
             (Input::Display(_), Input::Display(_)) => self.display() == other.display(),
             (Input::Window(a), Input::Window(b)) => a == b && self.pid == other.pid,
             (Input::Video { id: a, .. }, Input::Video { id: b, .. }) => a == b,
-            (Input::Browser(a), Input::Browser(b)) => a == b,
+            (Input::Browser { item: a, .. }, Input::Browser { item: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -359,7 +365,7 @@ impl Target {
         })
     }
     unsafe fn item(&self) -> Result<GraphicsCaptureItem> {
-        if let Input::Browser(item) = &self.input {
+        if let Input::Browser { item, .. } = &self.input {
             return Ok(item.clone());
         }
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
@@ -383,6 +389,7 @@ struct CaptureItem {
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    browser_fps: Option<u32>,
     requested: bool,
     pointer: Option<Pointer>,
     presented: bool,
@@ -423,11 +430,11 @@ impl CaptureItem {
             {
                 pointer = None;
             }
+            let browser = target.kind() == SourceList::Browser;
             if pointer.is_none() {
-                let _ = session.SetIsCursorCaptureEnabled(cursor != CursorMode::Hidden);
+                let _ = session.SetIsCursorCaptureEnabled(!browser && cursor != CursorMode::Hidden);
             }
-            let requested =
-                matches!(target.input, Input::Browser(_)) || request_borderless(&session);
+            let requested = browser || request_borderless(&session);
             let ready = Arc::new(AtomicBool::new(false));
             let flag = ready.clone();
             let arrived_token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
@@ -445,6 +452,10 @@ impl CaptureItem {
                 item,
                 pool,
                 session,
+                browser_fps: match target.input {
+                    Input::Browser { fps, .. } => fps,
+                    _ => None,
+                },
                 requested,
                 pointer,
                 presented: false,
@@ -463,6 +474,7 @@ impl CaptureItem {
     }
     pub fn fps(&self, fps: u32) {
         // Older Windows 10 releases use the application-side clock only.
+        let fps = self.browser_fps.map_or(fps, |limit| limit.min(fps));
         let _ = self.session.SetMinUpdateInterval(TimeSpan {
             Duration: 10_000_000 / fps as i64,
         });
@@ -622,6 +634,9 @@ impl Screen {
             },
             texture: Some(texture),
         }
+    }
+    pub fn browser(&self) -> bool {
+        self.target.kind() == SourceList::Browser
     }
     pub fn video_device(&self) -> bool {
         matches!(self.source, Source::Camera(_))

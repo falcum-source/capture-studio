@@ -171,6 +171,7 @@ thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
 const CHAT_FILE: u32 = WM_APP + 17;
 const SOURCE_SCROLL_TIMER: usize = 31;
 const MODAL_FRAME_TIMER: usize = 32;
+const BROWSER_PICK: u32 = WM_APP + 18;
 const BROWSER_READY: u32 = WM_APP + 16;
 const SOURCES_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
@@ -192,7 +193,15 @@ const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
 const PICK: u32 = WM_APP + 1;
-const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
+const FIELDS: [Field; 7] = [
+    Field::Name,
+    Field::Server,
+    Field::Key,
+    Field::BrowserWidth,
+    Field::BrowserHeight,
+    Field::BrowserFps,
+    Field::BrowserCss,
+];
 
 struct RepairJob {
     control: std::sync::Arc<Repair>,
@@ -237,15 +246,19 @@ struct Window {
     update_due: bool,
     probe: Option<std::sync::mpsc::Receiver<(Studio, Report, bool)>>,
     scale: f32,
-    fields: [HWND; 3],
+    fields: [HWND; FIELDS.len()],
     font: HFONT,
-    field_bounds: [Option<RECT>; 3],
+    field_bounds: [Option<RECT>; FIELDS.len()],
 }
 impl Window {
-    unsafe fn create_fields(h: HWND) -> Result<[HWND; 3]> {
-        let mut fields = [HWND::default(); 3];
+    unsafe fn create_fields(h: HWND) -> Result<[HWND; FIELDS.len()]> {
+        let mut fields = [HWND::default(); FIELDS.len()];
         for (i, field) in FIELDS.iter().enumerate() {
-            let style = ES_AUTOHSCROLL | if *field == Field::Key { ES_PASSWORD } else { 0 };
+            let style = match field {
+                Field::Key => ES_AUTOHSCROLL | ES_PASSWORD,
+                Field::BrowserCss => ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+                _ => ES_AUTOHSCROLL,
+            };
             let edit = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("EDIT"),
@@ -269,6 +282,9 @@ impl Window {
                     Field::Name => 80,
                     Field::Server => capture_studio::editor::URL_LIMIT + 1,
                     Field::Key => 1025,
+                    Field::BrowserWidth | Field::BrowserHeight => 5,
+                    Field::BrowserFps => 3,
+                    Field::BrowserCss => capture_studio::editor::CSS_LIMIT + 1,
                 }),
                 LPARAM(0),
             );
@@ -318,7 +334,7 @@ impl Window {
             scale: 0.,
             fields,
             font: HFONT::default(),
-            field_bounds: [None; 3],
+            field_bounds: [None; FIELDS.len()],
         })
     }
     unsafe fn create(h: HWND) -> Result<Self> {
@@ -942,7 +958,7 @@ impl Window {
         }
     }
     unsafe fn read(&self, id: Field) -> String {
-        let mut data = [0u16; capture_studio::editor::URL_LIMIT + 2];
+        let mut data = [0u16; capture_studio::editor::CSS_LIMIT + 2];
         let len = GetWindowTextW(self.fields[id as usize], &mut data);
         String::from_utf16_lossy(&data[..len as usize])
     }
@@ -1301,7 +1317,13 @@ impl Window {
             });
             let keep = active || self.ui.history_uses_session(*key);
             if let Some(view) = browser.as_mut().filter(|_| keep) {
-                view.set_active(active);
+                let visible = self
+                    .ui
+                    .doc
+                    .scene()
+                    .visible_videos()
+                    .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key));
+                view.sync(active, visible);
             }
             keep
         });
@@ -1538,6 +1560,12 @@ impl Window {
             return;
         }
         let input = if a == Action::Apply {
+            if old_page == Page::Browser {
+                self.ui.browser.width = self.read(Field::BrowserWidth);
+                self.ui.browser.height = self.read(Field::BrowserHeight);
+                self.ui.browser.fps = self.read(Field::BrowserFps);
+                self.ui.browser.css = self.read(Field::BrowserCss);
+            }
             self.read(Field::Name)
         } else {
             String::new()
@@ -1593,7 +1621,17 @@ impl Window {
                 let _ = PostMessageW(self.h, OBS_PICK, WPARAM(pick as usize), LPARAM(0));
             }
             Effect::Targets(list) => self.browse(list),
+            Effect::PickBrowserFile => {
+                let _ = PostMessageW(self.h, BROWSER_PICK, WPARAM(0), LPARAM(0));
+            }
             Effect::OpenBrowser => self.open_browser(&input),
+            Effect::RefreshBrowser(id) => {
+                if let Some((_, Some(browser))) = self.sessions.get(&id) {
+                    if browser.refresh().is_err() {
+                        self.ui.notice("Couldn’t refresh the browser source.", true);
+                    }
+                }
+            }
             Effect::Target(i) => {
                 if let Some(t) = self
                     .targets
@@ -1706,6 +1744,7 @@ impl Window {
         if old_page == Page::Browser && self.ui.page != Page::Browser {
             let _ = KillTimer(self.h, BROWSER_TIMER);
             self.browser_load = None;
+            self.set(Field::BrowserCss, "");
         }
         let new_slot = self.ui.slot();
         let new_site =
@@ -1789,13 +1828,21 @@ impl Window {
                 LPARAM(0),
             );
             if browser {
-                let url = self
+                let current = self
                     .editing()
                     .and_then(|v| v.session.as_ref())
                     .and_then(|(id, _)| self.sessions.get(id))
-                    .and_then(|(_, b)| b.as_ref())
-                    .map_or("", |b| &b.url);
-                self.set(Field::Name, url);
+                    .and_then(|(_, b)| b.as_ref());
+                self.set(Field::Name, current.map_or("", |b| &b.address));
+                self.ui.browser = current.map(|b| b.options.clone()).unwrap_or_default();
+                for field in [
+                    Field::BrowserWidth,
+                    Field::BrowserHeight,
+                    Field::BrowserFps,
+                    Field::BrowserCss,
+                ] {
+                    self.set(field, &self.ui.edit_value(field));
+                }
             } else {
                 self.set(Field::Name, &self.ui.edit_value(Field::Name));
             }
@@ -1944,6 +1991,7 @@ impl Window {
                 }
                 self.redraw();
             }
+            VK_RETURN if focused == self.fields[Field::BrowserCss as usize] => return false,
             VK_RETURN if in_edit && self.ui.area(Action::Apply).is_some() => {
                 self.act(Action::Apply)
             }
@@ -2295,6 +2343,18 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         OWNER_READY=>with_window(|window|window.linked()),
         PAIRED=>with_window(|window|window.paired()),
         SOURCES_READY=>with_window(|window|window.sources_ready()),
+        BROWSER_PICK=>{
+            if let Some(path)=choose_file(h,w!("HTML pages\0*.html;*.htm\0\0"),w!("Choose a local browser source")){
+                with_window(|window|{
+                    if window.ui.page == Page::Browser && !window.ui.finding_sources {
+                        window.ui.browser.local = true;
+                        window.set(Field::Name,&path.to_string_lossy());
+                        window.ui.notice("",false);
+                        window.redraw();
+                    }
+                });
+            }
+        }
         BROWSER_READY=>with_window(|window|window.browser_ready()),
         UPDATE_READY=>with_window(|window|window.update_ready()),
         PC_READY=>with_window(|window|window.pc_ready()),

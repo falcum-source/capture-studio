@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Dialog {
     pub h: HWND,
     pub canvas: Option<Canvas>,
-    editor_fields: [HWND; 3],
+    editor_fields: [HWND; FIELDS.len()],
     visibility: WindowVisibility,
 }
 
@@ -118,7 +118,7 @@ impl Window {
             self.ui.notice("Windows couldn’t open Settings.", true);
         }
         self.scale = 0.;
-        self.field_bounds = [None; 3];
+        self.field_bounds = [None; FIELDS.len()];
         let _ = InvalidateRect(self.h, None, false);
         self.timer(GetForegroundWindow() == self.input_window());
     }
