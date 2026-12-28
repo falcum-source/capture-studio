@@ -27,7 +27,7 @@ fn editor_resizes_clamps_and_exports_transparent_frames() {
     assert!(ui.overlay(false).unwrap().is_none());
 }
 #[test]
-fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
+fn main_source_shortcuts_keep_their_filter_and_overlay_limit() {
     use capture_studio::{editor::SourceList, studio::MAX_OVERLAYS};
     for (width, height, scale) in [(920, 560, 1.), (1392, 840, 1.5)] {
         let mut ui = Editor::new(Studio::default());
@@ -41,7 +41,12 @@ fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
             ui.open(Page::AddText);
             ui.action(Action::Apply, &format!("Caption {i}"));
         }
-        for list in [SourceList::Displays, SourceList::Windows] {
+        for list in [
+            SourceList::Displays,
+            SourceList::Windows,
+            SourceList::Devices,
+            SourceList::Webcams,
+        ] {
             ui.open(Page::AddSource);
             ui.render(&mut canvas);
             assert!(ui.area(Action::Picture).is_none());
@@ -50,8 +55,7 @@ fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
             let row = ui.area(browse).unwrap();
             assert_eq!(ui.hit(row.cx(), row.cy()), Some(browse));
             assert_eq!(ui.action(browse, ""), Effect::Targets(list));
-            assert_eq!(list.accepts(0), list == SourceList::Displays);
-            assert_eq!(list.accepts(612), list == SourceList::Windows);
+            assert_eq!(list.app_audio(), list == SourceList::Windows);
             ui.source_list = list;
             ui.targets.clear();
             ui.open(Page::Targets);
@@ -61,10 +65,109 @@ fn display_and_window_shortcuts_keep_their_filter_and_overlay_limit() {
             ui.targets.push("Test".to_owned());
             ui.render(&mut canvas);
             assert!(ui.area(Action::Target(0)).is_some());
+            assert_eq!(ui.area(Action::ToggleCursor).is_none(), list.video_device());
             ui.action(Action::Close, "");
             assert_eq!(ui.doc.scene().layers.len(), MAX_OVERLAYS);
         }
+        ui.open(Page::AddSource);
+        ui.render(&mut canvas);
+        assert!(ui.area(Action::Browse(SourceList::Browser)).is_some());
     }
+}
+
+#[test]
+fn all_nine_source_rows_fit_and_are_clickable() {
+    use capture_studio::{editor::SourceList::*, studio::Feed};
+    for (w, h, scale) in [(920, 560, 1.), (1380, 840, 1.5)] {
+        let mut ui = Editor::new(Studio::default());
+        let mut c = Canvas::new(w, h, scale);
+        ui.open(Page::AddSource);
+        ui.render(&mut c);
+        let mut bottom = ui.area(Action::Close).unwrap().b();
+        for action in [
+            Action::Browse(Displays),
+            Action::Browse(Windows),
+            Action::Browse(Devices),
+            Action::Browse(Webcams),
+            Action::Browse(Browser),
+            Action::Picture,
+            Action::Open(Page::AddText),
+            Action::AddFeed(Feed::Chat),
+            Action::AddFeed(Feed::Alerts),
+        ] {
+            let row = ui.area(action).unwrap();
+            assert!(row.y >= bottom && row.b() < h as f32 / scale);
+            assert_eq!(ui.hit(row.cx(), row.cy()), Some(action));
+            assert_eq!(ui.hit(row.r() - 13., row.cy()), Some(action));
+            bottom = row.b();
+        }
+    }
+}
+
+#[test]
+fn selected_video_source_stays_visible_below_a_full_overlay_stack() {
+    use capture_studio::editor::SourceList::*;
+    let mut ui = Editor::new(Studio::default());
+    let mut c = Canvas::new(920, 560, 1.);
+    for i in 0..capture_studio::studio::MAX_OVERLAYS {
+        ui.open(Page::AddText);
+        ui.action(Action::Apply, &format!("Caption {i}"));
+    }
+    ui.render(&mut c);
+    let layers = ui.doc.scene().layers.clone();
+    for kind in [Devices, Webcams, Browser, Windows, Displays] {
+        ui.select_target(kind, "Test source");
+        ui.render(&mut c);
+        assert_eq!(ui.page, Page::Studio);
+        assert_eq!(ui.target_kind, kind);
+        assert_eq!(ui.target, "Test source");
+        assert_eq!(ui.selected, None);
+        assert_eq!(ui.doc.scene().layers, layers);
+        let row = ui.area(Action::Targets).unwrap();
+        assert_eq!(ui.hit(row.cx(), row.cy()), Some(Action::Targets));
+        let result = ui.action(Action::Targets, "");
+        if kind == Browser {
+            assert_eq!(ui.page, Page::Browser);
+        } else {
+            assert_eq!(result, Effect::Targets(kind));
+        }
+    }
+}
+
+#[test]
+fn browser_requires_a_web_address_and_cancel_keeps_the_current_source() {
+    use capture_studio::editor::{browser_url, SourceList, URL_LIMIT};
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::AddSource);
+    ui.action(Action::Browse(SourceList::Browser), "");
+    assert_eq!(ui.page, Page::Browser);
+    for invalid in [
+        "",
+        "not a URL",
+        "file:///C:/test",
+        "javascript:alert(1)",
+        "https://user:pass@example.org",
+        "https://example.org/\nabc",
+    ] {
+        assert_eq!(ui.action(Action::Apply, invalid), Effect::Redraw);
+        assert!(ui.error && !ui.finding_sources);
+    }
+    assert!(browser_url(&format!("https://example.org/{}", "a".repeat(URL_LIMIT))).is_none());
+    let url = "https://example.org/overlay?id=123#track";
+    assert_eq!(ui.action(Action::Apply, url), Effect::OpenBrowser);
+    assert_eq!(ui.action(Action::Apply, url), Effect::None);
+    ui.action(Action::Close, "");
+    assert_eq!(ui.target_kind, SourceList::Displays);
+    assert!(!ui.finding_sources);
+    assert!(!serde_json::to_string(&ui.doc).unwrap().contains(url));
+    ui.target_kind = SourceList::Browser;
+    ui.action(Action::Targets, "");
+    assert_eq!(ui.page, Page::Browser);
+    assert_eq!(
+        ui.action(Action::Apply, " http://localhost:8000/ "),
+        Effect::OpenBrowser
+    );
+    assert!(ui.target_kind.app_audio());
 }
 
 #[test]
@@ -716,19 +819,24 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
 
 #[test]
 fn target_pages_only_accept_visible_rows_and_cancel_keeps_the_active_kind() {
-    use capture_studio::editor::SourceList::{Displays, Windows};
+    use capture_studio::editor::SourceList::{Devices, Displays, Webcams, Windows};
     let mut ui = Editor::new(Studio::default());
     let mut c = Canvas::new(920, 560, 1.);
-    for (active, list) in [(Displays, Windows), (Windows, Displays)] {
+    for (active, list) in [
+        (Displays, Windows),
+        (Windows, Displays),
+        (Devices, Webcams),
+        (Webcams, Devices),
+    ] {
         ui.target_kind = active;
         assert_eq!(ui.action(Action::Targets, ""), Effect::Targets(active));
         ui.source_list = list;
         ui.open(Page::Targets);
-        ui.finding_windows = true;
+        ui.finding_sources = true;
         ui.render(&mut c);
         assert!(ui.area(Action::Browse(list)).is_none());
         ui.action(Action::Close, "");
-        assert!(!ui.finding_windows && ui.targets.is_empty());
+        assert!(!ui.finding_sources && ui.targets.is_empty());
         ui.targets = (0..14).map(|id| format!("Source {id}")).collect();
         ui.open(Page::Targets);
         let mut footer = None;

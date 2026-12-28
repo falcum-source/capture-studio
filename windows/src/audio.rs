@@ -542,9 +542,9 @@ impl Meter {
                             }
                             inputs[i] = Source::open(i == 1, &route).ok();
                         }
-                        if !inputs[i]
+                        if inputs[i]
                             .as_mut()
-                            .is_some_and(|s| s.next(&mut blocks[i]).is_ok())
+                            .is_none_or(|s| s.next(&mut blocks[i]).is_err())
                         {
                             if test {
                                 return false;

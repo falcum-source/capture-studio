@@ -266,6 +266,9 @@ impl View<'_> {
             let name = match ui.preview {
                 _ if !ui.doc.preview => "Preview off",
                 Preview::Starting => "Opening preview…",
+                Preview::Failed if ui.target_kind.video_device() => {
+                    "Check device and camera access"
+                }
                 Preview::Failed => "Preview unavailable",
                 _ => "Preview paused",
             };
@@ -289,10 +292,12 @@ impl View<'_> {
             } else if ui.doc.preview {
                 (
                     Action::Targets,
-                    if ui.target_kind == SourceList::Displays {
-                        "Change display"
-                    } else {
-                        "Change window"
+                    match ui.target_kind {
+                        SourceList::Displays => "Change display",
+                        SourceList::Windows => "Change window",
+                        SourceList::Devices => "Change device",
+                        SourceList::Webcams => "Change webcam",
+                        SourceList::Browser => "Change URL",
                     },
                 )
             } else {
@@ -573,7 +578,7 @@ impl View<'_> {
             self.c.fit_text(
                 rect(r.x + 34., y - 12., r.w - 111., 24.),
                 if i == 0 {
-                    if ui.target_kind == SourceList::Windows && !doc.desktop_for_window {
+                    if ui.target_kind.app_audio() && !doc.desktop_for_window {
                         "App audio"
                     } else if doc.desktop_output.is_empty() {
                         "Desktop audio"
@@ -999,14 +1004,12 @@ impl View<'_> {
             | Page::View
             | Page::Appearance => ("Settings", 512.),
             Targets => (
-                match ui.source_list {
-                    SourceList::Displays => "Display capture",
-                    SourceList::Windows => "Window capture",
-                },
+                ui.source_list.label(),
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 498.),
-            AddSource => ("Add source", 505.),
+            AddSource => ("Add source", 534.),
+            Browser => ("Browser", 276.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),
             SceneOptions => ("Scene options", 358.),
@@ -1926,12 +1929,40 @@ impl View<'_> {
                     v.c.text(x + 44., r.cy(), name, 14., false, ink);
                 };
             match ui.page {
+                Browser => {
+                    self.c.text(x, y + 13., "Web address", 14., true, WHITE);
+                    if ui.finding_sources {
+                        self.c
+                            .centre(mid(32., 42.), "Opening web page…", 14., false, MUTED);
+                    } else {
+                        self.field(mid(32., 42.), Field::Name);
+                        self.button(
+                            rect(right - 135., bottom - 21., 135., 40.),
+                            None,
+                            "Use web page",
+                            Action::Apply,
+                            true,
+                        );
+                    }
+                    self.c.text(
+                        x,
+                        y + 95.,
+                        "Loads a live web page as the main picture.",
+                        13.,
+                        false,
+                        MUTED,
+                    );
+                }
                 Targets => {
                     let page = ui.target_page();
-                    if ui.finding_windows {
+                    if ui.finding_sources {
                         self.c.centre(
                             mid(95., 42.),
-                            "Checking available windows…",
+                            if ui.source_list.video_device() {
+                                "Looking for video devices…"
+                            } else {
+                                "Checking available windows…"
+                            },
                             14.,
                             true,
                             MUTED,
@@ -1939,7 +1970,13 @@ impl View<'_> {
                     } else if ui.targets.is_empty() {
                         self.c.centre(
                             mid(95., 42.),
-                            "No matching sources found.",
+                            match ui.source_list {
+                                SourceList::Devices => {
+                                    "Connect a video capture device, then refresh."
+                                }
+                                SourceList::Webcams => "Connect a webcam, then refresh.",
+                                _ => "No matching sources found.",
+                            },
                             14.,
                             true,
                             WHITE,
@@ -2000,13 +2037,15 @@ impl View<'_> {
                         );
                         self.hit(row, Action::Target(id));
                     }
-                    self.switch(
-                        rect(x + 126., bottom, width - 252., 37.),
-                        "Show cursor",
-                        ui.doc.cursor,
-                        Action::ToggleCursor,
-                        true,
-                    );
+                    if !ui.source_list.video_device() {
+                        self.switch(
+                            rect(x + 126., bottom, width - 252., 37.),
+                            "Show cursor",
+                            ui.doc.cursor,
+                            Action::ToggleCursor,
+                            true,
+                        );
+                    }
                     if ui.target_offset > 0 {
                         self.button(
                             rect(x, bottom, 104., 37.),
@@ -2029,48 +2068,48 @@ impl View<'_> {
                 LiveAudio => self.audio_properties(ui, &ui.doc, x, y, width),
                 AddSource => {
                     let room = ui.doc.scene().layers.len() < MAX_OVERLAYS;
-                    for (i, (icon, label, desc, a)) in [
+                    let inputs = [
+                        (SourceList::Displays, "Choose a monitor as the main picture"),
+                        (SourceList::Windows, "Choose a game or another open app"),
+                        (SourceList::Devices, "Choose a capture card or video input"),
                         (
-                            Icon::Display,
-                            "Display capture",
-                            "Choose a monitor as the main picture",
-                            Action::Browse(SourceList::Displays),
+                            SourceList::Webcams,
+                            "Choose a built-in, USB or virtual camera",
                         ),
-                        (
-                            Icon::Window,
-                            "Window capture",
-                            "Choose a game or another open app",
-                            Action::Browse(SourceList::Windows),
-                        ),
-                        (
-                            Icon::Photo,
-                            "Picture",
-                            "Choose a PNG logo or frame",
-                            Action::Picture,
-                        ),
-                        (
-                            Icon::Text,
-                            "Text",
-                            "A caption or channel name",
-                            Action::Open(AddText),
-                        ),
-                        (
-                            Icon::Chat,
-                            Feed::Chat.label(),
-                            "Show Twitch and YouTube messages",
-                            Action::AddFeed(Feed::Chat),
-                        ),
-                        (
-                            Icon::Heart,
-                            Feed::Alerts.label(),
-                            "Show follows, subscriptions and tips",
-                            Action::AddFeed(Feed::Alerts),
-                        ),
+                        (SourceList::Browser, "Load a web page from a URL"),
                     ]
                     .into_iter()
-                    .enumerate()
+                    .map(|(list, desc)| (list.icon(), list.label(), desc, Action::Browse(list)));
+                    for (i, (icon, label, desc, a)) in inputs
+                        .chain([
+                            (
+                                Icon::Photo,
+                                "Picture",
+                                "Choose a PNG logo or frame",
+                                Action::Picture,
+                            ),
+                            (
+                                Icon::Text,
+                                "Text",
+                                "A caption or channel name",
+                                Action::Open(AddText),
+                            ),
+                            (
+                                Icon::Chat,
+                                Feed::Chat.label(),
+                                "Show Twitch and YouTube messages",
+                                Action::AddFeed(Feed::Chat),
+                            ),
+                            (
+                                Icon::Heart,
+                                Feed::Alerts.label(),
+                                "Show follows, subscriptions and tips",
+                                Action::AddFeed(Feed::Alerts),
+                            ),
+                        ])
+                        .enumerate()
                     {
-                        let row = mid(5. + i as f32 * 64., 63.);
+                        let row = mid(0. + i as f32 * 47., 46.);
                         let added =
                             matches!(a, Action::AddFeed(feed) if ui.doc.scene().has_feed(feed));
                         let room = !added && (room || matches!(a, Action::Browse(_)));
@@ -2089,14 +2128,14 @@ impl View<'_> {
                         );
                         self.c.text(
                             x + 48.,
-                            row.cy() - 10.,
+                            row.cy() - 9.,
                             label,
                             15.,
                             true,
                             if room { WHITE } else { DIM },
                         );
                         self.c
-                            .text(x + 48., row.cy() + 11., desc, 13., false, MUTED);
+                            .text(x + 48., row.cy() + 10., desc, 13., false, MUTED);
                         self.c.icon(
                             if added { Icon::Check } else { Icon::Plus },
                             right - 13.,
@@ -2108,7 +2147,7 @@ impl View<'_> {
                     if !room {
                         self.c.text(
                             x,
-                            bottom + 32.,
+                            bottom + 45.,
                             "Remove a layer before adding another.",
                             13.,
                             false,

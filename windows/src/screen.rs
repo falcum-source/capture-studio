@@ -1,7 +1,9 @@
 //! Desktop duplication for local displays, Windows.Graphics.Capture for
 //! individual windows and displays that cannot be duplicated by this GPU.
-//! Both sources leave the frame on the same D3D11 device as the consumer.
+//! Camera inputs supply NV12 and browser visuals use Windows.Graphics.Capture.
+//! All sources leave the frame on the same D3D11 device as the consumer.
 use capture_studio::editor::SourceList;
+mod camera;
 mod display;
 mod pointer;
 pub use pointer::{CursorMode, Pointer};
@@ -29,25 +31,52 @@ use windows::{
 };
 
 #[derive(Clone, Debug)]
+enum Input {
+    Display(isize),
+    Window(isize),
+    Video { id: String, webcam: bool },
+    Browser(GraphicsCaptureItem),
+}
+#[derive(Clone, Debug)]
 pub struct Target {
     pub name: String,
     pub pid: u32,
-    monitor: isize,
-    window: isize,
+    input: Input,
 }
 impl Default for Target {
     fn default() -> Self {
         Self {
             name: "Primary display".into(),
             pid: 0,
-            monitor: 0,
-            window: 0,
+            input: Input::Display(0),
         }
     }
 }
 impl Target {
+    pub fn browser(host: &str, pid: u32, item: GraphicsCaptureItem) -> Self {
+        Self {
+            name: format!("Browser · {host}"),
+            pid,
+            input: Input::Browser(item),
+        }
+    }
+    pub fn kind(&self) -> SourceList {
+        match self.input {
+            Input::Display(_) => SourceList::Displays,
+            Input::Window(_) => SourceList::Windows,
+            Input::Video { webcam: true, .. } => SourceList::Webcams,
+            Input::Video { webcam: false, .. } => SourceList::Devices,
+            Input::Browser(_) => SourceList::Browser,
+        }
+    }
     pub fn same_source(&self, other: &Self) -> bool {
-        self.pid == other.pid && self.window == other.window && self.display() == other.display()
+        match (&self.input, &other.input) {
+            (Input::Display(_), Input::Display(_)) => self.display() == other.display(),
+            (Input::Window(a), Input::Window(b)) => a == b && self.pid == other.pid,
+            (Input::Video { id: a, .. }, Input::Video { id: b, .. }) => a == b,
+            (Input::Browser(a), Input::Browser(b)) => a == b,
+            _ => false,
+        }
     }
 
     // Reject cheap, common non-sources before asking Windows to create an item.
@@ -92,8 +121,7 @@ impl Target {
         (size.Width > 0 && size.Height > 0).then_some(Self {
             name,
             pid,
-            monitor: 0,
-            window: w.0 as isize,
+            input: Input::Window(w.0 as isize),
         })
     }
 
@@ -106,9 +134,15 @@ impl Target {
                 };
                 return GetMonitorInfoW(m, &mut info).as_bool();
             }
+            if let Input::Video { ref id, .. } = self.input {
+                return camera::available(id);
+            }
+            let Input::Window(window) = self.input else {
+                return false;
+            };
             factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                 .ok()
-                .and_then(|f| Self::candidate(HWND(self.window as _), &f))
+                .and_then(|f| Self::candidate(HWND(window as _), &f))
                 .is_some_and(|t| self.same_source(&t))
         }
     }
@@ -130,7 +164,7 @@ impl Target {
                 };
                 let target = Target {
                     name: format!("{name} · {} × {}", r.right - r.left, r.bottom - r.top),
-                    monitor: m.0 as isize,
+                    input: Input::Display(m.0 as isize),
                     ..Target::default()
                 };
                 if primary {
@@ -147,6 +181,10 @@ impl Target {
         }
         unsafe {
             match list {
+                SourceList::Devices | SourceList::Webcams => {
+                    camera::choices(list == SourceList::Webcams).unwrap_or_default()
+                }
+                SourceList::Browser => Vec::new(), // Configured by URL.
                 SourceList::Displays => {
                     let mut targets = Vec::<Target>::new();
                     let _ = EnumDisplayMonitors(
@@ -176,19 +214,22 @@ impl Target {
         }
     }
     fn display(&self) -> Option<HMONITOR> {
-        if self.window != 0 {
+        let Input::Display(monitor) = self.input else {
             return None;
-        }
-        Some(if self.monitor != 0 {
-            HMONITOR(self.monitor as _)
+        };
+        Some(if monitor != 0 {
+            HMONITOR(monitor as _)
         } else {
             unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
         })
     }
     unsafe fn item(&self) -> Result<GraphicsCaptureItem> {
+        if let Input::Browser(item) = &self.input {
+            return Ok(item.clone());
+        }
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        if self.window != 0 {
-            let window = HWND(self.window as _);
+        if let Input::Window(window) = self.input {
+            let window = HWND(window as _);
             let mut pid = 0;
             GetWindowThreadProcessId(window, Some(&mut pid));
             if pid == 0 || self.pid != pid {
@@ -235,11 +276,12 @@ impl CaptureItem {
             let session = pool.CreateCaptureSession(&item)?;
             // Window capture can omit the OS pointer, especially over a static
             // window. Use one explicit plane only if Windows can disable its own.
-            let mut pointer = if target.window != 0 && cursor != CursorMode::Hidden {
-                Pointer::new(dev, cursor).ok().flatten()
-            } else {
-                None
-            };
+            let mut pointer =
+                if matches!(target.input, Input::Window(_)) && cursor != CursorMode::Hidden {
+                    Pointer::new(dev, cursor).ok().flatten()
+                } else {
+                    None
+                };
             if pointer.is_some()
                 && (session.SetIsCursorCaptureEnabled(false).is_err()
                     || session.IsCursorCaptureEnabled().unwrap_or(true))
@@ -249,7 +291,8 @@ impl CaptureItem {
             if pointer.is_none() {
                 let _ = session.SetIsCursorCaptureEnabled(cursor != CursorMode::Hidden);
             }
-            let requested = request_borderless(&session);
+            let requested =
+                matches!(target.input, Input::Browser(_)) || request_borderless(&session);
             let ready = Arc::new(AtomicBool::new(false));
             let flag = ready.clone();
             let arrived_token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
@@ -384,6 +427,7 @@ pub fn ask_permission() {
 enum Source {
     Display(display::Desktop),
     Item(CaptureItem),
+    Camera(camera::Camera),
 }
 pub struct Screen {
     source: Source,
@@ -395,11 +439,14 @@ pub struct Screen {
     pub texture: Option<ID3D11Texture2D>,
 }
 impl Screen {
+    pub fn video_device(&self) -> bool {
+        matches!(self.source, Source::Camera(_))
+    }
     pub fn backend(&self) -> &'static str {
         match &self.source {
             Source::Display(_) => "DXGI",
-            Source::Item(_) if self.target.window != 0 => "Window",
-            Source::Item(_) => "Display WGC",
+            Source::Item(_) if self.target.kind() == SourceList::Displays => "Display WGC",
+            Source::Item(_) | Source::Camera(_) => self.target.kind().label(),
         }
     }
     /// The compositor already owns a copy. Give both pool slots back to
@@ -414,7 +461,11 @@ impl Screen {
         display::preview_device(target)
     }
     pub fn open(dev: &ID3D11Device, target: &Target, fps: u32, cursor: CursorMode) -> Result<Self> {
-        let (source, size) = if let Ok(output) = display::Desktop::new(dev, target, cursor) {
+        let (source, size) = if let Input::Video { id, .. } = &target.input {
+            let camera = camera::Camera::open(dev, id, fps)?;
+            let size = camera.size;
+            (Source::Camera(camera), size)
+        } else if let Ok(output) = display::Desktop::new(dev, target, cursor) {
             let size = output.size;
             (Source::Display(output), size)
         } else {
@@ -436,6 +487,7 @@ impl Screen {
         match &self.source {
             Source::Display(display) => display.pointer.as_ref(),
             Source::Item(w) => w.pointer.as_ref(),
+            Source::Camera(_) => None,
         }
         .filter(|p| p.shown())
     }
@@ -443,6 +495,7 @@ impl Screen {
         match &self.source {
             Source::Display(display) => display.presented,
             Source::Item(w) => w.presented,
+            Source::Camera(camera) => camera.presented,
         }
     }
     pub fn fps(&mut self, fps: u32) {
@@ -459,14 +512,25 @@ impl Screen {
     }
     pub fn acquire_with_cache(&mut self, cached: bool) -> Result<bool> {
         match &mut self.source {
+            Source::Camera(camera) => {
+                let got = camera.acquire()?;
+                if got {
+                    self.size = camera.size;
+                    self.texture.clone_from(&camera.texture);
+                }
+                Ok(got)
+            }
             Source::Item(w) => {
                 let got = w.acquire()?;
                 self.size = w.size;
                 self.texture.clone_from(&w.texture);
                 w.presented = got;
-                let moved = w.pointer.as_mut().is_some_and(|p| {
-                    p.track_window(HWND(self.target.window as _), self.size, &self.device)
-                });
+                let moved = match (&mut w.pointer, &self.target.input) {
+                    (Some(p), Input::Window(hwnd)) => {
+                        p.track_window(HWND(*hwnd as _), self.size, &self.device)
+                    }
+                    _ => false,
+                };
                 Ok(got || (moved && (cached || self.texture.is_some())))
             }
             Source::Display(d) => {

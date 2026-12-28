@@ -4,7 +4,7 @@
 
 The Windows app lives on `origin/windows-stable` in `falcum-source/capture-studio`. Fetch the latest branch before editing. If the checkout starts on `main`, use a separate worktree based on `origin/windows-stable`. Preserve existing changes.
 
-For every completed Windows app change, publish a tested stable GitHub Release by default so installed copies receive the change through the built-in updater. Skip publishing for documentation-only work or when the user asks to keep the change local.
+Always publish a tested stable GitHub Release for every completed Windows app change so installed copies receive it through the built-in updater. The repository owner has explicitly authorized this recurring action. Once the required checks pass, publish and verify the update without asking for confirmation again. Skip publishing for documentation-only work or when the user asks to keep the change local.
 
 1. Check the current Windows version, GitHub releases, tags and any pending stable runs. Choose an unused version newer than all published and pending builds. Normally increment the patch number. Update `windows/Cargo.toml`, the Capture Studio entry in `windows/Cargo.lock` and `docs/WINDOWS_RELEASE.md`. Keep `README.md` in sync with `docs/STUDIO.md`.
 2. Run `python3 tools/test-windows-release.py`. In `windows/`, run `cargo fmt --all -- --check`, `cargo test --locked`, `cargo clippy --locked --target <target> --all-targets -- -D warnings` and `cargo build --locked --release --target <target>`. Use `x86_64-pc-windows-msvc` on Windows or `x86_64-pc-windows-gnu` with a configured cross-toolchain. Fix failures before shipping.

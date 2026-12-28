@@ -181,16 +181,29 @@ impl Preview {
         }
         let src = screen.texture.as_ref().ok_or(E_FAIL)?;
         let size = screen.size;
+        let nv12 = screen.video_device();
         let mut resize = self.frame.as_ref().is_none_or(|(_, s)| *s != size);
         unsafe {
             if resize {
-                self.scaler = if self.lines > 0 && self.lines < size.Height as u32 {
+                self.scaler = if nv12 {
+                    // A camera's NV12 texture must be converted to BGRA even at native size.
+                    let height = size.Height as u32;
+                    let lines = if self.lines == 0 {
+                        height
+                    } else {
+                        height.min(self.lines)
+                    };
+                    Some(Scaler::new(&self.context, size, lines)?)
+                } else if self.lines > 0 && self.lines < size.Height as u32 {
                     Scaler::new(&self.context, size, self.lines).ok()
                 } else {
                     None
                 };
             }
             if self.scaler.as_ref().is_some_and(|s| s.scale(src).is_err()) {
+                if nv12 {
+                    return Err(E_FAIL.into());
+                }
                 // Older GPUs can reject RGB-to-RGB scaling. Retry at native resolution.
                 self.lines = 0;
                 self.scaler = None;

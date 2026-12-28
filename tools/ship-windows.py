@@ -75,6 +75,7 @@ def package(binary, work):
     with zipfile.ZipFile(archive, "w") as z:
         # Fixed metadata keeps a retried upload of the same artifact identical.
         for path, name in [(exe, "capture-studio.exe"), (Path("windows/assets/OFL.txt"), "OFL.txt"),
+                           (Path("windows/assets/WebView2.txt"), "WebView2.txt"),
                            (Path("native/rnnoise2/COPYING"), "RNNoise2.txt"),
                            (Path("reference/destinova/audio/rnnoise/COPYING"), "RNNoise.txt"),
                            (Path("docs/STUDIO.md"), "STUDIO.md")]:

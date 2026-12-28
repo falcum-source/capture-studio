@@ -379,6 +379,8 @@ pub enum Icon {
     Close,
     Display,
     Window,
+    CaptureCard,
+    Browser,
     Mobile,
     Layers,
     Photo,
@@ -501,6 +503,21 @@ impl Canvas {
                 l!(2, 4, 22, 4, 22, 20, 2, 20, 2, 4);
                 l!(2, 9, 22, 9);
                 l!(17, 6.5, 19, 6.5);
+            }
+            CaptureCard => {
+                l!(2, 5, 22, 5, 22, 17, 2, 17, 2, 5);
+                l!(6, 17, 6, 20, 15, 20, 15, 17);
+                l!(6, 11, 12, 11);
+                l!(9, 8, 12, 11, 9, 14);
+                self.dot(x + s * 18., cy - s, s * 1.4, c);
+            }
+            Browser => {
+                p.push_circle(cx, cy, 10. * s);
+                p.push_oval(
+                    tiny_skia::Rect::from_xywh(cx - 4.5 * s, cy - 10. * s, 9. * s, 20. * s)
+                        .unwrap(),
+                );
+                l!(2, 12, 22, 12);
             }
             Mobile => {
                 l!(6, 4, 8, 2, 16, 2, 18, 4, 18, 20, 16, 22, 8, 22, 6, 20, 6, 4);

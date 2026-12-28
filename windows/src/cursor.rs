@@ -47,7 +47,7 @@ impl Sprite {
         let height = if mono { rows / 2 } else { rows };
         if !(1..=EDGE).contains(&width)
             || !(1..=EDGE).contains(&height)
-            || (mono && rows % 2 != 0)
+            || (mono && !rows.is_multiple_of(2))
             || pitch < if mono { width.div_ceil(8) } else { width * 4 }
             || pitch.saturating_mul(rows) > data.len()
         {

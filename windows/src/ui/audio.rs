@@ -136,7 +136,7 @@ impl View<'_> {
         let on = if mic { doc.mic } else { doc.device };
         let row = |dy| rect(x, y + dy, w, 36.);
         let field = |dy| rect(x + 164., y + dy, w - 164., 36.);
-        let window = ui.target_kind == SourceList::Windows;
+        let window = ui.target_kind.app_audio();
         self.segments(
             row(0.),
             &["Desktop / app", "Microphone"],

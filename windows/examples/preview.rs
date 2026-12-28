@@ -29,6 +29,9 @@ fn main() {
         ("keys", 1150, 720, Page::Keys),
         ("scene-icon", 1150, 720, Page::SceneKeys(0)),
         ("sources", 1280, 800, Page::AddSource),
+        ("sources-compact", 920, 560, Page::AddSource),
+        ("webcam", 920, 560, Page::Targets),
+        ("browser", 920, 560, Page::Browser),
         ("vertical", 1180, 720, Page::Studio),
         ("overlays", 1180, 720, Page::Studio),
         (
@@ -127,6 +130,10 @@ fn main() {
             }
         }
         ui.open(page);
+        if name == "webcam" {
+            ui.source_list = capture_studio::editor::SourceList::Webcams;
+            ui.targets = vec!["Integrated camera".into(), "USB camera".into()];
+        }
         if matches!(name, "mic" | "devices") {
             ui.audio_tab = 1;
             ui.microphones = vec![

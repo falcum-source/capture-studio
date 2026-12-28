@@ -107,7 +107,7 @@ pub struct Scene {
     #[serde(default)]
     pub icon: usize,
     pub name: String,
-    /// Frontmost first. The captured display is always the base layer.
+    /// Frontmost first. The selected video source is always the base layer.
     pub layers: Vec<Layer>,
 }
 impl Scene {

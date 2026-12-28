@@ -32,6 +32,10 @@ pub(super) fn preview_device(target: &Target) -> Result<ID3D11Device> {
         let factory = CreateDXGIFactory1::<IDXGIFactory1>()?;
         let mut fallback = None;
         let display = target.display();
+        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if target.kind().video_device() {
+            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        }
         for index in 0..32 {
             let Ok(adapter) = factory.EnumAdapters1(index) else {
                 break;
@@ -46,20 +50,20 @@ pub(super) fn preview_device(target: &Target) -> Result<ID3D11Device> {
                 fallback.get_or_insert(adapter);
                 continue;
             }
-            if let Ok(device) = device(&adapter) {
+            if let Ok(device) = device(&adapter, flags) {
                 return Ok(device);
             }
         }
-        device(&fallback.ok_or(E_NOINTERFACE)?)
+        device(&fallback.ok_or(E_NOINTERFACE)?, flags)
     }
 }
-unsafe fn device(adapter: &IDXGIAdapter1) -> Result<ID3D11Device> {
+unsafe fn device(adapter: &IDXGIAdapter1, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
     let mut dev = None;
     D3D11CreateDevice(
         adapter,
         D3D_DRIVER_TYPE_UNKNOWN,
         HMODULE::default(),
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        flags,
         None,
         D3D11_SDK_VERSION,
         Some(&mut dev),

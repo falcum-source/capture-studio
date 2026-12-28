@@ -7,6 +7,7 @@ pub enum Page {
     Studio,
     Menu(usize),
     Targets,
+    Browser,
     Obs(crate::obs::Tab),
     LiveAudio,
     Performance,
@@ -35,21 +36,50 @@ pub enum Page {
 pub enum SourceList {
     Displays,
     Windows,
+    Devices,
+    Webcams,
+    Browser,
 }
 pub const TARGET_PAGE_SIZE: usize = 6;
 impl SourceList {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Displays => "Display capture",
+            Self::Windows => "Window capture",
+            Self::Devices => "Device capture",
+            Self::Webcams => "Webcam",
+            Self::Browser => "Browser",
+        }
+    }
     pub fn icon(self) -> Icon {
         match self {
             Self::Displays => Icon::Display,
             Self::Windows => Icon::Window,
+            Self::Devices => Icon::CaptureCard,
+            Self::Webcams => Icon::Camera,
+            Self::Browser => Icon::Browser,
         }
     }
-    pub fn accepts(self, pid: u32) -> bool {
-        match self {
-            Self::Displays => pid == 0,
-            Self::Windows => pid != 0,
-        }
+    pub fn video_device(self) -> bool {
+        matches!(self, Self::Devices | Self::Webcams)
     }
+    pub fn app_audio(self) -> bool {
+        matches!(self, Self::Windows | Self::Browser)
+    }
+}
+
+pub const URL_LIMIT: usize = 2048;
+pub fn browser_url(input: &str) -> Option<url::Url> {
+    let input = input.trim();
+    if input.encode_utf16().count() > URL_LIMIT || input.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -164,6 +194,7 @@ pub enum Effect {
     Audience(crate::audience::Command),
     Targets(SourceList),
     Target(usize),
+    OpenBrowser,
     None,
     Redraw,
     Persist,
@@ -278,7 +309,7 @@ pub struct Editor {
     pub marker_started: Option<std::time::Instant>,
     pub target: String,
     pub targets: Vec<String>,
-    pub finding_windows: bool,
+    pub finding_sources: bool,
     pub target_kind: SourceList,
     pub source_list: SourceList,
     pub current_target: Option<usize>,
@@ -332,7 +363,8 @@ impl Editor {
         (self.doc.preview && self.live.is_none()).then(|| PreviewConfig {
             fps: self.doc.editor_fps(),
             lines: self.doc.preview_lines,
-            cursor: self.doc.cursor,
+            cursor: self.doc.cursor
+                && matches!(self.target_kind, SourceList::Displays | SourceList::Windows),
         })
     }
 
@@ -358,7 +390,7 @@ impl Editor {
             marker_started: None,
             target: "Primary display".into(),
             targets: vec![],
-            finding_windows: false,
+            finding_sources: false,
             target_kind: SourceList::Displays,
             source_list: SourceList::Displays,
             current_target: None,
@@ -501,9 +533,17 @@ impl Editor {
     pub fn target_page(&self) -> std::ops::Range<usize> {
         self.target_offset..(self.target_offset + TARGET_PAGE_SIZE).min(self.targets.len())
     }
+    pub fn select_target(&mut self, kind: SourceList, name: &str) {
+        self.target_kind = kind;
+        self.target = name.to_owned();
+        self.selected = None;
+        // The base source is listed below the scene's overlays.
+        self.source_offset = (self.doc.scene().layers.len() + 1).saturating_sub(self.rows);
+        self.open(Page::Studio);
+    }
     pub fn open(&mut self, page: Page) {
         if page != Page::Targets {
-            self.finding_windows = false;
+            self.finding_sources = false;
             self.targets.clear();
             self.target_offset = 0;
             self.current_target = None;
@@ -791,8 +831,18 @@ impl Editor {
             TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
                 return Effect::None
             }
-            Targets => return Effect::Targets(self.target_kind),
-            Browse(list) => return Effect::Targets(list),
+            Targets | Browse(_) => {
+                let list = if let Browse(list) = action {
+                    list
+                } else {
+                    self.target_kind
+                };
+                if list == SourceList::Browser {
+                    self.open(Page::Browser);
+                    return Effect::Redraw;
+                }
+                return Effect::Targets(list);
+            }
             Target(i) => {
                 return if self.page == Page::Targets && self.target_page().contains(&i) {
                     Effect::Target(i)
@@ -821,6 +871,20 @@ impl Editor {
             Apply => {
                 if draft {
                     return Effect::ApplySettings;
+                }
+                if self.page == Page::Browser {
+                    if self.finding_sources {
+                        return Effect::None;
+                    }
+                    if browser_url(input).is_none() {
+                        self.notice(
+                            "Enter an http:// or https:// address without credentials.",
+                            true,
+                        );
+                        return Effect::Redraw;
+                    }
+                    self.finding_sources = true;
+                    return Effect::OpenBrowser;
                 }
                 let name = input.trim();
                 if name.is_empty() {

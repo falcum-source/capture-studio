@@ -356,9 +356,18 @@ fn run(
     } else {
         crate::screen::CursorMode::Hidden
     };
-    let mut screen = Screen::open(&card.device, &target, fps, cursor).map_err(|_| {
-        "Can’t capture this source. Select an open window or display on Windows 10 1903 or later."
-    })?;
+    let mut screen = Screen::open(&card.device, &target, fps, cursor)
+        .map_err(|_| "Can’t open this source. Check the selection and try again.")?;
+    // Negotiate the actual input size before starting any file or stream.
+    if screen.video_device() {
+        let unavailable = "Can’t open the video device. Check camera access in Windows and close other camera apps.";
+        while !screen.acquire().map_err(|_| unavailable)? {
+            if state.control.stop.load(Relaxed) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     // Declared before videos so all media senders close before joining sinks.
     let mut workers = Workers {
         state: state.clone(),
@@ -518,7 +527,7 @@ fn run(
         match screen.acquire() {
             Ok(new) => changed |= new,
             Err(_) => {
-                error = Some("Windows stopped sharing the selected screen.");
+                error = Some("Windows stopped sharing the selected video source.");
                 break;
             }
         }
@@ -537,7 +546,7 @@ fn run(
         if videos.iter().all(Video::started) {
             state.stats.live.store(true, Relaxed);
         } else if now > 8_000_000 {
-            error = Some("No video frames. Restore the selected window or choose another display.");
+            error = Some("No video frames. Check the selected source and try again.");
             break;
         }
         let remaining = next.saturating_sub(clock.elapsed().as_micros() as u64);

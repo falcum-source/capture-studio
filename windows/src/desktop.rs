@@ -1,4 +1,5 @@
 mod audience;
+mod browser;
 mod events;
 mod settings;
 mod surface;
@@ -158,7 +159,8 @@ unsafe fn choose_obs(h: HWND, pick: Pick) -> Option<PathBuf> {
 }
 
 thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
-const WINDOWS_READY: u32 = WM_APP + 15;
+const BROWSER_READY: u32 = WM_APP + 16;
+const SOURCES_READY: u32 = WM_APP + 15;
 const ALERT_FILE: u32 = WM_APP + 14;
 const OWNER_PICK: u32 = WM_APP + 12;
 const OWNER_READY: u32 = WM_APP + 13;
@@ -177,6 +179,7 @@ const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const LEVEL_TIMER: usize = 27;
+const BROWSER_TIMER: usize = 28;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
 
@@ -190,7 +193,10 @@ struct Window {
     settings: Option<settings::Dialog>,
     target: Target,
     targets: Vec<Target>,
-    window_list: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
+    browser: Option<browser::Browser>,
+    browser_load: Option<std::rc::Rc<browser::Load>>,
+    browser_queue: Option<windows::System::DispatcherQueueController>,
+    source_picker: Option<std::sync::mpsc::Receiver<Vec<Target>>>,
     capture: Option<Capture>,
     preview: Option<crate::preview::Preview>,
     preview_request: Option<PreviewConfig>,
@@ -254,7 +260,10 @@ impl Window {
             settings: None,
             target: Target::default(),
             targets: vec![],
-            window_list: None,
+            browser: None,
+            browser_load: None,
+            browser_queue: None,
+            source_picker: None,
             capture: None,
             preview: None,
             preview_request: None,
@@ -820,7 +829,7 @@ impl Window {
         }
     }
     unsafe fn read(&self, id: Field) -> String {
-        let mut data = [0u16; 513];
+        let mut data = [0u16; capture_studio::editor::URL_LIMIT + 2];
         let len = GetWindowTextW(self.fields[id as usize], &mut data);
         String::from_utf16_lossy(&data[..len as usize])
     }
@@ -1151,10 +1160,16 @@ impl Window {
         }
     }
     fn set_choices(&mut self, choices: Vec<Target>) {
-        self.ui.finding_windows = false;
+        self.ui.finding_sources = false;
         self.ui.current_target = choices.iter().position(|t| t.same_source(&self.target));
         self.ui.targets = choices.iter().map(|t| t.name.clone()).collect();
         self.targets = choices;
+    }
+    unsafe fn select_target(&mut self, target: Target, browser: Option<browser::Browser>) {
+        self.close_preview();
+        self.ui.select_target(target.kind(), &target.name);
+        self.target = target;
+        self.browser = browser;
     }
     unsafe fn browse(&mut self, list: SourceList) {
         self.ui.open(Page::Targets);
@@ -1165,46 +1180,46 @@ impl Window {
             return;
         }
         self.set_choices(vec![]);
-        self.ui.finding_windows = true;
-        if self.window_list.is_some() {
+        self.ui.finding_sources = true;
+        if self.source_picker.is_some() {
             return;
         }
-        // The slow WinRT checks run once per browse, never on a page turn.
+        // The slow checks run once per browse, never on a page turn.
         // Transfer descriptors only. No COM objects cross apartment boundaries.
         let (send, recv) = std::sync::mpsc::channel();
         let hwnd = self.h.0 as isize;
         if std::thread::Builder::new()
-            .name("window-picker".into())
+            .name("source-picker".into())
             .spawn(move || {
                 let choices = if RoInitialize(RO_INIT_MULTITHREADED).is_ok() {
-                    let found = Target::choices(SourceList::Windows);
+                    let found = Target::choices(list);
                     RoUninitialize();
                     found
                 } else {
                     vec![]
                 };
                 if send.send(choices).is_ok() {
-                    let _ = PostMessageW(HWND(hwnd as _), WINDOWS_READY, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(HWND(hwnd as _), SOURCES_READY, WPARAM(0), LPARAM(0));
                 }
             })
             .is_ok()
         {
-            self.window_list = Some(recv);
+            self.source_picker = Some(recv);
         } else {
-            self.ui.finding_windows = false;
+            self.ui.finding_sources = false;
         }
     }
-    unsafe fn windows_ready(&mut self) {
-        let Some(rx) = self.window_list.as_ref() else {
+    unsafe fn sources_ready(&mut self) {
+        let Some(rx) = self.source_picker.as_ref() else {
             return;
         };
         let Ok(found) = rx.try_recv() else {
             return;
         };
-        self.window_list = None;
+        self.source_picker = None;
         if self.ui.page == Page::Targets
-            && self.ui.source_list == SourceList::Windows
-            && self.ui.finding_windows
+            && self.ui.source_list != SourceList::Displays
+            && self.ui.finding_sources
         {
             self.set_choices(found);
             self.redraw();
@@ -1300,25 +1315,21 @@ impl Window {
                 let _ = PostMessageW(self.h, OBS_PICK, WPARAM(pick as usize), LPARAM(0));
             }
             Effect::Targets(list) => self.browse(list),
+            Effect::OpenBrowser => self.open_browser(&input),
             Effect::Target(i) => {
                 if let Some(t) = self
                     .targets
                     .get(i)
-                    .filter(|t| self.ui.source_list.accepts(t.pid) && t.available())
+                    .filter(|t| self.ui.source_list == t.kind() && t.available())
                     .cloned()
                 {
-                    self.close_preview();
-                    self.ui.target_kind = self.ui.source_list;
-                    self.target = t.clone();
-                    self.ui.target = t.name.clone();
-                    self.ui.selected = None;
+                    self.select_target(t, None);
                 } else {
                     self.ui
                         .notice("Source unavailable. Refresh and try again.", true);
                     self.redraw();
                     return;
                 }
-                self.ui.open(Page::Studio);
             }
             Effect::None => return,
             Effect::Persist => {
@@ -1377,7 +1388,11 @@ impl Window {
         }
         if old_page == Page::Targets && self.ui.page != Page::Targets {
             self.targets.clear();
-            self.window_list = None;
+            self.source_picker = None;
+        }
+        if old_page == Page::Browser && self.ui.page != Page::Browser {
+            let _ = KillTimer(self.h, BROWSER_TIMER);
+            self.browser_load = None;
         }
         let new_slot = self.ui.slot();
         let new_site =
@@ -1442,7 +1457,22 @@ impl Window {
                 }
             }
             let _ = SetFocus(self.input_window());
-            self.set(Field::Name, &self.ui.edit_value(Field::Name));
+            let browser = self.ui.page == Page::Browser;
+            SendMessageW(
+                self.fields[Field::Name as usize],
+                EM_SETLIMITTEXT,
+                WPARAM(if browser {
+                    capture_studio::editor::URL_LIMIT + 1
+                } else {
+                    80
+                }),
+                LPARAM(0),
+            );
+            if browser {
+                self.set(Field::Name, self.browser.as_ref().map_or("", |b| &b.url));
+            } else {
+                self.set(Field::Name, &self.ui.edit_value(Field::Name));
+            }
         }
         self.redraw();
     }
@@ -1703,6 +1733,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             if active{window.tick();window.redraw();}
         }),
         WM_TIMER if w.0==LEVEL_TIMER=>with_window(|window|window.meters()),
+        WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
             if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
                 let _=KillTimer(h,NAV_TIMER);
@@ -1728,7 +1759,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         OWNER_PICK=>{if let Some(path)=choose_file(h,w!("Google OAuth Desktop JSON\0*.json\0\0"),w!("Choose your Google desktop OAuth client file")){with_window(|window|window.link_owner(w.0,path));}}
         OWNER_READY=>with_window(|window|window.linked()),
         PAIRED=>with_window(|window|window.paired()),
-        WINDOWS_READY=>with_window(|window|window.windows_ready()),
+        SOURCES_READY=>with_window(|window|window.sources_ready()),
+        BROWSER_READY=>with_window(|window|window.browser_ready()),
         UPDATE_READY=>with_window(|window|window.update_ready()),
         PC_READY=>with_window(|window|window.pc_ready()),
         OBS_PICK=>{
