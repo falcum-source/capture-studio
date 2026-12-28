@@ -7,7 +7,6 @@ use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
     studio::Layer,
-    transform::SourceId,
     ui::PreviewOverlay,
 };
 pub use feed::Feed;
@@ -33,7 +32,7 @@ struct Layout {
     overlays: [Option<PreviewOverlay>; 2],
     accent: usize,
     layers: Vec<Layer>,
-    selected: Option<SourceId>,
+    selected: u16,
     overlay_frame: u64,
     side: usize,
     scale: f32,
@@ -612,7 +611,7 @@ impl Preview {
             s.areas == areas
                 && s.overlays == overlays
                 && s.accent == accent
-                && s.selected == ui.selected
+                && s.selected == ui.selection()
                 && s.side == ui.side
                 && s.layers == *layers
                 && s.scale == c.scale
@@ -749,7 +748,7 @@ impl Preview {
             accent,
             layers: layers.clone(),
             overlay_frame,
-            selected: ui.selected,
+            selected: ui.selection(),
             side: ui.side,
             scale: c.scale,
         });

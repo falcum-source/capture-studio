@@ -835,7 +835,9 @@ fn disabling_preview_keeps_its_space_scene_contents_and_controls() {
             let r = ui.area(a).unwrap();
             assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
             if a == Action::Select(SourceId::Layer(0)) {
-                assert!(!ui.press(a, r.cx(), r.cy()));
+                assert!(ui.press(a, r.cx(), r.cy()));
+                assert_eq!(ui.finish_source_drag(r.cx(), r.cy() + 2.), None);
+                assert_eq!(ui.selected, Some(SourceId::Layer(0)));
             }
         }
         ui.action(Action::TogglePreview, "");

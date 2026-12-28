@@ -239,6 +239,7 @@ impl<'a> Index<'a> {
                     crop: Default::default(),
                 };
                 layers.push(Layer {
+                    group: None,
                     source,
                     positions: [pos, pos],
                     visible,

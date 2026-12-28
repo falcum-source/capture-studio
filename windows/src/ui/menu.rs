@@ -95,6 +95,10 @@ impl View<'_> {
                 ("Get latest update", Open(Updates)),
             ],
             1 => &[
+                ("Undo", Action::Undo),
+                ("Redo", Action::Redo),
+                ("Group", Action::Group),
+                ("Ungroup", Action::Ungroup),
                 ("New scene", Open(AddScene)),
                 ("Scene options", Open(SceneOptions)),
                 ("Add source", Open(AddSource)),
@@ -128,11 +132,37 @@ impl View<'_> {
         self.popup(rect(x, MENU_HEIGHT, 196., items.len() as f32 * 27. + 6.));
         for (n, (label, a)) in items.iter().enumerate() {
             let r = rect(x + 3., MENU_HEIGHT + 3. + n as f32 * 27., 190., 27.);
-            if self.over(*a) {
+            let (enabled, shortcut) = match a {
+                Action::Group => (ui.can_group(), "Ctrl+G"),
+                Action::Ungroup => (ui.can_ungroup(), "Ctrl+Shift+G"),
+                Action::Undo => (ui.has_edit(false), "Ctrl+Z"),
+                Action::Redo => (ui.has_edit(true), "Shift+Z"),
+                _ => (true, ""),
+            };
+            if enabled && self.over(*a) {
                 self.c.round(r, LIGHT, 7.);
             }
-            self.c.text(r.x + 12., r.cy(), label, 13., false, WHITE);
-            self.hit(r, *a);
+            self.c.text(
+                r.x + 12.,
+                r.cy(),
+                label,
+                13.,
+                false,
+                if enabled { WHITE } else { DIM },
+            );
+            if !shortcut.is_empty() {
+                self.c.right(
+                    r.r() - 12.,
+                    r.cy(),
+                    shortcut,
+                    12.,
+                    false,
+                    if enabled { MUTED } else { DIM },
+                );
+            }
+            if enabled {
+                self.hit(r, *a);
+            }
         }
     }
 }

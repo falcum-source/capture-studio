@@ -2,6 +2,24 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Select and group sources
+
+Click a source, then **Shift-click** more sources on the canvas or in **Sources**. Shift-click again to remove a source from the selection. Drag any selected source on the canvas to move the selection, or drag an outer handle to resize it. Hidden and locked sources stay in place.
+
+Click **Group** in the Sources header or press **Ctrl+G**. Matching labels such as **G1** show which sources belong together. Clicking one member selects its group. Groups are saved with the scene and shared across both layouts. You can still reorder individual rows, hide a source or lock it. Choose **Ungroup** or press **Ctrl+Shift+G** to separate the sources, then click one to edit it individually.
+
+## Undo and redo
+
+In the studio, press **Ctrl+Z** to undo and **Shift+Z** or **Ctrl+Shift+Z** to redo. These commands are also in **Edit**. One drag counts as one change, even for a group. You can undo adding, editing, removing, reordering, hiding, locking and grouping sources, as well as moving, resizing, fitting and cropping them.
+
+History follows the active scene and keeps up to 64 changes across scenes until you close the app. A new edit clears redo for that scene. Text fields keep their own shortcuts. Canvas editing shortcuts are unavailable during capture.
+
+## Choose what appears in front
+
+Before capture, drag an unlocked source by its name in **Sources**. Release when the line appears where you want it. The top row is in front. To keep your camera over chat, drop **Chat overlay** between **Cam Link 4K** and **Primary display**. The scene saves this order for both canvases and keeps each source's position and crop.
+
+Hold near the top or bottom of a long list to scroll. Press **Esc** or drop outside the list to cancel. You can also use **⋯ → Move forward** or **Move backward** to move one row at a time.
+
 ## Move, resize and crop a source
 
 With the preview on, click a layer in **Sources** or on the canvas. The three dots beside a video layer open **Change source**, which changes only that input and keeps its position and crop.
@@ -16,7 +34,7 @@ Each scene saves separate wide and vertical layouts. Recordings, replays and str
 ## Windows layout check
 
 1. Under Scenes, choose New scene and enter a name. The three dots offer Rename, Duplicate and Delete.
-2. Use **Add source → Display capture**, then add **Webcam → Cam Link 4K** or another camera. Check that the display stays visible and both rows appear. Add a window, browser, picture or text. The top row draws in front. Use the three dots to change the stacking order. The lock prevents movement. The eye hides that layer in the preview, recording, replay and stream, including during capture.
+2. Use **Add source → Display capture**, then add **Webcam → Cam Link 4K** or another camera. Check that the display stays visible and both rows appear. Add text over the camera, then drag the text row below the camera in **Sources**. The camera should cover the overlapping text. The lock prevents movement. The eye hides that layer in the preview, recording, replay and stream, including during capture.
 3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
 4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
 5. Both canvases use the same source list. Turning off **Settings → Preview → Show editor preview** reclaims the canvas area. Recording and streaming still use the visible layers. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
