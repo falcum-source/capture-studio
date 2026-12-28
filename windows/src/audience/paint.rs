@@ -101,7 +101,12 @@ impl Tiles {
     }
     pub fn render(display: &Display, art: Option<&Pixmap>, renderer: &mut ChatRenderer) -> Self {
         let chat = (!display.messages.is_empty()).then(|| Tile {
-            bitmap: renderer.paint(&display.chat_style, &display.messages, display.motion),
+            bitmap: renderer.paint_with_tail(
+                &display.chat_style,
+                &display.messages,
+                &display.trailing,
+                display.motion,
+            ),
             anchor: display.options.anchor,
         });
         let alerts = display.alert.as_ref().map(|_| {

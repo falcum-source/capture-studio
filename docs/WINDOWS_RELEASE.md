@@ -1,4 +1,4 @@
-# Capture Studio 0.1.36 for Windows
+# Capture Studio 0.1.37 for Windows
 
 - Open **Chat → Accounts** for a four-step guide to linking Streamer.bot. It shows where to sign in, how to start the WebSocket server and which settings to enter.
 - Chat reads both newer and older Streamer.bot message formats, including broadcaster messages that arrive without a message ID. The panel keeps updating while you type in another window.
