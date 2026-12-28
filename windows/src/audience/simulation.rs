@@ -49,7 +49,7 @@ pub struct Simulation {
     pub board: Board,
     settings: Settings,
     pub(crate) tiles: Tiles,
-    renderer: super::chat::ChatRenderer,
+    pub(super) renderer: super::chat::ChatRenderer,
     alerts: super::AlertRenderer,
     last: Option<super::Display>,
     revision: u64,

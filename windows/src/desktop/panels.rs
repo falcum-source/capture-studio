@@ -6,6 +6,8 @@ use capture_studio::panels::{Bounds, Command, Panel, Position};
 pub(super) struct Floating {
     pub h: HWND,
     pub canvas: Option<Canvas>,
+    surface: Option<Backdrop>,
+    backdrop: Backdrop,
     visibility: WindowVisibility,
 }
 
@@ -70,7 +72,7 @@ impl Floating {
             WS_EX_TOOLWINDOW,
             class,
             &HSTRING::from(format!("{} · Capture Studio", panel.title())),
-            WS_POPUP | WS_THICKFRAME,
+            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             b.x,
             b.y,
             b.w,
@@ -90,6 +92,8 @@ impl Floating {
         Ok(Self {
             h,
             canvas: None,
+            surface: None,
+            backdrop: Backdrop::Opaque,
             visibility: WindowVisibility::Visible,
         })
     }
@@ -233,11 +237,29 @@ impl Window {
         {
             f.canvas = Some(Canvas::new(w, h, scale));
         }
+        if matches!(panel, Panel::Chat | Panel::Twitch | Panel::YouTube)
+            && self.paint_session.is_some()
+        {
+            let wanted = self.ui.appearance().backdrop();
+            if f.surface != Some(wanted) {
+                f.surface = Some(wanted);
+                f.backdrop = surface::configure(f.h, wanted);
+            }
+        }
         let c = f.canvas.as_mut().unwrap();
         c.scale = scale;
+        c.backdrop = f.backdrop;
         self.ui.render_panel(panel, c);
-        for px in c.pixels.data_mut().as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+        surface::bgra(c, [0, 0, w, h]);
+        if f.backdrop != Backdrop::Opaque {
+            if surface::present(dc, &r, c.pixels.data()) {
+                return;
+            }
+            // A plain GDI blit loses alpha. Repaint solid if composition failed.
+            f.backdrop = surface::configure(f.h, Backdrop::Opaque);
+            c.backdrop = f.backdrop;
+            self.ui.render_panel(panel, c);
+            surface::bgra(c, [0, 0, w, h]);
         }
         surface::opaque(dc, &r, c.pixels.data());
     }
@@ -473,9 +495,15 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         WM_SIZE => {let _ = InvalidateRect(h,None,false);}
         WM_MOVE => with_window(|window| window.sync_panel_visibility(false)),
-        WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window| {
-            if let Ok(b) = bounds(h) {place(h,on_screen(b));}
-            window.sync_panel_visibility(true);
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window| {
+            if let Some(f) = window.panels.iter_mut().flatten().find(|f| f.h == h) {
+                f.surface = None;
+                let _ = InvalidateRect(h, None, false);
+            }
+            if matches!(msg, WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED) {
+                if let Ok(b) = bounds(h) {place(h,on_screen(b));}
+                window.sync_panel_visibility(true);
+            }
         }),
         WM_EXITSIZEMOVE => with_window(|window| {
             if let (Some(panel),Ok(rect)) = (window.panel_for(h),bounds(h)) {

@@ -1,4 +1,6 @@
 use super::*;
+mod chat;
+
 use crate::{
     audience::{
         controls::{Control, Moderation},
@@ -7,7 +9,7 @@ use crate::{
     panels::Panel,
 };
 
-fn timestamp(line: &Line) -> String {
+fn timestamp(line: &Line, twelve_hour: bool) -> String {
     #[cfg(windows)]
     let now = {
         let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -19,7 +21,14 @@ fn timestamp(line: &Line) -> String {
         .unwrap_or_default()
         .as_secs();
     let t = (now + 86400 - line.received.elapsed().as_secs() % 86400) % 86400;
-    format!("{:02}:{:02}", t / 3600, t / 60 % 60)
+    let hour = t / 3600;
+    let minute = t / 60 % 60;
+    if twelve_hour {
+        let suffix = if hour < 12 { "am" } else { "pm" };
+        format!("{:02}:{minute:02} {suffix}", (hour + 11) % 12 + 1)
+    } else {
+        format!("{hour:02}:{minute:02}")
+    }
 }
 
 fn wrap<'a>(c: &Canvas, mut text: &'a str, width: f32) -> Vec<&'a str> {
@@ -62,33 +71,14 @@ impl View<'_> {
         };
         let events = filter == 3;
         let (x, w) = (r.x + 6., r.w - 12.);
-        let mut top = r.y + 34.;
+        let mut top = r.y + 30.;
         if panel == Panel::Chat {
-            let unit = w / 4.;
-            for (i, label) in ["All", "Twitch", "YouTube", "Events"]
-                .into_iter()
-                .enumerate()
-            {
-                let tab = rect(x + unit * i as f32, top, unit, 25.);
-                let a = action(Control::Filter(i));
-                self.c.centre(
-                    tab,
-                    label,
-                    12.,
-                    i == filter,
-                    if i == filter || self.over(a) {
-                        WHITE
-                    } else {
-                        MUTED
-                    },
-                );
-                if i == filter {
-                    self.c
-                        .fill(rect(tab.x + 3., tab.b() - 2., tab.w - 6., 2.), ACCENT)
-                }
-                self.hit(tab, a);
-            }
-            top += 28.;
+            self.chat_tabs(
+                rect(r.x + 1., top, r.w - 2., 35.),
+                filter,
+                ui.live.is_none(),
+            );
+            top += 35.;
         }
         // Copy only references under the listener lock, never render under it.
         let lines = ui
@@ -123,16 +113,17 @@ impl View<'_> {
         } else {
             "Direct"
         };
+        // Keep the connection and navigation controls out of the conversation.
+        let mut bottom = r.b() - 3.;
+        let tools = if events {
+            top += 30.;
+            top - 27.
+        } else {
+            bottom -= 26.;
+            bottom
+        };
         self.c
-            .dot(x + 6., top + 12., 3., if sim { ACCENT } else { MINT });
-        self.c.text(
-            x + 15.,
-            top + 12.,
-            status,
-            12.,
-            true,
-            if sim { ACCENT } else { MUTED },
-        );
+            .dot(x + 6., tools + 12., 3., if sim { ACCENT } else { MINT });
         let mut right = r.r() - 6.;
         for (delta, icon) in [(-3, Icon::Down), (3, Icon::Up)] {
             if (delta < 0 && view.offset == 0) || (delta > 0 && view.offset + 1 >= lines.len()) {
@@ -143,11 +134,11 @@ impl View<'_> {
             self.c.icon(
                 icon,
                 right + 11.,
-                top + 12.,
+                tools + 12.,
                 15.,
                 if self.over(a) { ACCENT } else { MUTED },
             );
-            self.hit(rect(right, top, 22., 24.), a);
+            self.hit(rect(right, tools, 22., 24.), a);
         }
         if ui.live.is_none() {
             let (label, a) = if sim {
@@ -161,7 +152,8 @@ impl View<'_> {
             } else {
                 ("Accounts", Action::Open(Page::Audience(Tab::Accounts)))
             };
-            let slot = rect(right - 71., top, 71., 24.);
+            right -= 71.;
+            let slot = rect(right, tools, 71., 24.);
             self.c.centre(
                 slot,
                 label,
@@ -171,8 +163,13 @@ impl View<'_> {
             );
             self.hit(slot, a);
         }
-        top += 28.;
-        let mut bottom = r.b() - 6.;
+        self.c.fit_text(
+            rect(x + 15., tools, right - x - 15., 24.),
+            status,
+            11.5,
+            false,
+            MUTED,
+        );
         if let Some(selected) = view.selected.as_ref() {
             bottom -= 98.;
             let label = if let Some(mode) = view.confirm {
@@ -182,7 +179,7 @@ impl View<'_> {
             };
             self.c.round(rect(x, bottom, w, 98.), RAIL, 5.);
             self.c.fit_text(
-                rect(x + 7., bottom + 2., w - 14., 26.),
+                rect(x + 7., bottom + 2., w - 38., 26.),
                 &label,
                 14.,
                 true,
@@ -249,40 +246,20 @@ impl View<'_> {
             if filter == 2 && view.destination == 0 {
                 view.destination = 1
             }
-            bottom -= 36.;
-            let dest = rect(x, bottom, 78., 32.);
-            if filter != 1 {
-                self.hit(dest, action(Control::Destination))
-            }
-            self.c.round(dest, LIGHT, 5.);
-            self.c.centre(
-                dest,
-                ORIGINS[view.destination],
-                12.,
-                true,
-                if view.destination == 0 {
-                    0xc19aff
-                } else {
-                    0xff858e
-                },
+            bottom -= 40.;
+            self.chat_input(
+                panel,
+                rect(x, bottom + 3., w, 34.),
+                view.destination,
+                filter != 1,
             );
-            let input = rect(x + 82., bottom, w - 82., 32.);
-            self.c.border(input, BASE, BORDER);
-            self.c.fit_text(
-                rect(input.x + 7., input.y, input.w - 12., input.h),
-                "Send a message…",
-                13.,
-                false,
-                MUTED,
-            );
-            self.hit(input, action(Control::Compose));
         }
         if !view.notice.is_empty() {
             bottom -= 24.;
             self.c
                 .fit_text(rect(x, bottom, w, 22.), &view.notice, 12., true, ACCENT);
         }
-        if lines.is_empty() {
+        if lines.is_empty() && bottom - top >= 80. {
             let y = (top + bottom) / 2.;
             self.c.icon(
                 if events { Icon::Heart } else { Icon::Chat },
@@ -312,130 +289,112 @@ impl View<'_> {
             self.c
                 .centre(rect(x, y + 17., w, 21.), hint, 12., false, MUTED);
         }
-        for (i, l) in lines.iter().skip(view.offset).enumerate() {
-            let description;
-            let body = if events {
-                description = format!(
-                    "{} on {}",
-                    l.alert,
-                    if l.source == 0 { "Twitch" } else { "YouTube" }
-                );
-                &description
-            } else {
-                &l.text
-            };
-            let rows = wrap(self.c, body, w - if events { 55. } else { 18. });
-            let h = 32. + 18. * rows.len() as f32;
-            if bottom - top < h && i != 0 {
-                break;
+        let visible = lines.iter().skip(view.offset);
+        if events {
+            for (i, line) in visible.enumerate() {
+                let room = rect(x, top, w, bottom - top);
+                let Some(h) = self.event_row(line, room, i) else {
+                    break;
+                };
+                top += h;
             }
-            let h = h.min(bottom - top);
-            if h < 30. {
-                break;
+        } else {
+            let numbered = lines.iter().any(|line| line.source == 2);
+            self.c.chat_type = true;
+            for (i, line) in visible.enumerate() {
+                let room = rect(r.x + 1., top, r.w - 2., bottom - top);
+                let Some(h) = self.chat_row(ui, panel, line, room, i == 0, numbered) else {
+                    break;
+                };
+                bottom -= h;
             }
-            let slot = rect(x, if events { top } else { bottom - h }, w, h - 3.);
-            let platform = if l.source == 0 { 0x9747ed } else { 0xed254f };
-            let select = action(Control::Select(l.key()));
-            let tint = if self.over(select) {
-                LIGHT
-            } else if l.author.moderator {
-                0x17342b
-            } else if i % 2 == 0 {
-                0x16181d
-            } else {
-                0x1e2026
-            };
-            self.c.round(slot, tint, if events { 7. } else { 3. });
-            let mut start;
-            if events {
-                self.c.dot(x + 21., slot.cy(), 14., platform);
-                if matches!(l.kind, 4 | 9) {
-                    self.c.centre(
-                        rect(x + 7., slot.cy() - 12., 28., 24.),
-                        "$",
-                        16.,
-                        true,
-                        0xffffff,
-                    );
-                } else {
-                    self.c.icon(
-                        if l.kind == 1 { Icon::Heart } else { Icon::Plus },
-                        x + 21.,
-                        slot.cy(),
-                        17.,
-                        0xffffff,
-                    )
-                }
-                start = x + 43.;
-            } else {
-                self.c
-                    .round(rect(x + 6., slot.y + 6., 22., 16.), platform, 4.);
-                self.c.centre(
-                    rect(x + 6., slot.y + 6., 22., 16.),
-                    ["T", "Y1", "Y2"][l.source],
-                    11.,
-                    true,
-                    0xffffff,
-                );
-                start = x + 34.;
-                if l.moderatable() {
-                    self.hit(slot, select)
-                }
-            }
-            let role = if l.author.owner {
-                "Host  "
-            } else if l.author.moderator {
-                "Mod  "
-            } else if l.author.supporter {
-                "Sub  "
-            } else {
-                ""
-            };
-            let name = format!("{role}{}", l.name);
-            self.c.fit_text(
-                rect(start, slot.y + 2., slot.r() - start - 54., 24.),
-                &name,
-                14.,
+            self.c.chat_type = false;
+        }
+    }
+
+    fn event_row(&mut self, l: &Line, room: Rect, i: usize) -> Option<f32> {
+        let description = format!(
+            "{} on {}",
+            l.alert,
+            if l.source == 0 { "Twitch" } else { "YouTube" }
+        );
+        let rows = wrap(self.c, &description, room.w - 55.);
+        let h = 32. + 18. * rows.len() as f32;
+        if room.h < h && i != 0 || room.h < 30. {
+            return None;
+        }
+        let h = h.min(room.h);
+        let x = room.x;
+        let slot = rect(x, room.y, room.w, h - 3.);
+        let platform = if l.source == 0 { 0x9747ed } else { 0xed254f };
+        let tint = if l.author.moderator {
+            0x17342b
+        } else if i.is_multiple_of(2) {
+            0x16181d
+        } else {
+            0x1e2026
+        };
+        self.c.round(slot, tint, 7.);
+        self.c.dot(x + 21., slot.cy(), 14., platform);
+        if matches!(l.kind, 4 | 9) {
+            self.c.centre(
+                rect(x + 7., slot.cy() - 12., 28., 24.),
+                "$",
+                16.,
                 true,
-                if events {
-                    WHITE
+                0xffffff,
+            );
+        } else {
+            self.c.icon(
+                if l.kind == 1 { Icon::Heart } else { Icon::Plus },
+                x + 21.,
+                slot.cy(),
+                17.,
+                0xffffff,
+            )
+        }
+        let start = x + 43.;
+        let role = if l.author.owner {
+            "Host  "
+        } else if l.author.moderator {
+            "Mod  "
+        } else if l.author.supporter {
+            "Sub  "
+        } else {
+            ""
+        };
+        self.c.fit_text(
+            rect(start, slot.y + 2., slot.r() - start - 54., 24.),
+            &format!("{role}{}", l.name),
+            14.,
+            true,
+            WHITE,
+        );
+        self.c.right(
+            slot.r() - 8.,
+            slot.y + 14.,
+            &timestamp(l, false),
+            11.5,
+            false,
+            MUTED,
+        );
+        for (j, text) in rows.iter().enumerate() {
+            let y = slot.y + 24. + 18. * j as f32;
+            if y + 17. > slot.b() {
+                break;
+            }
+            self.c.fit_text(
+                rect(start, y, slot.r() - start - 7., 18.),
+                text,
+                14.,
+                false,
+                if matches!(l.kind, 4 | 9) {
+                    0xffd477
                 } else {
-                    ui.doc.audience.chat_style.name_colour(l)
+                    WHITE
                 },
             );
-            self.c.right(
-                slot.r() - 8.,
-                slot.y + 14.,
-                &timestamp(l),
-                11.5,
-                false,
-                MUTED,
-            );
-            if !events {
-                start = x + 9.
-            }
-            for (j, text) in rows.iter().enumerate() {
-                let y = slot.y + 24. + 18. * j as f32;
-                if y + 17. > slot.b() {
-                    break;
-                }
-                self.c.fit_text(
-                    rect(start, y, slot.r() - start - 7., 18.),
-                    text,
-                    14.,
-                    false,
-                    if events && matches!(l.kind, 4 | 9) {
-                        0xffd477
-                    } else {
-                        WHITE
-                    },
-                );
-            }
-            if events {
-                top += h
-            } else {
-                bottom -= h
-            }
         }
+        Some(h)
     }
 }

@@ -117,28 +117,31 @@ struct Layout<'a> {
     images: &'a HashMap<String, Pixmap>,
 }
 
+// The private chat and the overlay share one lazy set of fallback fonts.
+pub(crate) fn fallback_font(ch: char) -> Option<&'static FontArc> {
+    static EXTRA: OnceLock<Vec<FontArc>> = OnceLock::new();
+    let extra = EXTRA.get_or_init(|| {
+        [
+            "seguiemj.ttf",
+            "seguisym.ttf",
+            "segoeui.ttf",
+            "meiryo.ttf",
+            "malgun.ttf",
+        ]
+        .into_iter()
+        .filter_map(system)
+        .collect()
+    });
+    extra.iter().find(|f| f.glyph_id(ch).0 != 0)
+}
+
 impl<'a> Layout<'a> {
     fn glyph(&self, ch: char, ink: Ink, size: f32) -> (Item<'a>, f32) {
-        static EXTRA: OnceLock<Vec<FontArc>> = OnceLock::new();
         let mut font = self.font;
         if font.glyph_id(ch).0 == 0 {
             font = self.fallback;
             if font.glyph_id(ch).0 == 0 {
-                let extra = EXTRA.get_or_init(|| {
-                    [
-                        "seguiemj.ttf",
-                        "seguisym.ttf",
-                        "segoeui.ttf",
-                        "meiryo.ttf",
-                        "malgun.ttf",
-                    ]
-                    .into_iter()
-                    .filter_map(system)
-                    .collect()
-                });
-                if let Some(f) = extra.iter().find(|f| f.glyph_id(ch).0 != 0) {
-                    font = f;
-                }
+                font = fallback_font(ch).unwrap_or(font);
             }
         }
         let id = font.glyph_id(ch);
