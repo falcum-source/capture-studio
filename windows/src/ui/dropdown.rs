@@ -43,11 +43,18 @@ impl View<'_> {
         let count = menu.visible();
         let columns = count.div_ceil(rows);
         let scroll = count < menu.values.len();
-        let row_height = 28.;
+        // End chat menus in the gap between controls, away from the next label.
+        let row_height = if matches!(ui.page, Page::Audience(crate::audience::Tab::ChatDesign)) {
+            let pitch = crate::ui::audience::CHAT_ROW;
+            let block = ((28. * rows as f32 + 12.) / pitch).round() * pitch;
+            (block - 12.) / rows as f32
+        } else {
+            28.
+        };
         let height = 8. + row_height * rows as f32;
         // The native edit boxes on Filtering sit immediately below Platform.
-        let above =
-            field == Dropdown::Platform || area.b() + height + 4. > self.popup.unwrap().b() - 6.;
+        let above = field == Dropdown::Platform
+            || area.b() + height + 4. > self.popup.unwrap_or_else(|| self.c.bounds()).b() - 6.;
         let top = if above {
             area.y - height - 4.
         } else {
@@ -103,14 +110,7 @@ impl View<'_> {
             );
             self.c.round(track, RAIL, 4.);
             self.c.round(thumb, MUTED, 3.);
-            self.hit(
-                rect(track.x, track.y, track.w, thumb.y - track.y),
-                Action::ScrollChoices(-(count as i32)),
-            );
-            self.hit(
-                rect(track.x, thumb.b(), track.w, track.b() - thumb.b()),
-                Action::ScrollChoices(count as i32),
-            );
+            self.hit(track, Action::ChoiceScrollbar);
         }
     }
 }

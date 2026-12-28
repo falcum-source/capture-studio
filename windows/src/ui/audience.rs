@@ -7,6 +7,7 @@ fn cmd(c: Cmd) -> Action {
 fn tab(t: Tab) -> Action {
     Action::Open(Page::Audience(t))
 }
+pub(super) const CHAT_ROW: f32 = 40.;
 const TWITCH: Ink = 0xc6a7ff;
 const YOUTUBE: Ink = 0xff9696;
 
@@ -920,7 +921,7 @@ impl View<'_> {
             self.chat_effects(ui, r);
             return;
         }
-        let row = |i: usize| rect(x, y + 47. + i as f32 * 40., 402., 35.);
+        let row = |i: usize| rect(x, y + 47. + i as f32 * CHAT_ROW, 402., 35.);
         let choice = |v: &mut Self, i, label: &str, field| {
             let b = row(i);
             v.c.text(x + 6., b.cy(), label, 13.5, true, WHITE);

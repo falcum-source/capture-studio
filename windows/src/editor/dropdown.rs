@@ -109,42 +109,13 @@ impl Dropdown {
     }
 
     fn available(self, ui: &Editor) -> bool {
-        match ui.page {
-            Page::SceneKeys(_) => self == Self::Scene && ui.live.is_none(),
-            Page::Audience(Tab::Overlay) => {
-                self == if ui.audience.advanced {
-                    Self::Volume
-                } else {
-                    Self::Duration
-                }
-            }
-            Page::Audience(Tab::ChatDesign) => match ui.audience.chat_section {
-                0 => matches!(
-                    self,
-                    Self::Size
-                        | Self::Font
-                        | Self::Weight
-                        | Self::Stroke
-                        | Self::Shadow
-                        | Self::Indicator
-                ),
-                1 => {
-                    matches!(
-                        self,
-                        Self::Scale | Self::EmoteScale | Self::Spacing | Self::Messages
-                    ) || self
-                        == if ui.doc.audience.chat_style.glass {
-                            Self::GlassOpacity
-                        } else {
-                            Self::Opacity
-                        }
-                }
-                2 => matches!(self, Self::NameEffect | Self::Speed | Self::Glow),
-                4 => self == Self::Lifetime,
-                6 => self == Self::Platform,
-                _ => false,
-            },
-            _ => false,
+        if ui.area(Action::ShowChoices(self)).is_none() {
+            return false;
+        }
+        match self {
+            Self::Scene => matches!(ui.page, Page::SceneKeys(_)) && ui.live.is_none(),
+            Self::Duration | Self::Volume => ui.page == Page::Audience(Tab::Overlay),
+            _ => ui.page == Page::Audience(Tab::ChatDesign),
         }
     }
 
@@ -270,10 +241,13 @@ impl Editor {
         };
         let step = if horizontal { menu.rows() } else { 1 };
         let next = if forward {
-            (i + step).min(menu.values.len() - 1)
+            i + step
         } else {
-            i.saturating_sub(step)
+            i.checked_sub(step).unwrap_or(i)
         };
+        if next >= menu.values.len() {
+            return true;
+        }
         menu.first = menu
             .first
             .clamp((next + 1).saturating_sub(menu.visible()), next);

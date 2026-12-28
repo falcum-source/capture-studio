@@ -191,7 +191,7 @@ pub enum Action {
     ShowChoices(Dropdown),
     Choose(Dropdown, usize),
     DismissChoices,
-    ScrollChoices(i32),
+    ChoiceScrollbar,
     AudioList(AudioEndpoint),
     AudioPick(usize),
     AudioMore(bool),
@@ -684,7 +684,7 @@ impl Editor {
             && self.dropdown.is_some()
             && !matches!(
                 hit,
-                Some(Action::ShowChoices(_) | Action::Choose(..) | Action::ScrollChoices(_))
+                Some(Action::ShowChoices(_) | Action::Choose(..) | Action::ChoiceScrollbar)
             )
         {
             return Some(Action::DismissChoices);
@@ -717,7 +717,7 @@ impl Editor {
                     | Action::PanelCommand(panels::Command::Drag(_))
                     | Action::Choose(..)
                     | Action::DismissChoices
-                    | Action::ScrollChoices(_)
+                    | Action::ChoiceScrollbar
             ) && !actions.contains(&hit.action)
             {
                 actions.push(hit.action);
@@ -1093,7 +1093,7 @@ impl Editor {
                     | ShowChoices(_)
                     | Choose(..)
                     | DismissChoices
-                    | ScrollChoices(_)
+                    | ChoiceScrollbar
                     | SaveReport
                     | Close
                     | Toggle(_)
@@ -1204,10 +1204,7 @@ impl Editor {
                 self.dismiss_dropdown();
                 return Effect::Redraw;
             }
-            ScrollChoices(delta) => {
-                self.scroll_dropdown(delta);
-                return Effect::Redraw;
-            }
+            ChoiceScrollbar => return Effect::None,
             Audience(cmd) => return self.audience_command(cmd),
             FeedControl(panel, control) => {
                 self.feed_control(panel, control);
@@ -1964,10 +1961,27 @@ impl Editor {
             self.drag = Some(Drag::Panels(Box::new(resize)));
             return true;
         }
-        if matches!(a, Action::Gain(_) | Action::Style(_)) {
-            let Some(from) = self.area_in(panel, a) else {
+        if matches!(
+            a,
+            Action::Gain(_) | Action::Style(_) | Action::ChoiceScrollbar
+        ) {
+            let Some(mut from) = self.area_in(panel, a) else {
                 return false;
             };
+            if a == Action::ChoiceScrollbar {
+                let Some(menu) = &self.dropdown else {
+                    return false;
+                };
+                // Keep the grab point on the thumb. Track clicks centre it on the pointer.
+                let unit = from.h / menu.values.len() as f32;
+                let grab = y - from.y - unit * menu.first as f32;
+                let height = unit * menu.visible() as f32;
+                from.y += if (0. ..=height).contains(&grab) {
+                    grab
+                } else {
+                    height / 2.
+                };
+            }
             self.drag = Some(Drag::Control { action: a, from });
             self.motion(x, y);
             return true;
@@ -2081,6 +2095,15 @@ impl Editor {
             }) => {
                 if pointer.is_some() || (y - *start_y).abs() >= 4. {
                     *pointer = Some((x, y));
+                }
+            }
+            Some(Drag::Control {
+                action: Action::ChoiceScrollbar,
+                from,
+            }) => {
+                if let Some(menu) = &self.dropdown {
+                    let first = ((y - from.y) / from.h * menu.values.len() as f32).round() as i32;
+                    self.scroll_dropdown(first - menu.first as i32);
                 }
             }
             Some(Drag::Control {

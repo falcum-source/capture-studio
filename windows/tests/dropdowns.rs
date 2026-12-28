@@ -168,7 +168,15 @@ fn scene_dropdown_scrolls_to_all_shortcuts_without_switching_the_live_scene() {
     ui.open(Page::SceneKeys(0));
     ui.action(Action::SceneIcon(2), "");
     open(&mut ui, &mut canvas, Scene, &(0..10).collect::<Vec<_>>());
-    ui.scroll_dropdown(100);
+    ui.scroll_dropdown(3);
+    ui.render(&mut canvas);
+    assert!(ui.area(Choose(Scene, 12)).is_some());
+    let track = ui.area(Action::ChoiceScrollbar).unwrap();
+    let grab = track.y + 25.;
+    assert_eq!(ui.hit(track.cx(), grab), Some(Action::ChoiceScrollbar));
+    assert!(ui.press(Action::ChoiceScrollbar, track.cx(), grab));
+    ui.motion(track.cx(), track.b());
+    ui.finish_drag();
     ui.render(&mut canvas);
     let last = MAX_SCENES - 1;
     let option = ui.area(Choose(Scene, last)).unwrap();
