@@ -200,3 +200,22 @@ fn rapid_reverse_starts_at_the_current_frame() {
     assert!((back.sample(now, true) - (1. - t)).abs() < 0.005);
     assert_eq!(back.sample(now + Duration::from_millis(100), true), 1.);
 }
+
+#[test]
+fn live_overlay_placeholders_never_become_recorded_art() {
+    use capture_studio::studio::Feed;
+    let mut ui = studio();
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.scenes[0].add_feed(Feed::Chat, 2);
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    let mut effect = switch(&mut ui, Transition::Move);
+    let [old, new] = &effect.scenes;
+    let stage = rect(0., 0., 1920., 1080.);
+    let chat = |s: &Snapshot| s.planes[0].frame(0, stage, Feed::Chat.aspect(), 0.5);
+    assert_eq!(chat(old), chat(new));
+    effect.prepare_capture();
+    for scene in &effect.scenes {
+        assert!(scene.planes[0].art.is_none());
+    }
+    assert!(effect.scenes[1].planes[1].art.is_some());
+}

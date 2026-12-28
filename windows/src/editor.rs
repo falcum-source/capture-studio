@@ -1681,22 +1681,50 @@ impl Editor {
         self.draw_at(c, stage, i, self.doc.scene().layers[i].positions[side])
     }
 
+    fn art_metrics<'a>(
+        &'a self,
+        c: &Canvas,
+        source: &'a Source,
+    ) -> (Option<&'a Pixmap>, &'a str, f32) {
+        let image = match source {
+            Source::Picture(path) => self.image(path),
+            _ => None,
+        };
+        let text = match source {
+            Source::Text(t) => t.as_str(),
+            _ => "Missing picture",
+        };
+        let aspect = image.map_or_else(
+            || c.measure(text, 36., true) / 48. + 0.5,
+            |p| p.width() as f32 / p.height() as f32,
+        );
+        (image, text, aspect)
+    }
+
     /// Rasterise a source once per scene change, sharing it between output sizes.
     pub(crate) fn transition_art(&self, i: usize) -> (Pixmap, f32) {
         let placement = Placement {
             width: 1.,
             ..Placement::FIT
         };
-        let mut probe = Canvas::new(1, 1, 1.);
-        let stage = rect(0., 0., 1., 1.);
-        let frame = self.draw_at(&mut probe, stage, i, placement);
-        let aspect = frame.full.w / frame.full.h;
-        let width = self.doc.scene().layers[i]
-            .positions
+        let layer = &self.doc.scene().layers[i];
+        let aspect = match layer.source {
+            Source::Audience(feed) => feed.aspect(),
+            _ => self.art_metrics(&Canvas::new(1, 1, 1.), &layer.source).2,
+        };
+        let width = layer.positions.iter().map(|p| p.width).fold(0.0, f32::max);
+        // Divide a four-megapixel budget among visible overlays. The regular
+        // flattened scene takes over again at the end of the animation.
+        let count = self
+            .doc
+            .scene()
+            .layers
             .iter()
-            .map(|p| p.width)
-            .fold(0.0, f32::max);
-        let w = (1920. * width).min(1080. * aspect).max(2.);
+            .filter(|l| l.visible && l.video().is_none())
+            .count()
+            .max(1);
+        let max_width = (4_000_000. * aspect / count as f32).sqrt();
+        let w = (1920. * width).min(1080. * aspect).min(max_width).max(2.);
         let h = (w / aspect).clamp(2., 1080.);
         let mut canvas = Canvas::new(w.ceil() as u32, h.ceil() as u32, 1.);
         self.draw_at(&mut canvas, rect(0., 0., w, h), i, placement);
@@ -1783,18 +1811,7 @@ impl Editor {
             c.style = style;
             return frame;
         }
-        let image = match &layer.source {
-            Source::Picture(path) => self.image(path),
-            _ => None,
-        };
-        let text = match &layer.source {
-            Source::Text(t) => t.as_str(),
-            _ => "Missing picture",
-        };
-        let aspect = image.map_or_else(
-            || c.measure(text, 36., true) / 48. + 0.5,
-            |p| p.width() as f32 / p.height() as f32,
-        );
+        let (image, text, aspect) = self.art_metrics(c, &layer.source);
         let Frame { full, visible } = position.frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {

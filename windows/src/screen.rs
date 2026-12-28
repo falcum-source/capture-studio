@@ -816,6 +816,38 @@ mod tests {
         .reconcile(&mut tracks, None, &mut open);
         assert_eq!(tracks[0].value, 1);
         assert_eq!(tracks[0].layers, [1]);
+        // A shared camera moves to a different index while an outgoing
+        // camera yields its last frames. It is released at the end of the mix.
+        let mut other = camera(false);
+        other.input = Input::Video {
+            id: "other".into(),
+            webcam: false,
+        };
+        Plan {
+            targets: vec![(1, camera(true)), (0, other)],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, None, &mut open);
+        use capture_studio::transition::{Snapshot, Transition};
+        let mut switch = Switch {
+            mode: Transition::Move,
+            scenes: [0, 1].map(|scene| Snapshot {
+                scene,
+                planes: vec![],
+            }),
+        };
+        Plan {
+            targets: vec![(0, camera(false))],
+            missing: vec![],
+        }
+        .reconcile(&mut tracks, Some(&mut switch), &mut open);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].value, 1);
+        assert!(tracks[0].contains(0, 1) && tracks[0].contains(1, 0));
+        assert!(tracks[1].contains(0, 0) && !tracks[1].contains(1, 0));
+        Track::finish(&mut tracks);
+        assert_eq!(tracks.len(), 1);
+        assert!(!tracks[0].contains(0, 1) && tracks[0].contains(1, 0));
         Plan::default().reconcile(&mut tracks, None, open);
         assert!(tracks.is_empty());
     }

@@ -330,7 +330,7 @@ impl Preview {
             }
         }
         drop(frames);
-        let ready = self.ready();
+        let ready = self.animation.is_some() && self.ready();
         if let Some(animation) = &mut self.animation {
             if redraw {
                 animation.invalidate();

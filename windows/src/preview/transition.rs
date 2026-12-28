@@ -186,6 +186,9 @@ impl Preview {
                 for stage in stages.iter().filter(|s| s.w > 0. && s.h > 0.) {
                     let base = self.device.CreateVisual()?;
                     base.SetContent(&black)?;
+                    base.SetBitmapInterpolationMode(
+                        DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    )?;
                     base.SetTransform2(&transform(*stage, 1., 1.))?;
                     group.AddVisual(&base, false, None)?;
                 }
