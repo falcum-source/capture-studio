@@ -9,6 +9,7 @@ use capture_studio::{
     audience::Tiles,
     editor::Artwork,
     studio::{Feed, Quality, MAX_LAYERS, MAX_VIDEOS},
+    transform::Orientation,
 };
 const MAX_INPUTS: usize = 1 + MAX_LAYERS + MAX_VIDEOS; // background, layers, cursors
 use std::mem::ManuallyDrop;
@@ -61,6 +62,7 @@ struct LayerView {
     view: ID3D11VideoProcessorInputView,
     source: RECT,
     dest: RECT,
+    orientation: Orientation,
 }
 
 type CachedView = (usize, ID3D11VideoProcessorInputView);
@@ -77,6 +79,9 @@ pub struct Processor {
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
+    mirror: Option<ID3D11VideoContext1>,
+    rotation: bool,
+    orientations: [Orientation; MAX_INPUTS],
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     cache: Vec<CachedView>,
@@ -182,6 +187,16 @@ impl Processor {
                 live: [None, None],
                 device: device.clone(),
                 vd,
+                rotation: caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32
+                    != 0,
+                mirror: if caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_MIRROR.0 as u32
+                    != 0
+                {
+                    vc.cast().ok()
+                } else {
+                    None
+                },
+                orientations: [Orientation::IDENTITY; MAX_INPUTS],
                 vc,
                 enumerator,
                 processor,
@@ -217,6 +232,17 @@ impl Processor {
     }
 
     pub fn scene(&mut self, scene: &[Artwork]) -> Result<()> {
+        // Reject unsupported transforms before replacing a running scene.
+        for layer in scene {
+            if let Artwork::Video(_, pos) | Artwork::Live(_, pos) = layer {
+                let (turns, horizontal, vertical) = pos.orientation.video_operations();
+                if (turns != 0 && !self.rotation)
+                    || ((horizontal || vertical) && self.mirror.is_none())
+                {
+                    return Err(windows::core::Error::new(E_NOTIMPL, "This GPU cannot rotate or flip this source. Reset its transform before capture."));
+                }
+            }
+        }
         self.layers.clear();
         self.live = [None, None];
         self.cache.clear();
@@ -293,6 +319,7 @@ impl Processor {
                     view,
                     source: rect(source),
                     dest: rect(dest),
+                    orientation: position.orientation,
                 });
                 used += 1;
             }
@@ -356,12 +383,37 @@ impl Processor {
                 view: overlay,
                 source: src,
                 dest,
+                orientation: Orientation::IDENTITY,
             })
         }
     }
 
-    fn set_rect(&self, slot: u32, src: &RECT, dest: &RECT) {
+    fn set_stream(&mut self, slot: u32, layer: &LayerView) {
+        let (src, dest) = (&layer.source, &layer.dest);
         unsafe {
+            // Slots can change when an input disconnects or a pointer vanishes.
+            let previous = &mut self.orientations[slot as usize];
+            if *previous != layer.orientation {
+                let (turns, horizontal, vertical) = layer.orientation.video_operations();
+                if self.rotation {
+                    self.vc.VideoProcessorSetStreamRotation(
+                        &self.processor,
+                        slot,
+                        turns != 0,
+                        D3D11_VIDEO_PROCESSOR_ROTATION(turns as i32),
+                    );
+                }
+                if let Some(vc) = &self.mirror {
+                    vc.VideoProcessorSetStreamMirror(
+                        &self.processor,
+                        slot,
+                        horizontal || vertical,
+                        horizontal,
+                        vertical,
+                    );
+                }
+                *previous = layer.orientation;
+            }
             self.vc
                 .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
             self.vc
@@ -425,7 +477,8 @@ impl Processor {
             };
             let size = screen.size;
             let frame = position.video_frame(canvas, size.Width as f32 / size.Height as f32);
-            let (mut src, dst) = frame.video_rects(canvas, size.Width, size.Height);
+            let (mut src, dst) =
+                frame.oriented_rects(canvas, size.Width, size.Height, position.orientation);
             if screen.video_device() {
                 for axis in 0..2 {
                     src[axis] &= !1;
@@ -437,19 +490,27 @@ impl Processor {
                 view: self.cached(texture)?,
                 source,
                 dest,
+                orientation: position.orientation,
             });
             count += 1;
             if !self.cursor_disabled {
                 if let Some(p) = screen.pointer() {
                     if let (Some(tex), Some((crop, to))) = (
                         &p.texture,
-                        p.sprite.map(p.x, p.y, bounds(source), bounds(dest)),
+                        p.sprite.map_oriented(
+                            p.x,
+                            p.y,
+                            bounds(source),
+                            bounds(dest),
+                            position.orientation,
+                        ),
                     ) {
                         if let Ok(view) = self.cached(tex) {
                             images[count] = Some(LayerView {
                                 view,
                                 source: rect(crop),
                                 dest: rect(to),
+                                orientation: position.orientation,
                             });
                             cursors[count] = true;
                             count += 1;
@@ -477,7 +538,7 @@ impl Processor {
                     continue;
                 }
                 if slots < self.max_inputs as usize {
-                    self.set_rect(slots as u32, &image.source, &image.dest);
+                    self.set_stream(slots as u32, image);
                     streams[slots] = stream(Some(image.view.clone()));
                 }
                 slots += 1;

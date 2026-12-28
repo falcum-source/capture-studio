@@ -122,6 +122,37 @@ impl Sprite {
         (left < right && top < bottom).then_some([left, top, right, bottom])
     }
 
+    pub fn map_oriented(
+        &self,
+        x: i32,
+        y: i32,
+        source: [i32; 4],
+        dest: [i32; 4],
+        orientation: crate::transform::Orientation,
+    ) -> Option<([i32; 4], [i32; 4])> {
+        use crate::draw::rect;
+        if orientation == crate::transform::Orientation::IDENTITY {
+            return self.map(x, y, source, dest);
+        }
+        let [l, t, r, b] = dest;
+        let (w, h) = (r - l, b - t);
+        let (u, v) = if orientation.swaps_axes() {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        let (crop, [a, b, c, d]) = self.map(x, y, source, [0, 0, u, v])?;
+        let area = orientation.region(
+            rect(0., 0., u as f32, v as f32),
+            rect(l as f32, t as f32, w as f32, h as f32),
+            rect(a as f32, b as f32, (c - a) as f32, (d - b) as f32),
+        );
+        Some((
+            crop,
+            [area.x, area.y, area.r(), area.b()].map(|n| n.round() as i32),
+        ))
+    }
+
     pub fn map(
         &self,
         x: i32,

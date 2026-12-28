@@ -1,5 +1,6 @@
 mod history;
 mod selection;
+mod transforms;
 use crate::{
     draw::*,
     studio::*,
@@ -7,12 +8,14 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
+pub use transforms::{ContextMenu, TransformCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Studio,
     Menu(usize),
-    PreviewMenu(i32, i32),
+    PreviewMenu(ContextMenu),
+    EditTransform,
     Targets,
     Browser,
     Obs(crate::obs::Tab),
@@ -93,6 +96,26 @@ pub enum Field {
     Name,
     Server,
     Key,
+    X,
+    Y,
+    Width,
+    Height,
+    CropLeft,
+    CropTop,
+    CropRight,
+    CropBottom,
+}
+impl Field {
+    pub const TRANSFORM: [Self; 8] = [
+        Self::X,
+        Self::Y,
+        Self::Width,
+        Self::Height,
+        Self::CropLeft,
+        Self::CropTop,
+        Self::CropRight,
+        Self::CropBottom,
+    ];
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
@@ -145,6 +168,8 @@ pub enum Action {
     Select(SourceId),
     Resize(Handle),
     ResetCapture,
+    TransformMenu,
+    Transform(TransformCommand),
     Toggle(Toggle),
     Layout(bool),
     TogglePreview,
@@ -332,6 +357,7 @@ impl WindowVisibility {
 }
 pub struct Editor {
     history: history::History,
+    copied_transform: Option<Placement>,
     pub preview_stats: crate::pacing::Stats,
     pub preview: Preview,
     pub visibility: WindowVisibility,
@@ -420,6 +446,7 @@ impl Editor {
     pub fn new(doc: Studio) -> Self {
         let mut ui = Self {
             history: Default::default(),
+            copied_transform: None,
             obs: Default::default(),
             preview_stats: Default::default(),
             preview: Preview::Paused,
@@ -568,21 +595,6 @@ impl Editor {
             .find(|(p, _)| p == path)
             .and_then(|(_, v)| v.as_ref())
     }
-    pub fn preview_menu(&mut self, x: f32, y: f32) -> bool {
-        if self.draft.is_some()
-            || self.drag.is_some()
-            || !matches!(self.page, Page::Studio | Page::PreviewMenu(..))
-            || !self.preview_area.contains(x, y)
-        {
-            return false;
-        }
-        self.page = Page::PreviewMenu(x.round() as i32, y.round() as i32);
-        self.hover = None;
-        self.focus = Some(Action::TogglePreview);
-        self.hits.clear();
-        true
-    }
-
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
         self.hits
             .iter()
@@ -778,6 +790,7 @@ impl Editor {
                 Page::AddScene => Self::next_name(&self.doc),
                 _ => String::new(),
             },
+            _ => String::new(),
         }
     }
     fn next_name(doc: &Studio) -> String {
@@ -826,7 +839,14 @@ impl Editor {
     }
     fn apply_action(&mut self, action: Action, input: &str) -> Effect {
         use Action::*;
-        if matches!(self.page, Page::PreviewMenu(..)) {
+        if let Page::PreviewMenu(menu) = &mut self.page {
+            if action == TransformMenu && menu.source.is_some() {
+                menu.expanded = !menu.expanded;
+                self.hover = None;
+                self.focus = Some(TransformMenu);
+                self.hits.clear();
+                return Effect::Redraw;
+            }
             self.page = Page::Studio;
             self.focus = None;
             self.hover = None;
@@ -899,6 +919,8 @@ impl Editor {
         }
         let doc = self.draft.as_mut().unwrap_or(&mut self.doc);
         match action {
+            TransformMenu => return Effect::None,
+            Transform(cmd) => return self.transform(cmd),
             Undo | Redo => return self.restore_edit(action == Redo),
             Group | Ungroup => return self.group_sources(action == Group),
             Obs(cmd) => {
@@ -1072,6 +1094,9 @@ impl Editor {
             Apply => {
                 if draft {
                     return Effect::ApplySettings;
+                }
+                if self.page == Page::EditTransform {
+                    return self.apply_transform(input);
                 }
                 if self.page == Page::Browser {
                     if self.finding_sources {
@@ -1684,18 +1709,32 @@ impl Editor {
         true
     }
 
+    fn layer_aspect(&self, i: usize, c: &Canvas) -> f32 {
+        let text = |s| c.measure(s, 36., true) / 48. + 0.5;
+        match &self.doc.scene().layers[i].source {
+            Source::Video(_) => match self.video_status[i] {
+                VideoStatus::Ready(aspect) => aspect,
+                _ => 16. / 9.,
+            },
+            Source::Text(t) => text(t),
+            Source::Audience(feed) => feed.aspect(),
+            Source::Picture(path) => self.image(path).map_or_else(
+                || text("Missing picture"),
+                |p| p.width() as f32 / p.height() as f32,
+            ),
+        }
+    }
+
     /// Uses the same fit and draw path for the editor and the alpha texture uploaded once to the GPU.
     pub fn draw_layer(&self, c: &mut Canvas, stage: Rect, i: usize, side: usize) -> Frame {
         // Studio typography and accent preferences must not alter a scene.
         let style = std::mem::take(&mut c.style);
         let layer = &self.doc.scene().layers[i];
+        let pos = layer.positions[side];
+        let aspect = self.layer_aspect(i, c);
         if let Source::Video(input) = &layer.source {
             let status = self.video_status[i];
-            let aspect = match status {
-                VideoStatus::Ready(aspect) => aspect,
-                _ => 16. / 9.,
-            };
-            let frame = layer.positions[side].video_frame(stage, aspect);
+            let frame = pos.video_frame(stage, aspect);
             let area = frame.clip(stage);
             if layer.visible && self.preview == Preview::Visible {
                 match status {
@@ -1728,7 +1767,7 @@ impl Editor {
             return frame;
         }
         if let Source::Audience(feed) = layer.source {
-            let frame = layer.positions[side].frame(stage, feed.aspect(), false);
+            let frame = pos.frame(stage, aspect, false);
             let area = frame.visible;
             if layer.visible {
                 if self.live.is_some() || self.simulation.is_some() {
@@ -1738,8 +1777,13 @@ impl Editor {
                         .map(|s| &s.tiles)
                         .or(self.live_tiles.as_deref());
                     if let Some(tile) = tiles.and_then(|t| t.get(feed)) {
-                        let content = tile.content_frame(frame);
-                        c.image_region(&tile.bitmap, content.full, content.visible);
+                        let content = tile.content_frame(frame, feed, pos.orientation);
+                        c.oriented_image(
+                            &tile.bitmap,
+                            content.full,
+                            content.visible,
+                            pos.orientation,
+                        );
                     }
                     c.style = style;
                     return frame;
@@ -1773,26 +1817,37 @@ impl Editor {
             Source::Text(t) => t.as_str(),
             _ => "Missing picture",
         };
-        let aspect = image.map_or_else(
-            || c.measure(text, 36., true) / 48. + 0.5,
-            |p| p.width() as f32 / p.height() as f32,
-        );
-        let Frame { full, visible } = layer.positions[side].frame(stage, aspect, false);
+        let Frame { full, visible } = pos.frame(stage, aspect, false);
         if layer.visible {
             if let Some(image) = image {
-                c.image_region(image, full, visible);
+                c.oriented_image(image, full, visible, pos.orientation);
             } else {
-                c.fill(visible, 0x101212);
-                c.layer_text(
-                    full,
-                    visible,
-                    text,
-                    if matches!(layer.source, Source::Text(_)) {
-                        WHITE
+                let colour = if matches!(layer.source, Source::Text(_)) {
+                    WHITE
+                } else {
+                    RED
+                };
+                if pos.height == 0.
+                    && pos.orientation == crate::transform::Orientation::IDENTITY
+                    && full.h <= stage.h
+                {
+                    c.fill(visible, 0x101212);
+                    c.layer_text(full, visible, text, colour);
+                } else {
+                    // Rasterise at the text's own aspect before rotating or stretching.
+                    // Bound allocation independently of the size of the cropped area.
+                    let h = (if pos.orientation.swaps_axes() {
+                        full.w
                     } else {
-                        RED
-                    },
-                );
+                        full.h
+                    } * c.scale)
+                        .clamp(48., 1024.)
+                        .min(4096. / aspect);
+                    let mut tile = Canvas::new((h * aspect).ceil() as u32, h.ceil() as u32, 1.);
+                    tile.clear(0x101212);
+                    tile.layer_text(tile.bounds(), tile.bounds(), text, colour);
+                    c.oriented_image(&tile.pixels, full, visible, pos.orientation);
+                }
             }
         }
         c.style = style;

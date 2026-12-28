@@ -1,8 +1,10 @@
 //! Shared geometry for source editing, the preview and the video processor.
+mod orientation;
 use crate::{
     draw::{rect, Rect},
     studio::{Crop, Placement},
 };
+pub use orientation::Orientation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceId {
@@ -73,6 +75,8 @@ impl Placement {
         x: 0.,
         y: 0.,
         width: 0.,
+        height: 0.,
+        orientation: Orientation::IDENTITY,
         crop: Crop {
             left: 0.,
             right: 0.,
@@ -93,16 +97,34 @@ impl Placement {
             *end = end.clamp(0., (1. - MIN_FRACTION - *start).max(0.));
         }
         let max = if capture { MAX_ZOOM } else { 1. };
-        self.width = self.width.clamp(0.001, max);
+        self.width = self
+            .width
+            .clamp(0.001, max / (1. - self.crop.left - self.crop.right));
+        self.height = if self.height > 0. {
+            self.height
+                .clamp(0.001, max / (1. - self.crop.top - self.crop.bottom))
+        } else {
+            0.
+        };
         self.x = self.x.clamp(-max, 1.);
         self.y = self.y.clamp(-max, 1.);
     }
 
     pub fn frame(self, stage: Rect, aspect: f32, capture: bool) -> Frame {
-        let width =
-            (stage.w * self.width).min(stage.h * aspect * if capture { MAX_ZOOM } else { 1. });
-        let height = width / aspect;
         let c = self.crop;
+        let aspect = if self.orientation.swaps_axes() {
+            1. / aspect
+        } else {
+            aspect
+        };
+        let mut width = stage.w * self.width;
+        let height = if self.height > 0. {
+            stage.h * self.height
+        } else {
+            let max = if capture { MAX_ZOOM } else { 1. };
+            width = width.min(stage.h * aspect * max / (1. - c.top - c.bottom));
+            width / aspect
+        };
         let mut visible = rect(
             stage.x + stage.w * self.x,
             stage.y + stage.h * self.y,
@@ -184,15 +206,30 @@ impl Frame {
     /// Map the clipped output back to the original capture pixels. NV12
     /// destinations need even coordinates. RGB source pixels can be odd.
     pub fn video_rects(self, stage: Rect, width: i32, height: i32) -> ([i32; 4], [i32; 4]) {
+        self.oriented_rects(stage, width, height, Orientation::IDENTITY)
+    }
+
+    pub fn oriented_rects(
+        self,
+        stage: Rect,
+        width: i32,
+        height: i32,
+        orientation: Orientation,
+    ) -> ([i32; 4], [i32; 4]) {
         let r = self.clip(stage);
         let full = self.full;
+        let source = if orientation == Orientation::IDENTITY {
+            r
+        } else {
+            orientation.source_rect(full, r)
+        };
         let input = |a: f32, b: f32, start: f32, size: f32, pixels: i32| {
             let map = |p: f32| ((p - start) / size * pixels as f32).round() as i32;
             let l = map(a).clamp(0, pixels - 1);
             (l, map(b).clamp(l + 1, pixels))
         };
-        let (l, u) = input(r.x, r.r(), full.x, full.w, width);
-        let (t, v) = input(r.y, r.b(), full.y, full.h, height);
+        let (l, u) = input(source.x, source.r(), full.x, full.w, width);
+        let (t, v) = input(source.y, source.b(), full.y, full.h, height);
         let even = |p: f32| (p.round() as i32) & !1;
         let w = even(r.w).max(2);
         let h = even(r.h).max(2);
@@ -264,7 +301,7 @@ impl SourceDrag {
                 let scale = 1. + (dx * vx + dy * vy) / (vx * vx + vy * vy);
                 let ax = (1. - sx) * 0.5;
                 let ay = (1. - sy) * 0.5;
-                let mut max = (stage.w / width).min(stage.h / self.frame.full.h);
+                let mut max = (stage.w / r.w).min(stage.h / r.h);
                 if capture {
                     max *= MAX_ZOOM;
                 } else {
@@ -294,6 +331,7 @@ impl SourceDrag {
             y: (r.y - stage.y) / stage.h,
             width: width / stage.w,
             crop,
+            ..Placement::FIT
         }
     }
 }
@@ -324,9 +362,7 @@ pub(crate) fn transform_selection(
                 let video = matches!(item.id, SourceId::Video(_));
                 let limit = if video { MAX_ZOOM } else { 1. };
                 min = min.max(0.04 * stage.w / r.w).max(10. / r.h);
-                max = max
-                    .min(limit * stage.w / item.frame.full.w)
-                    .min(limit * stage.h / item.frame.full.h);
+                max = max.min(limit * stage.w / r.w).min(limit * stage.h / r.h);
                 for (start, end, anchor, lo, hi) in [
                     (r.x, r.r(), ax, stage.x, stage.r()),
                     (r.y, r.b(), ay, stage.y, stage.b()),
@@ -370,13 +406,19 @@ pub(crate) fn transform_selection(
         let pos = if dx == 0. && dy == 0. && scale == 1. {
             original // A click must leave auto-fit intact.
         } else if items.len() == 1 {
-            item.placement(dx, dy, alt)
+            let mut placed = item.placement(dx, dy, alt);
+            placed.orientation = original.orientation;
+            if original.height > 0. {
+                placed.height = original.height * (placed.width / original.width);
+            }
+            placed
         } else {
             Placement {
                 x: (r.x * scale + dx - stage.x) / stage.w,
                 y: (r.y * scale + dy - stage.y) / stage.h,
                 width: item.frame.full.w * scale / stage.w,
-                crop: item.crop,
+                height: original.height * scale,
+                ..original
             }
         };
         layers[item.id.index()].positions[drag.side] = pos;

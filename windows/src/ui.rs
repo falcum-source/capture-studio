@@ -11,6 +11,7 @@ const MENU_HEIGHT: f32 = 26.;
 const LIST_TOP: f32 = 33.;
 mod appearance;
 mod audio;
+mod context;
 mod menu;
 
 // Keep the Settings menu and the dialog sidebar in the same order.
@@ -700,7 +701,8 @@ impl View<'_> {
                 i,
                 meter,
                 peak,
-                on && matches!(ui.page, Page::Studio | Page::PreviewMenu(..)),
+                on && (ui.page == Page::Studio
+                    || matches!(ui.page, Page::PreviewMenu(menu) if menu.preview && !menu.expanded)),
             );
             self.c.right(
                 r.r() - 8.,
@@ -1082,31 +1084,13 @@ impl Editor {
             self.popup = None;
             return;
         }
-        if let Page::PreviewMenu(x, y) = self.page {
+        if let Page::PreviewMenu(menu) = self.page {
             if self.live.is_none() {
                 v.menu(self, b, None);
             }
             v.hits.clear();
             v.hit(b, Action::Close);
-            let area = self.preview_area;
-            let panel = rect(
-                (x as f32).min(area.r() - 164.),
-                (y as f32).min(area.b() - 36.),
-                164.,
-                36.,
-            );
-            v.popup(panel);
-            let row = panel.inset(3.);
-            if v.over(Action::TogglePreview) {
-                v.c.round(row, LIGHT, 5.);
-            }
-            let label = if self.doc.preview {
-                "Disable Preview"
-            } else {
-                "Enable Preview"
-            };
-            v.c.text(row.x + 12., row.cy(), label, 13., false, WHITE);
-            v.hit(row, Action::TogglePreview);
+            v.context_menu(self, menu, b);
         } else if self.page != Page::Studio {
             v.hits.clear();
             if self.page.dims_preview() {
@@ -1181,6 +1165,7 @@ impl View<'_> {
                 ("Source options", if extra { 416. } else { 362. })
             }
             EditText(_) => ("Edit text", 220.),
+            EditTransform => ("Edit Transform", 438.),
             AddText => ("Add text", 220.),
             Studio | Menu(_) | PreviewMenu(..) | Obs(_) | Performance | Updates | Audience(_) => {
                 return
@@ -2206,6 +2191,7 @@ impl View<'_> {
                         );
                     }
                 }
+                EditTransform => self.transform_fields(x, y, width, bottom),
                 SceneOptions => {
                     option(self, 0., Icon::Edit, "Rename", Action::Open(Rename), true);
                     option(
@@ -2367,7 +2353,7 @@ impl View<'_> {
                     x,
                     if ui.page == Output {
                         bottom + 11.
-                    } else if ui.draft.is_some() {
+                    } else if ui.draft.is_some() || ui.page == EditTransform {
                         bottom - 19.
                     } else {
                         dialog.b() - 34.

@@ -36,6 +36,15 @@ impl Rect {
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.r() && y >= self.y && y < self.b()
     }
+    pub fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        rect(
+            x,
+            y,
+            self.r().max(other.r()) - x,
+            self.b().max(other.b()) - y,
+        )
+    }
     pub fn fit(self, aspect: f32) -> Rect {
         let w = self.w.min(self.h * aspect);
         let h = w / aspect;
@@ -286,17 +295,29 @@ impl Canvas {
         self.image_region(image, r, r);
     }
     pub fn image_region(&mut self, image: &Pixmap, full: Rect, visible: Rect) {
+        self.oriented_image(
+            image,
+            full,
+            visible,
+            crate::transform::Orientation::IDENTITY,
+        );
+    }
+    pub fn oriented_image(
+        &mut self,
+        image: &Pixmap,
+        full: Rect,
+        visible: Rect,
+        orientation: crate::transform::Orientation,
+    ) {
         use tiny_skia::{FilterQuality, Pattern, SpreadMode};
         let Some(area) = tiny_skia::Rect::from_xywh(visible.x, visible.y, visible.w, visible.h)
         else {
             return;
         };
         // Map the complete image once, sampling only the visible rectangle.
-        let transform = Transform::from_scale(
-            full.w / image.width() as f32,
-            full.h / image.height() as f32,
-        )
-        .post_translate(full.x, full.y);
+        let [a, b, c, d, x, y] =
+            orientation.matrix(image.width() as f32, image.height() as f32, full);
+        let transform = Transform::from_row(a, b, c, d, x, y);
         let paint = Paint {
             shader: Pattern::new(
                 image.as_ref(),
