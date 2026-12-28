@@ -1,4 +1,4 @@
-//! Optional per-layer blur. Only the small result is sampled by the existing
+//! Optional per-layer blur. Only the filtered result is sampled by the existing
 //! compositor. Leave the input texture intact for sharp copies of this source.
 use super::*;
 use crate::scaler::Scaler;
@@ -98,7 +98,7 @@ unsafe fn blur_effect(
         premultiply.SetInput(0, &source, true);
         source = premultiply.GetOutput()?;
     }
-    if kind != Kind::Opaque {
+    if kind != Kind::Opaque && (w, h) != (size.Width as u32, size.Height as u32) {
         let scale = ctx.CreateEffect(&CLSID_D2D1Scale)?;
         let ratio = [w as f32 / size.Width as f32, h as f32 / size.Height as f32];
         scale.SetValue(
@@ -175,8 +175,7 @@ impl Pass {
         size: SizeInt32,
         fx: Effects,
     ) -> Result<Self> {
-        let quarter = |n: i32| (n as u32).div_ceil(4).next_multiple_of(2).max(2);
-        let (w, h) = (quarter(size.Width), quarter(size.Height));
+        let (w, h) = fx.blur_dimensions(size.Width as u32, size.Height as u32);
         let texture = |width, height, flags| -> Result<ID3D11Texture2D> {
             let desc = texture_desc(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
             let mut image = None;
@@ -357,12 +356,19 @@ mod tests {
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 ..bgra_input_desc(w, h)
             })?;
-            let fx = Effects {
-                blur: 100,
-                ..Effects::default()
-            };
-            for kind in [Kind::Opaque, Kind::Browser, Kind::Overlay] {
-                let scale = if kind == Kind::Opaque { 1 } else { 4 };
+            // Cover the full-resolution path for fine blur as well as
+            // the scaled path for stronger blur on transparent inputs.
+            for (kind, scale, blur) in [
+                (Kind::Opaque, 1, 100),
+                (Kind::Browser, 4, 100),
+                (Kind::Overlay, 4, 100),
+                (Kind::Browser, 1, 50),
+                (Kind::Overlay, 1, 50),
+            ] {
+                let fx = Effects {
+                    blur,
+                    ..Effects::default()
+                };
                 let (width, height) = (w * scale, h * scale);
                 let input = texture(texture_desc(
                     width,

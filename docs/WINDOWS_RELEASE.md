@@ -1,4 +1,10 @@
-# Capture Studio 0.1.58 for Windows
+# Capture Studio 0.1.59 for Windows
+
+- Choose **⋯ → Effects** and drag the **Blur** slider from **0%** to **100%**. Start at **3–5%** for a subtle effect. The old **Light** preset was **25%**.
+- See the undimmed preview as you drag. Press **Esc** while dragging to cancel, or use **←** and **→** on the selected slider for **1%** adjustments. Each drag is one undo step.
+- Low strengths preserve finer detail. Saved scenes keep their blur percentage. Linked sources still share blur across both canvases, and duplicates can have their own settings.
+
+### Also included from 0.1.58
 
 - Choose **Windows → Stream stats** for a compact viewer graph. Drag its title to either side, stack it with Chat, or float and resize it on another monitor. Your layout is saved.
 - Pick **All**, **YouTube** or **Twitch**. Hover over the graph for the exact count and local time. See current, average and peak viewers plus estimated revenue from reported paid activity.
