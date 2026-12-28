@@ -403,7 +403,7 @@ impl Video {
         self.requested |= request_key;
         let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
-        let rate = self.cap.ceiling(limit);
+        let rate = self.cap.ceiling(self.q.bitrate);
         if self.enc.rate.refused(now, rate, |value| unsafe {
             self.enc
                 .api

@@ -76,20 +76,49 @@ impl Pool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    Disk,
+    Delay,
+    Upload,
+}
+
+// Half a second at 60 fps plus two 48 kHz AAC tracks (1024 samples
+// per packet). Leave two channel slots free for fresh decoder headers/IDR.
+const UPLOAD_VIDEO: usize = 30;
+const UPLOAD_AUDIO: usize = 48;
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
     tx: Sender<Packet>,
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
-    spooling: bool,
+    writer: Writer,
+    backed_up_since: Option<u64>,
     waiting: bool,
     config_failed: bool,
 }
 
 impl Sink {
+    fn observe_upload(&mut self, us: u64, duration: u32) {
+        // Count pending video frames, not interleaved packets. A second
+        // audio mix must not make an identical upload look twice as slow.
+        // Allow a brief queue behind a large IDR. Actual loss signals
+        // congestion immediately, even before this grace period expires.
+        let pending = self.outstanding[1].load(Relaxed);
+        let threshold = if duration >= 30_000 { 6 } else { 12 };
+        if pending < threshold {
+            self.backed_up_since = None;
+        } else if us.saturating_sub(*self.backed_up_since.get_or_insert(us)) >= 200_000 {
+            self.stats.pressure.store(true, Relaxed);
+        }
+    }
+
     fn missed(&mut self, kind: Kind) {
-        self.stats.pressure.store(true, Relaxed);
+        if self.writer == Writer::Upload {
+            self.stats.pressure.store(true, Relaxed);
+        }
         if kind != Kind::Audio {
             self.waiting = true;
             self.stats.dropped.fetch_add(1, Relaxed);
@@ -128,6 +157,9 @@ impl Fanout {
     ) -> Receiver<Packet> {
         self.subscribe(stats, track, vod, false)
     }
+    pub fn add_disk(&mut self, stats: Arc<Counters>, track: usize) -> Receiver<Packet> {
+        self.add_writer(stats, track, None, Writer::Disk)
+    }
     /// A delayed input starts collecting before RTMP connects, and continues
     /// through reconnects. Only the downstream socket queue waits for live.
     pub fn subscribe(
@@ -137,14 +169,37 @@ impl Fanout {
         vod: Option<usize>,
         spooling: bool,
     ) -> Receiver<Packet> {
-        let (tx, rx) = bounded(36);
+        self.add_writer(
+            stats,
+            track,
+            vod,
+            if spooling {
+                Writer::Delay
+            } else {
+                Writer::Upload
+            },
+        )
+    }
+    fn add_writer(
+        &mut self,
+        stats: Arc<Counters>,
+        track: usize,
+        vod: Option<usize>,
+        writer: Writer,
+    ) -> Receiver<Packet> {
+        let (tx, rx) = bounded(if writer == Writer::Upload {
+            UPLOAD_VIDEO + UPLOAD_AUDIO + 4
+        } else {
+            36
+        });
         self.sinks.push(Sink {
             track,
             vod,
             tx,
             stats,
             outstanding: Default::default(),
-            spooling,
+            writer,
+            backed_up_since: None,
             waiting: true,
             config_failed: false,
         });
@@ -183,7 +238,7 @@ impl Fanout {
                 continue;
             }
             let queued = s.tx.len();
-            busy |= queued > 21 || s.stats.pressure.swap(false, Relaxed);
+            busy |= s.stats.pressure.swap(false, Relaxed);
             // A stalled destination must not force expensive keyframes on
             // every tick. Leave the request pending until it can catch up.
             if !s.waiting || queued < 6 {
@@ -217,7 +272,9 @@ impl Fanout {
         let mut shared = None;
         let mut sent = 0;
         for s in &mut self.sinks {
-            if (!s.spooling && !s.stats.live.load(Relaxed)) || s.stats.failed.load(Relaxed) {
+            if (s.writer != Writer::Delay && !s.stats.live.load(Relaxed))
+                || s.stats.failed.load(Relaxed)
+            {
                 continue;
             }
             // The very same AAC packet may be live on one connection,
@@ -225,6 +282,9 @@ impl Fanout {
             let vod = kind == Kind::Audio && s.track != track;
             if vod && s.vod != Some(track) {
                 continue;
+            }
+            if s.writer == Writer::Upload && matches!(kind, Kind::Video | Kind::Key) {
+                s.observe_upload(us, duration);
             }
             if s.waiting && !sync {
                 if kind == Kind::Video {
@@ -237,9 +297,14 @@ impl Fanout {
             }
             // Keep space for a fresh configuration and key even under load.
             let count = &s.outstanding[class];
-            let max = [22, 12, if sync { 2 } else { 1 }][class];
+            let (small, video, backlog) = if s.writer == Writer::Upload {
+                (UPLOAD_AUDIO + 2, UPLOAD_VIDEO, UPLOAD_AUDIO + UPLOAD_VIDEO)
+            } else {
+                (22, 12, 30)
+            };
+            let max = [small, video, if sync { 2 } else { 1 }][class];
             let ok = bytes.len() <= self.limits[class]
-                && (sync || s.tx.len() < 30)
+                && (sync || s.tx.len() < backlog)
                 && count.load(Relaxed) < max
                 && {
                     let data = shared.get_or_insert_with(|| self.pools[class].copy(bytes));
@@ -462,8 +527,11 @@ impl RateCap {
             bits
         };
     }
-    pub fn ceiling(&self, allocation: u32) -> u32 {
-        allocation.min((self.limit as u64 * [100, 70, 50, 35, 25, 15][self.step] / 100) as u32)
+    pub fn ceiling(&self, target: u32) -> u32 {
+        // Network and thermal limits already constrain admission. Apply
+        // the tighter correction once, against the original encoder target.
+        self.limit
+            .min((target as u64 * [100, 70, 50, 35, 25, 15][self.step] / 100) as u32)
     }
 }
 #[cfg(test)]
@@ -494,7 +562,7 @@ mod tests {
         for i in 1..50 {
             tx.send(Kind::Video, i, 1, &[3]);
         }
-        assert!(rx.len() < 36);
+        assert_eq!(rx.len(), UPLOAD_VIDEO + 1);
         assert!(stats.pressure.load(Relaxed));
         while rx.try_recv().is_ok() {}
         assert_eq!(tx.send(Kind::Video, 51, 1, &[3]), 0);
@@ -635,6 +703,84 @@ mod fanout_tests {
         (stats, rx)
     }
     #[test]
+    fn twitch_keyframe_burst_preserves_motion_and_both_audio_tracks() {
+        let mut output = Fanout::new(6_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = output.subscribe(stats.clone(), 0, Some(1), false);
+        output.send(Kind::Config, 0, 0, &[1]);
+        output.send(Kind::Key, 0, 16_666, &vec![2; 220_000]);
+        drop(rx.recv().unwrap());
+        // A 220 kB IDR takes ~293 ms at 6 Mbps. Keep that packet in
+        // flight while the next 300 ms of 60 fps video and two mixes arrive.
+        let key = rx.recv().unwrap();
+        let mut audio = 0;
+        for i in 1..=18 {
+            let us = i * 1_000_000 / 60;
+            while audio * 21_333 < us {
+                for track in 0..2 {
+                    assert_eq!(output.audio(track, audio * 21_333, &[3; 400]), 1);
+                }
+                audio += 1;
+            }
+            assert_eq!(output.send(Kind::Video, us, 16_667, &[4; 9000]), 1);
+            assert_eq!(output.feedback(), (false, false), "frame {i}");
+        }
+        drop(key);
+        let packets: Vec<_> = rx.try_iter().collect();
+        assert_eq!(packets.len(), 18 + 2 * audio as usize);
+        assert_eq!(packets.iter().filter(|p| p.vod).count(), audio as usize);
+        assert_eq!(stats.dropped.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_sustained_backlog_signals_before_dropping_frames() {
+        let mut output = Fanout::new(6_000_000);
+        let (stats, _rx) = connect(&mut output);
+        output.send(Kind::Key, 0, 16_666, &[1]);
+        for i in 1..=28 {
+            output.send(Kind::Video, i * 1_000_000 / 60, 16_666, &[2]);
+        }
+        assert_eq!(stats.dropped.load(Relaxed), 0);
+        assert_eq!(output.feedback(), (true, false));
+    }
+
+    #[test]
+    fn stalled_recording_does_not_cut_a_healthy_stream_bitrate() {
+        let mut output = Fanout::new(6_000_000);
+        let disk = Arc::<Counters>::default();
+        disk.live.store(true, Relaxed);
+        let blocked = output.add_disk(disk.clone(), 0);
+        let (network, rx) = connect(&mut output);
+        output.send(Kind::Key, 0, 16_666, &[1]);
+        drop(rx.try_recv().unwrap());
+        for i in 1..=90 {
+            output.send(Kind::Video, i * 1_000_000 / 60, 16_666, &[2]);
+            drop(rx.try_recv().unwrap());
+            assert_eq!(output.feedback(), (false, false));
+        }
+        assert_eq!(blocked.len(), 13);
+        assert!(disk.dropped.load(Relaxed) > 0);
+        assert_eq!(network.dropped.load(Relaxed), 0);
+        while blocked.try_recv().is_ok() {}
+        assert_eq!(output.feedback(), (false, true));
+    }
+
+    #[test]
+    fn network_cut_and_encoder_overshoot_do_not_multiply() {
+        let mut cap = RateCap::new(true);
+        let target = 6_000_000;
+        let allocation = 4_800_000;
+        assert!(cap.allow(0, allocation));
+        assert_eq!(cap.ceiling(target), allocation);
+        cap.sent(180_000, false);
+        assert!(cap.allow(16_667, allocation));
+        assert_eq!(cap.ceiling(target), 4_200_000);
+        assert!(cap.allow(1_000_000, allocation));
+        assert_eq!(cap.ceiling(target), allocation);
+    }
+
+    #[test]
     fn four_consumers_share_buffer_storage_and_reuse_it_once_released() {
         let mut output = Fanout::new(6_000_000);
         let readers = (0..4).map(|_| connect(&mut output)).collect::<Vec<_>>();
@@ -695,7 +841,7 @@ mod fanout_tests {
         assert_eq!(first.data.as_slice(), &[42]);
         assert!(slow.dropped.load(Relaxed) > 0);
         assert_eq!(fast.dropped.load(Relaxed), 0);
-        assert!(output.pools[1].0.len() <= 13);
+        assert!(output.pools[1].0.len() <= UPLOAD_VIDEO + 1);
         assert!(slow.request_key.load(Relaxed));
         assert_eq!(output.feedback(), (true, false));
         drop(first);

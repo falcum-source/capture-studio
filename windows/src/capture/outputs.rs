@@ -168,7 +168,7 @@ impl Workers {
     ) -> Result<(), String> {
         stats.live.store(true, Relaxed);
         stats.request_key.store(true, Relaxed);
-        let rx = queue.add_routed(stats.clone(), track, None);
+        let rx = queue.add_disk(stats.clone(), track);
         let notes = self.state.notes.clone();
         self.start("disk", move || match recorder.run(rx) {
             Ok(Some(name)) => {
