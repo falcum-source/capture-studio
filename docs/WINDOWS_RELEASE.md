@@ -1,4 +1,10 @@
-# Capture Studio 0.1.54 for Windows
+# Capture Studio 0.1.55 for Windows
+
+- Choose **Windows → Stream stats** for a compact viewer graph. Drag its title to either side, stack it with Chat, or float and resize it on another monitor. Your layout is saved.
+- Pick **All**, **YouTube** or **Twitch**. Hover over the graph for the exact count and local time. See current, average and peak viewers plus estimated revenue from reported paid activity.
+- Stats use your existing audience connection. Chat and Stream events can stay closed.
+
+### Also included from 0.1.54
 
 - The editor stays frosted when you switch apps or open Settings. You can still see movement behind the blur. The Windows title bar changes shade to show which window has focus.
 - If you already use **Frosted**, keep your current settings. To turn it on, open **Settings → Appearance**, raise **Transparency** above 0% and choose **Frosted → Yes**. On supported Windows 11 systems, turn on **Transparency effects** and turn off energy saver to see the blur.
