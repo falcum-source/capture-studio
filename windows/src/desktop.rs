@@ -299,6 +299,7 @@ impl Window {
                 }),
                 LPARAM(0),
             );
+            surface::install_edit(edit)?;
             fields[i] = edit;
         }
         Ok(fields)
@@ -2294,11 +2295,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let r=&*(l.0 as *const RECT);
             let _=SetWindowPos(h,None,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
         }
-        WM_CTLCOLOREDIT=>{
-            let dc=HDC(w.0 as _);
-            SetTextColor(dc,COLORREF(0x00f3eeee));SetBkColor(dc,COLORREF(0x001b1614));
-            SetDCBrushColor(dc,COLORREF(0x001b1614));
-            return LRESULT(GetStockObject(DC_BRUSH).0 as _)
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC=>{
+            return LRESULT(surface::edit_brush(HDC(w.0 as _)).0 as _)
         }
         WM_SETCURSOR if w.0 == h.0 as usize && l.0 as u16 == HTCLIENT as u16 => {
             // The editor always has a real Windows cursor, independent of
