@@ -150,6 +150,7 @@ mod tests {
             target: Target::default(),
             value: Some(Screen::still_frame(dev, src.clone())),
             layers: vec![0, 1],
+            previous: vec![],
         }];
         for _ in 0..2 {
             feed.subscribe(std::iter::once(Target::default()));
