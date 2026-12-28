@@ -1305,36 +1305,36 @@ impl View<'_> {
                     return;
                 }
             } else if let Profile(slot) = ui.page {
+                use crate::codec::Codec;
                 let out = &doc.outputs;
-                let codec = crate::codec::Codec::H264;
+                let codec = out.local_codec();
                 let p = out.get(slot);
-                self.c.text(
-                    x,
+                self.c
+                    .text(x, y + 18., "Recording & replay", 16., true, WHITE);
+                self.c.right(
+                    right,
                     y + 18.,
-                    "Recording & replays  ·  H.264",
-                    16.,
-                    true,
-                    WHITE,
+                    &format!("{}  ·  {}", codec.label(), p.label()),
+                    13.,
+                    false,
+                    ACCENT,
                 );
-                self.c.right(right, y + 18., &p.label(), 13., false, ACCENT);
-                let editable = out.followed().is_none();
+                let followed = out.followed();
                 {
                     use crate::outputs::RecordingSet::*;
                     self.c.text(x, y + 64., "Main file", 13., true, WHITE);
                     let mut labels = vec!["Custom".to_owned()];
                     let mut values = vec![None];
-                    for (i, _) in out.active() {
-                        labels.push(format!("Output {}", i + 1));
+                    for (i, d) in out.active() {
+                        let name = if d.site == 3 { "RTMP" } else { SITES[d.site] };
+                        labels.push(format!("{} · {name}", i + 1));
                         values.push(Some(i));
                     }
                     let choices: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
                     self.segments(
                         rect(x + 95., y + 44., width - 95., 40.),
                         &choices,
-                        values
-                            .iter()
-                            .position(|v| *v == out.followed())
-                            .unwrap_or(0),
+                        values.iter().position(|v| *v == followed).unwrap_or(0),
                         |i| Action::Follow(values[i]),
                     );
                     self.c.text(x, y + 110., "Save", 13., true, WHITE);
@@ -1344,22 +1344,25 @@ impl View<'_> {
                         out.files as usize,
                         |i| Action::RecordingSet([Single, BothCanvases, EachFormat][i]),
                     );
-                    let files = out.recordings();
+                    let files = out.recording_formats();
                     let limited = doc.tier == 0 && files.len() > 1;
                     let info = if limited {
                         "Multiple formats need Normal or Strong mode. See PC check.".to_owned()
                     } else {
-                        let shared = out.active().any(|(_, d)| {
-                            d.codec == codec && p.quality(doc.tier) == d.profile.quality(doc.tier)
+                        let shared = followed.or_else(|| {
+                            out.active()
+                                .find(|(_, d)| {
+                                    d.video_codec() == codec
+                                        && p.quality(doc.tier) == d.profile.quality(doc.tier)
+                                })
+                                .map(|(i, _)| i)
                         });
-                        let description = match out.files {
-                            Single if shared => "Shares the matching stream encoder",
-                            Single if out.active().next().is_some() => {
-                                "Separate H.264 encoder when live"
-                            }
-                            Single => "Replay uses the main file quality",
-                            BothCanvases => "One MP4 per canvas",
-                            EachFormat => "Main plus distinct stream formats",
+                        let description = if let Some(i) = shared {
+                            format!("Main file shares an encoder with Output {}", i + 1)
+                        } else if out.active().next().is_some() {
+                            "Main file uses a separate encoder when live".to_owned()
+                        } else {
+                            "Replay uses the main file settings".to_owned()
                         };
                         format!(
                             "{description}  ·  {} MP4{}  ·  ~{} MB/min",
@@ -1375,8 +1378,8 @@ impl View<'_> {
                         false,
                         if limited { RED } else { MUTED },
                     );
-                    if !editable {
-                        for (i, profile) in files.iter().enumerate() {
+                    if followed.is_some() {
+                        for (i, (profile, file_codec)) in files.iter().enumerate() {
                             let dy = 190. + 32. * i as f32;
                             let name = if i == 0 {
                                 "Main & replay".into()
@@ -1384,12 +1387,18 @@ impl View<'_> {
                                 format!("File {}", i + 1)
                             };
                             self.c.text(x, y + dy, &name, 14., true, WHITE);
-                            self.c
-                                .right(right, y + dy, &profile.label(), 13., false, ACCENT);
+                            self.c.right(
+                                right,
+                                y + dy,
+                                &format!("{}  ·  {}", file_codec.label(), profile.label()),
+                                13.,
+                                false,
+                                ACCENT,
+                            );
                         }
                         self.c.fit_text(
                             mid(327., 24.),
-                            "Choose Custom to set a different bitrate, resolution or frame rate.",
+                            "Choose Custom to change the codec or quality for recording and replay.",
                             13.,
                             false,
                             MUTED,
@@ -1403,30 +1412,42 @@ impl View<'_> {
                         );
                     }
                 }
-                if editable {
-                    self.c.text(x, y + 196., "Canvas", 13., false, MUTED);
+                if followed.is_none() {
+                    let col = (width - 16.) / 2.;
+                    let second = right - col;
+                    self.c.text(x, y + 178., "Canvas", 13., true, MUTED);
                     self.segments(
-                        rect(x + 122., y + 178., width - 122., 36.),
-                        &["Main 16:9", "Vertical 9:16"],
+                        rect(x, y + 190., col, 36.),
+                        &["Wide 16:9", "Vertical 9:16"],
                         p.vertical as usize,
                         |i| Action::Orientation(i == 1),
                     );
-                    self.c.text(x, y + 239., "Resolution", 13., false, MUTED);
+                    self.c
+                        .text(second, y + 178., "Video codec", 13., true, MUTED);
+                    let codecs = [Codec::H264, Codec::Hevc, Codec::Av1];
+                    self.segments(
+                        rect(second, y + 190., col, 36.),
+                        &codecs.map(Codec::label),
+                        codecs.iter().position(|v| *v == codec).unwrap_or(0),
+                        |i| Action::Codec(codecs[i]),
+                    );
+                    self.c.text(x, y + 242., "Resolution", 13., true, MUTED);
                     let res = ["720p", "1080p", "1440p"];
                     self.segments(
-                        rect(x + 122., y + 221., width - 122., 36.),
+                        rect(x, y + 254., col, 36.),
                         &res,
                         (p.lines / 360 - 2) as usize,
                         |i| Action::Resolution(720 + 360 * i as u32),
                     );
-                    self.c.text(x, y + 282., "Frame rate", 13., false, MUTED);
+                    self.c
+                        .text(second, y + 242., "Frame rate", 13., true, MUTED);
                     self.segments(
-                        rect(x + 122., y + 264., width - 122., 36.),
+                        rect(second, y + 254., col, 36.),
                         &["30 fps", "60 fps"],
                         (p.fps == 60) as usize,
                         |i| Action::Fps(30 + 30 * i as u32),
                     );
-                    self.c.text(x, y + 325., "Bitrate", 13., false, MUTED);
+                    self.c.text(x, y + 325., "Bitrate", 13., true, MUTED);
                     for (offset, change) in [(0., -1000), (54., -250), (292., 250), (346., 1000)] {
                         self.button(
                             rect(x + 122. + offset, y + 307., 50., 36.),

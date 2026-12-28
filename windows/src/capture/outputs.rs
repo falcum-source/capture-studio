@@ -73,7 +73,7 @@ impl Prepared {
 pub(super) struct Request {
     pub prepared: Prepared,
     pub doc: Studio,
-    pub layers: Layers,
+    pub layers: Option<Layers>,
     pub active: Active,
     pub done: Sender<Result<(), String>>,
 }
@@ -169,11 +169,12 @@ impl Workers {
             .position(|g| g.recording == Some(0))
             .ok_or("Missing replay profile.")?;
         let stats = self.state.replay.clone();
-        let result = Recorder::open(
+        let result = Recorder::open_codec(
             self.dir.clone(),
             false,
             seconds,
             groups[index].quality,
+            groups[index].codec,
             stats.clone(),
             self.state.notes.clone(),
         )
@@ -327,10 +328,20 @@ impl Workers {
         request: Request,
     ) -> Result<(), String> {
         let next = request.doc.groups();
+        let Some(layers) = request.layers else {
+            if !Group::same_video_outputs(groups, &next) {
+                return Err("The active video outputs changed. Try again.".into());
+            }
+            let queues = self.stage(&request.doc, &request.active, &next, request.prepared)?;
+            self.connect(&request.doc, request.active, videos, queues);
+            *groups = next;
+            self.threads.retain(|h| !h.is_finished());
+            return Ok(());
+        };
         // Open only new formats. A driver that has run out of concurrent
         // sessions must leave the existing capture and its workers intact.
         let mut fresh = Vec::new();
-        for (g, layer) in next.iter().zip(&request.layers) {
+        for (g, layer) in next.iter().zip(&layers) {
             if !groups.iter().any(|old| old.same_encoder(g)) {
                 let enc = card.start_group(g).map_err(|_| {
                     format!(
@@ -367,7 +378,7 @@ impl Workers {
             })
             .collect();
         self.connect(&request.doc, request.active.clone(), &mut ordered, queues);
-        for ((g, video), layer) in next.iter().zip(&mut ordered).zip(&request.layers) {
+        for ((g, video), layer) in next.iter().zip(&mut ordered).zip(&layers) {
             if groups
                 .iter()
                 .any(|old| old.same_encoder(g) && old.slots.is_empty() != g.slots.is_empty())
