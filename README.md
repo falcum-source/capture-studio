@@ -22,7 +22,9 @@ Hold near the top or bottom of a long list to scroll. Press **Esc** or drop outs
 
 ## Preview controls
 
-The preview starts on and stays visible while you record, stream or run the replay buffer. The top bar shows the elapsed time and bitrate during capture.
+The preview starts on. Both canvases keep playing when you switch apps, drag a source, or move or resize a studio window. You can hold a window by its title bar without freezing the picture. Minimizing the studio pauses the preview until you restore it.
+
+During recording, streaming or replay buffering, the top bar keeps showing elapsed time and bitrate even when another app has focus.
 
 Right-click anywhere in the preview and choose **Disable Preview**. The picture stops updating and the controls stay in place. Click the centered **Enable Preview** button or right-click the same area and choose **Enable Preview**. The choice applies to both canvases and is saved across restarts. Recording, streaming and replay continue either way.
 
@@ -85,7 +87,9 @@ Before capture, the studio opens only enabled inputs for metering. Windows may s
 
 **Performance** shows the last preview session. Keep both windows visible and play moving content for 10 seconds focused and 10 seconds with another window active. Check whether the polling rate is close to 60 Hz. New frames per second can be lower for static content. Missed counts skipped clock deadlines, max is the longest poll gap and the last number is average CPU time from polling through submission for changed cursor visuals. This excludes display scanout and system input delay. Save a text report for comparison. Recording and streaming run on a separate clock.
 
-Menus appear above the live picture on both canvases. The preview keeps updating while Settings, Chat or Events are open, even when another app takes focus. **Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. During capture, both canvases share the active sources and follow their frame rates. Minimizing pauses the preview until you restore the window. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
+Menus appear above the live picture on both canvases. To check for pauses, play a video in a captured window. Drag the studio, Settings, Chat or Events by its title bar, hold still for a few seconds, then release. The picture should keep moving throughout.
+
+**Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. During capture, both canvases share the active sources and follow their frame rates. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
 
 Windows can switch to a protected desktop for an administrator prompt. Display capture may freeze or go black while the prompt is open. After you approve or cancel it, Capture Studio reconnects to the same monitor. To check recovery, move a window across the display and watch both canvases. You can also make a short test recording and check that motion resumes after the prompt.
 
