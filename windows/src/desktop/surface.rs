@@ -45,9 +45,12 @@ pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
     if mode == Backdrop::Opaque || !DwmIsCompositionEnabled().is_ok_and(|v| v.as_bool()) {
         return Backdrop::Opaque;
     }
-    // Desktop Acrylic on supported Windows 11 builds. Windows may substitute
-    // a solid backdrop for power, accessibility or transparency policy.
-    if mode == Backdrop::Acrylic && material(h, DWMSBT_TRANSIENTWINDOW) {
+    // A clear fallback would expose the desktop behind the controls, even
+    // at 100% transparency where the editor contributes no background.
+    if mode == Backdrop::Acrylic {
+        if !material(h, DWMSBT_TRANSIENTWINDOW) {
+            return Backdrop::Opaque;
+        }
         if DwmExtendFrameIntoClientArea(
             h,
             &MARGINS {
@@ -62,6 +65,7 @@ pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
             return Backdrop::Acrylic;
         }
         material(h, DWMSBT_NONE);
+        return Backdrop::Opaque;
     }
     // On Windows 10/11 this legacy composition API enables per-pixel alpha.
     // The region lies entirely outside the client. No blur material is set.
