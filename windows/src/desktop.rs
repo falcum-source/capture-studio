@@ -13,7 +13,7 @@ use capture_studio::audience::Tab;
 use capture_studio::studio::Backdrop;
 use capture_studio::{
     check::Report,
-    draw::{Canvas, Icon, ACCENT},
+    draw::{Canvas, ACCENT},
     editor::{
         Action, Drag, Editor, Effect, Field, Page, Preview, PreviewConfig, SourceList,
         WindowVisibility,
@@ -31,7 +31,7 @@ use capture_studio::{
 };
 use std::{cell::RefCell, fs, mem::size_of, path::PathBuf};
 use windows::{
-    core::{w, Result, HSTRING, PWSTR},
+    core::{w, Result, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
@@ -2785,17 +2785,8 @@ pub fn run() -> Result<()> {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = w!("app.capturestudio");
-        let mut logo = Canvas::new(64, 64, 1.);
-        logo.icon(Icon::Logo, 32., 32., 62., ACCENT);
-        let icon = CreateIconFromResourceEx(
-            &logo.pixels.encode_png().unwrap(),
-            true,
-            0x30000,
-            32,
-            32,
-            LR_DEFAULTCOLOR,
-        )
-        .unwrap_or_default();
+        // winresource's set_icon uses resource 1. LoadIconW returns a shared handle.
+        let icon = LoadIconW(instance, PCWSTR(1 as _))?;
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: instance,
@@ -2904,7 +2895,6 @@ pub fn run() -> Result<()> {
             }
             let _ = DeleteObject(window.font);
         }
-        let _ = DestroyIcon(icon);
         RoUninitialize();
         Ok(())
     }
