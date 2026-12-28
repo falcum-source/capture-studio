@@ -1,12 +1,23 @@
 //! Recoverable fragments while recording, an indexed MP4 once stopped.
 //! Both use the same sample descriptions. No second encode or movie copy.
 mod index;
-use crate::studio::Quality;
+use crate::{codec::Codec, studio::Quality};
 pub use index::Index;
 use std::io::{self, Write};
 
 const CLOCK: u32 = 1_000_000;
 pub const ASC: [u8; 2] = [0x11, 0x90]; // MPEG-4 AAC LC, 48 kHz, stereo.
+
+// All three sample entries use a VisualSampleEntry followed by their
+// decoder configuration record. The payloads are already MP4-ready when
+// they leave Bitstream, including the four-byte NAL lengths for AVC/HEVC.
+fn tags(codec: Codec) -> (&'static [u8; 4], &'static [u8; 4]) {
+    match codec {
+        Codec::H264 => (b"avc1", b"avcC"),
+        Codec::Hevc => (b"hvc1", b"hvcC"),
+        Codec::Av1 => (b"av01", b"av1C"),
+    }
+}
 
 #[derive(Default)]
 // The second field counts table bytes streamed directly from a temporary
@@ -64,7 +75,13 @@ impl Boxes {
             b.u32(3);
         });
     }
-    fn track(&mut self, video: bool, q: Quality, avcc: &[u8], finalised: Option<&index::Track>) {
+    fn track(
+        &mut self,
+        q: Quality,
+        picture: Option<(Codec, &[u8])>,
+        finalised: Option<&index::Track>,
+    ) {
+        let video = picture.is_some();
         let duration = finalised.map_or(0, |t| t.movie_time());
         let media = finalised.map_or(0, |t| t.length);
         let delay = finalised.map_or(0, |t| t.delay);
@@ -135,8 +152,9 @@ impl Boxes {
                         b.atom(b"stsd", |b| {
                             b.u32(0);
                             b.u32(1);
-                            if video {
-                                b.atom(b"avc1", |b| {
+                            if let Some((codec, config)) = picture {
+                                let (entry, decoder) = tags(codec);
+                                b.atom(entry, |b| {
                                     b.pad(6);
                                     b.u16(1);
                                     b.pad(16);
@@ -149,7 +167,7 @@ impl Boxes {
                                     b.pad(32);
                                     b.u16(24);
                                     b.u16(0xffff);
-                                    b.atom(b"avcC", |b| b.raw(avcc));
+                                    b.atom(decoder, |b| b.raw(config));
                                 });
                             } else {
                                 b.atom(b"mp4a", |b| {
@@ -187,12 +205,19 @@ impl Boxes {
     }
 }
 pub fn init(q: Quality, avcc: &[u8]) -> Vec<u8> {
+    init_codec(q, Codec::H264, avcc)
+}
+
+pub fn init_codec(q: Quality, codec: Codec, config: &[u8]) -> Vec<u8> {
     let mut b = Boxes::default();
-    b.atom(b"ftyp", |b| b.raw(b"iso6\0\0\0\x01iso6isommp41avc1"));
+    b.atom(b"ftyp", |b| {
+        b.raw(b"iso6\0\0\0\x01iso6isommp41");
+        b.raw(tags(codec).0);
+    });
     b.atom(b"moov", |b| {
         b.movie_header(CLOCK, 0);
-        b.track(true, q, avcc, None);
-        b.track(false, q, avcc, None);
+        b.track(q, Some((codec, config)), None);
+        b.track(q, None, None);
         b.atom(b"mvex", |b| {
             for id in [1, 2] {
                 b.atom(b"trex", |b| {
@@ -270,7 +295,7 @@ pub fn write(out: &mut impl Write, h: &[u8; HEADER], data: &[u8]) -> io::Result<
 
 /// Accept only this app's original, single-description movie header. The
 /// generated template also fixes all nested lengths and track locations.
-pub(crate) fn original(input: &mut impl io::Read) -> io::Result<(Quality, Vec<u8>)> {
+pub(crate) fn original(input: &mut impl io::Read) -> io::Result<(Quality, Codec, Vec<u8>)> {
     let bad = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -293,27 +318,41 @@ pub(crate) fn original(input: &mut impl io::Read) -> io::Result<(Quality, Vec<u8
         bitrate: 0,
         audio: 0,
     };
-    let template = init(q, &[]);
+    // The last compatible brand in our fixed 32-byte fragment ftyp
+    // selects the template. Do not search untrusted bytes for box names.
+    let codec = match &prefix[28..32] {
+        b"avc1" => Codec::H264,
+        b"hvc1" => Codec::Hevc,
+        b"av01" => Codec::Av1,
+        _ => return Err(bad()),
+    };
+    let (entry, decoder) = tags(codec);
+    let template = init_codec(q, codec, &[]);
     let extra = bytes.len().checked_sub(template.len()).ok_or_else(bad)?;
-    if !(7..=65535).contains(&extra) {
+    if !(4..=65535).contains(&extra) {
         return Err(bad());
     }
     let locate = |tag: &[u8; 4]| template.windows(4).rposition(|v| v == tag).unwrap();
-    let at = locate(b"avc1") + 28;
+    let at = locate(entry) + 28;
     q.width = u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap()) as u32;
     q.height = u16::from_be_bytes(bytes[at + 2..at + 4].try_into().unwrap()) as u32;
     let at = locate(b"esds") + extra + 20;
     q.audio = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-    let at = locate(b"avcC") + 4;
-    let avcc = &bytes[at..at + extra];
+    let at = locate(decoder) + 4;
+    let config = &bytes[at..at + extra];
+    let valid = match codec {
+        Codec::H264 => config.len() >= 7 && config[0] == 1,
+        Codec::Hevc => config.len() > 23 && config[0] == 1 && config[21] & 3 == 3,
+        Codec::Av1 => config[0] == 0x81,
+    };
     if !(2..=8192).contains(&q.width)
         || !(2..=8192).contains(&q.height)
-        || avcc[0] != 1
-        || init(q, avcc) != bytes
+        || !valid
+        || init_codec(q, codec, config) != bytes
     {
         return Err(bad());
     }
-    Ok((q, avcc.to_vec()))
+    Ok((q, codec, config.to_vec()))
 }
 
 /// Recognise complete samples from the original recorder. Check the entire
@@ -339,6 +378,50 @@ pub(crate) fn original_sample(h: &[u8; HEADER], seq: u32) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recover_the_exact_video_description_and_reject_mismatched_headers() {
+        let q = Quality {
+            width: 2560,
+            height: 1440,
+            fps: 60,
+            bitrate: 18_000_000,
+            audio: 160_000,
+        };
+        // Include box names inside opaque decoder data. Recovery must use
+        // the trusted offsets even if a driver includes such byte sequences.
+        let hevc = [
+            1, 1, 96, 0, 0, 0, 144, 0, 0, 0, 0, 0, 153, 240, 0, 252, 253, 248, 248, 0, 0, 15, 1,
+            160, 0, 1, 0, 6, 0x40, 1, b'e', b's', b'd', b's',
+        ];
+        for (codec, config) in [
+            (Codec::H264, &[1, 2, 3, 4, 5, 6, 7][..]),
+            (Codec::Hevc, &hevc[..]),
+            (Codec::Av1, &[0x81, 13, 12, 0][..]),
+        ] {
+            let bytes = init_codec(q, codec, config);
+            let mut input = &bytes[..];
+            let (recovered, format, saved) = original(&mut input).unwrap();
+            assert!(input.is_empty());
+            assert_eq!(format, codec);
+            assert_eq!(saved, config);
+            assert_eq!(
+                (recovered.width, recovered.height, recovered.audio),
+                (q.width, q.height, q.audio)
+            );
+            let (entry, decoder) = tags(codec);
+            assert_eq!(&bytes[28..32], entry);
+            let locate = |tag: &[u8; 4]| bytes.windows(4).rposition(|v| v == tag).unwrap();
+            for offset in [28, locate(entry), locate(decoder), locate(decoder) + 4] {
+                let mut broken = bytes.clone();
+                broken[offset] ^= 0x10;
+                assert_eq!(
+                    original(&mut broken.as_slice()).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+        }
+    }
+
     #[test]
     fn rebase_long_session() {
         let mut h = header(282, 8_000_000_000, 16_667, 1000, true, true);

@@ -164,11 +164,14 @@ impl Destination {
 pub struct Outputs {
     pub streams: [Destination; SLOTS],
     pub record: Profile,
+    /// Custom recording codec. Following an output resolves its codec at
+    /// capture time without changing this saved preference.
+    pub record_codec: Codec,
     pub record_track: usize,
     pub files: RecordingSet,
     // Local capture resolves profiles before removing every network route.
     #[serde(skip)]
-    local_profiles: Vec<Profile>,
+    local_formats: Vec<(Profile, Codec)>,
     /// None selects a separate profile. The sentinel SLOTS follows the first active output.
     pub follow: Option<usize>,
 }
@@ -177,9 +180,10 @@ impl Default for Outputs {
         Self {
             streams: Default::default(),
             record: Profile::default(),
+            record_codec: Codec::H264,
             record_track: 0,
             files: RecordingSet::Single,
-            local_profiles: Vec::new(),
+            local_formats: Vec::new(),
             follow: Some(SLOTS),
         }
     }
@@ -205,36 +209,57 @@ impl Outputs {
         }
         self.active().next().map(|(i, _)| i)
     }
-    pub fn local(&self) -> Profile {
+    fn local_format(&self) -> (Profile, Codec) {
         self.followed()
-            .map(|i| self.streams[i].profile)
-            .unwrap_or(self.record)
+            .map_or((self.record, self.record_codec), |i| {
+                let d = &self.streams[i];
+                (d.profile, d.video_codec())
+            })
     }
-    /// File zero owns replay. Resolve all other formats without opening a
-    /// stream, preferring an existing encoder over a second conversion.
+    pub fn local(&self) -> Profile {
+        self.local_format().0
+    }
+    pub fn local_codec(&self) -> Codec {
+        self.local_format().1
+    }
     pub fn recordings(&self) -> Vec<Profile> {
-        if !self.local_profiles.is_empty() {
-            return self.local_profiles.clone();
+        self.recording_formats()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+    /// File zero owns replay. Resolve codec and quality before detaching
+    /// network routes so local-only starts use exactly the same video.
+    pub fn recording_formats(&self) -> Vec<(Profile, Codec)> {
+        if !self.local_formats.is_empty() {
+            return self.local_formats.clone();
         }
-        let primary = self.local();
-        let mut files = vec![primary];
+        let (primary, codec) = self.local_format();
+        let mut files = vec![(primary, codec)];
         match self.files {
             RecordingSet::Single => {}
             RecordingSet::BothCanvases => {
                 let opposite = self
                     .active()
-                    .map(|(_, d)| d.profile)
-                    .find(|p| p.vertical != primary.vertical)
-                    .unwrap_or(Profile {
-                        vertical: !primary.vertical,
-                        ..primary
-                    });
+                    .find(|(_, d)| d.profile.vertical != primary.vertical)
+                    .map(|(_, d)| (d.profile, d.video_codec()))
+                    .unwrap_or((
+                        Profile {
+                            vertical: !primary.vertical,
+                            ..primary
+                        },
+                        codec,
+                    ));
                 files.push(opposite);
             }
             RecordingSet::EachFormat => {
                 for (_, d) in self.active() {
-                    if !files.iter().any(|p| p.quality(0) == d.profile.quality(0)) {
-                        files.push(d.profile);
+                    let codec = d.video_codec();
+                    if !files
+                        .iter()
+                        .any(|(p, c)| *c == codec && p.quality(0) == d.profile.quality(0))
+                    {
+                        files.push((d.profile, codec));
                     }
                 }
             }
@@ -242,21 +267,21 @@ impl Outputs {
         files
     }
     pub(crate) fn detach_streams(&mut self, full: bool) {
-        let profiles = if full {
-            self.recordings()
+        let formats = if full {
+            self.recording_formats()
         } else {
-            vec![self.local()]
+            vec![self.local_format()]
         };
-        self.record = profiles[0];
-        self.local_profiles = profiles;
+        (self.record, self.record_codec) = formats[0];
+        self.local_formats = formats;
         self.streams = Default::default();
         self.follow = None;
     }
     pub fn recording_mb_per_minute(&self, tier: usize) -> u32 {
         let kbps: u32 = self
-            .recordings()
+            .recording_formats()
             .iter()
-            .map(|p| p.kbps + p.quality(tier).audio / 1000)
+            .map(|(p, _)| p.kbps + p.quality(tier).audio / 1000)
             .sum();
         (kbps * 60).div_ceil(8000)
     }
@@ -269,7 +294,7 @@ impl Outputs {
     pub fn edit(&mut self, index: usize) -> &mut Profile {
         if index == RECORDING {
             if self.followed().is_some() {
-                self.record = self.local();
+                (self.record, self.record_codec) = self.local_format();
             }
             self.follow = None;
             &mut self.record
@@ -367,6 +392,16 @@ impl Group {
     pub fn same_encoder(&self, other: &Self) -> bool {
         self.codec == other.codec && self.quality == other.quality
     }
+
+    /// Attaching a file writer to existing encoders needs no new artwork.
+    /// Keep stream visibility and group order intact, including during a fade.
+    pub fn same_video_outputs(current: &[Self], next: &[Self]) -> bool {
+        current.len() == next.len()
+            && current
+                .iter()
+                .zip(next)
+                .all(|(a, b)| a.same_encoder(b) && a.slots == b.slots)
+    }
 }
 impl Studio {
     /// Merge profiles on the same canvas without increasing bitrate, size
@@ -374,10 +409,10 @@ impl Studio {
     pub fn match_output_quality(&mut self) {
         let include_main = self.full || self.replay != 0;
         let out = &mut self.outputs;
-        let main = out.local();
+        let (main, main_codec) = out.local_format();
         for vertical in [false, true] {
             for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
-                let include_main = include_main && codec == Codec::H264;
+                let include_main = include_main && codec == main_codec;
                 let mut profiles = out
                     .active()
                     .filter(|(_, d)| d.video_codec() == codec)
@@ -413,37 +448,37 @@ impl Studio {
 
     pub fn groups(&self) -> Vec<Group> {
         let mut groups: Vec<Group> = vec![];
-        let mut attach = |p: Profile, slot: Option<usize>, recording: Option<usize>| {
-            let codec = slot.map_or(Codec::H264, |i| self.outputs.streams[i].video_codec());
-            let quality = p.quality(self.tier);
-            let j = groups
-                .iter()
-                .position(|g| g.quality == quality && g.codec == codec)
-                .unwrap_or_else(|| {
-                    groups.push(Group {
-                        codec,
-                        quality,
-                        slots: vec![],
-                        recording: None,
+        let mut attach =
+            |(p, codec): (Profile, Codec), slot: Option<usize>, recording: Option<usize>| {
+                let quality = p.quality(self.tier);
+                let j = groups
+                    .iter()
+                    .position(|g| g.quality == quality && g.codec == codec)
+                    .unwrap_or_else(|| {
+                        groups.push(Group {
+                            codec,
+                            quality,
+                            slots: vec![],
+                            recording: None,
+                        });
+                        groups.len() - 1
                     });
-                    groups.len() - 1
-                });
-            if let Some(i) = slot {
-                groups[j].slots.push(i);
-            } else {
-                groups[j].recording = recording;
-            }
-        };
+                if let Some(i) = slot {
+                    groups[j].slots.push(i);
+                } else {
+                    groups[j].recording = recording;
+                }
+            };
         for (i, d) in self.outputs.active() {
-            attach(d.profile, Some(i), None);
+            attach((d.profile, d.video_codec()), Some(i), None);
         }
         // With every destination paused, the PC check still tests local recording.
         if self.full || (self.outputs.active().next().is_none() && self.replay == 0) {
-            for (i, p) in self.outputs.recordings().into_iter().enumerate() {
-                attach(p, None, Some(i));
+            for (i, format) in self.outputs.recording_formats().into_iter().enumerate() {
+                attach(format, None, Some(i));
             }
         } else if self.replay != 0 {
-            attach(self.outputs.local(), None, Some(0));
+            attach(self.outputs.local_format(), None, Some(0));
         }
         groups
     }

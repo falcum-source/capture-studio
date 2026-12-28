@@ -105,6 +105,7 @@ pub fn check(
             candidate.tier = tier;
             let out = &mut candidate.outputs;
             let record_vertical = out.local().vertical;
+            let record_codec = out.local_codec();
             let mut twitch = [false; 2];
             for (_, d) in out.active() {
                 twitch[d.profile.vertical as usize] |= d.site == 1;
@@ -132,8 +133,7 @@ pub fn check(
                 let matching = out
                     .active()
                     .find(|(_, d)| {
-                        d.profile.vertical == record_vertical
-                            && d.video_codec() == crate::codec::Codec::H264
+                        d.profile.vertical == record_vertical && d.video_codec() == record_codec
                     })
                     .map(|(i, _)| i);
                 out.follow = matching;

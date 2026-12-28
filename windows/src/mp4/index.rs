@@ -1,13 +1,23 @@
 //! Classic MP4 sample tables, backed by two small delete-on-close files.
 //! Only one pending sample per track. Offset and timing data are never
 //! accumulated in RAM and finish() never scans or copies the video itself.
-use super::{Boxes, Quality};
+use super::{tags, Boxes, Codec, Quality};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 
 const MOVIE: u32 = 1_000;
 const LIMIT: u32 = 75_000_000; // Even two worst-case tables fit a 32-bit moov.
-const FTYP: &[u8; 32] = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41";
+
+// Keep the same 32-byte ftyp footprint so no sample offsets change.
+fn file_type(codec: Codec) -> [u8; 32] {
+    let mut bytes = *b"\0\0\0\x20ftypisom\0\0\x02\0isomiso6    mp41";
+    if codec == Codec::H264 {
+        bytes[20..24].copy_from_slice(b"iso2");
+    }
+    bytes[24..28].copy_from_slice(tags(codec).0);
+    bytes
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid recording index")
 }
@@ -219,7 +229,17 @@ impl Index {
         }
     }
 
-    pub fn finish(mut self, file: &mut File, q: Quality, avcc: &[u8]) -> io::Result<()> {
+    pub fn finish(self, file: &mut File, q: Quality, avcc: &[u8]) -> io::Result<()> {
+        self.finish_codec(file, q, Codec::H264, avcc)
+    }
+
+    pub fn finish_codec(
+        mut self,
+        file: &mut File,
+        q: Quality,
+        codec: Codec,
+        config: &[u8],
+    ) -> io::Result<()> {
         if self.video.keys == 0 || self.position != file.stream_position()? || self.position < 48 {
             return Err(invalid());
         }
@@ -231,10 +251,10 @@ impl Index {
         let has_audio = self.audio.frames > 0;
         boxes.atom(b"moov", |b| {
             b.movie_header(MOVIE, self.video.movie_time().max(self.audio.movie_time()));
-            b.track(true, q, avcc, Some(&self.video));
+            b.track(q, Some((codec, config)), Some(&self.video));
             mid = b.0.len();
             if has_audio {
-                b.track(false, q, avcc, Some(&self.audio));
+                b.track(q, None, Some(&self.audio));
             }
         });
         out.write_all(&boxes.0[..mid])?;
@@ -252,7 +272,7 @@ impl Index {
         // as padding inside one large mdat. Only the indexed samples play.
         out.rewind()?;
         let mut header = [0u8; 48];
-        header[..32].copy_from_slice(FTYP);
+        header[..32].copy_from_slice(&file_type(codec));
         header[32..40].copy_from_slice(b"\0\0\0\x01mdat");
         header[40..48].copy_from_slice(&(self.position - 32).to_be_bytes());
         out.write_all(&header)?;

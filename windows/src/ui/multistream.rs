@@ -338,11 +338,6 @@ impl View<'_> {
                 RED,
             );
         }
-        // Following a different codec can require a separate H.264 replay
-        // encoder even after all network destinations match their peers.
-        if doc.outputs.followed().is_some() {
-            groups.retain(|g| !g.slots.is_empty());
-        }
         if groups.iter().enumerate().any(|(i, g)| {
             groups[..i].iter().any(|other| {
                 g.codec == other.codec
