@@ -288,7 +288,7 @@ impl View<'_> {
             let colour = if self.over(action) { WHITE } else { ACCENT };
             self.c.centre(area, label, 13., true, colour);
             self.hit(area, action);
-            if ui.preview == Preview::Failed {
+            if ui.preview == Preview::Failed && ui.simulation.is_none() {
                 ui.layer_frames[side].clear();
                 return;
             }
@@ -1057,13 +1057,13 @@ impl View<'_> {
             SceneOptions => ("Scene options", 358.),
             RemoveScene => ("Delete scene?", 196.),
             RemoveLayer(_) => ("Remove source?", 196.),
-            LayerOptions(i)
-                if ui.doc.scene().layers[i].video().is_some()
-                    && matches!(ui.video_status[i], VideoStatus::Failed(_)) =>
-            {
-                ("Source options", 416.)
+            LayerOptions(i) => {
+                let layer = &ui.doc.scene().layers[i];
+                let extra = matches!(layer.source, Source::Audience(_))
+                    || (layer.video().is_some()
+                        && matches!(ui.video_status[i], VideoStatus::Failed(_)));
+                ("Source options", if extra { 416. } else { 362. })
             }
-            LayerOptions(_) => ("Source options", 362.),
             EditText(_) => ("Edit text", 220.),
             AddText => ("Add text", 220.),
             Studio | Menu(_) | Obs(_) | Performance | Updates | Audience(_) => return,
@@ -2289,9 +2289,31 @@ impl View<'_> {
                         action,
                         !matches!(layer.source, Source::Picture(_)) && !layer.locked,
                     );
+                    let extra = if matches!(layer.source, Source::Audience(_)) {
+                        let running = ui.simulation.is_some();
+                        option(
+                            self,
+                            1.,
+                            if running { Icon::Stop } else { Icon::Layers },
+                            if running {
+                                "Stop simulation"
+                            } else {
+                                "Simulate overlays"
+                            },
+                            if running {
+                                Action::StopSimulation
+                            } else {
+                                Action::Simulate
+                            },
+                            layer.visible,
+                        );
+                        1.
+                    } else {
+                        0.
+                    };
                     option(
                         self,
-                        1.,
+                        1. + extra,
                         Icon::Up,
                         "Move forward",
                         Action::Move(i, true),
@@ -2299,7 +2321,7 @@ impl View<'_> {
                     );
                     option(
                         self,
-                        2.,
+                        2. + extra,
                         Icon::Down,
                         "Move backward",
                         Action::Move(i, false),
@@ -2307,7 +2329,7 @@ impl View<'_> {
                     );
                     option(
                         self,
-                        3.,
+                        3. + extra,
                         Icon::Trash,
                         "Remove source",
                         Action::Open(RemoveLayer(i)),

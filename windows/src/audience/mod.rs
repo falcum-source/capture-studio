@@ -1,7 +1,9 @@
 //! Live audience data is separate from the stream keys and the media pipes.
 //! Only the newest messages and alerts stay in memory, never in the settings.
 mod desk;
+mod simulation;
 pub use desk::{Command, Desk, Tab};
+pub use simulation::Simulation;
 mod design;
 pub mod sound;
 pub use design::{Design, Rule, Sound, KINDS};

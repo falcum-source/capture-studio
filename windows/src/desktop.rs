@@ -184,6 +184,7 @@ const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const LEVEL_TIMER: usize = 27;
 const BROWSER_TIMER: usize = 28;
+const SIMULATION_TIMER: usize = 29;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
 
@@ -524,7 +525,17 @@ impl Window {
         self.auto_update(false);
         self.redraw();
     }
+    unsafe fn end_simulation(&mut self) {
+        self.ui.simulation = None;
+        let _ = KillTimer(self.h, SIMULATION_TIMER);
+        events::clear_samples();
+        self.redraw();
+    }
     unsafe fn start(&mut self, mode: Mode) {
+        // Global capture shortcuts can bypass the editor action handler.
+        if self.ui.simulation.is_some() {
+            self.end_simulation();
+        }
         if self.capture.is_some() {
             return;
         }
@@ -1364,7 +1375,19 @@ impl Window {
         } else {
             String::new()
         };
-        match self.ui.action(a, &input) {
+        let simulating = self.ui.simulation.is_some();
+        let effect = self.ui.action(a, &input);
+        if simulating && self.ui.simulation.is_none() {
+            self.end_simulation();
+        } else if !simulating
+            && self.ui.simulation.is_some()
+            && SetTimer(self.h, SIMULATION_TIMER, 500, None) == 0
+        {
+            self.end_simulation();
+            self.ui
+                .notice("Could not start the simulation timer.", true);
+        }
+        match effect {
             Effect::TestLevels => {
                 if self.ui.testing_audio {
                     self.stop_meter();
@@ -1640,6 +1663,7 @@ impl Window {
         match key {
             VK_ESCAPE if self.ui.audio_list.is_some() => self.act(Action::AudioBack),
             VK_ESCAPE if self.ui.page != Page::Studio => self.act(Action::Close),
+            VK_ESCAPE if self.ui.simulation.is_some() => self.act(Action::StopSimulation),
             VK_TAB => {
                 if in_edit {
                     let i = self
@@ -1854,6 +1878,13 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_TIMER if w.0==LEVEL_TIMER=>with_window(|window|window.meters()),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
+        WM_TIMER if w.0==SIMULATION_TIMER=>with_window(|window|{
+            if window.ui.simulation.is_none() || window.capture.is_some() {
+                window.end_simulation();
+            } else if !IsIconic(h).as_bool() && window.ui.simulation_tick(std::time::Instant::now()) {
+                window.redraw();
+            }
+        }),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
             if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
                 let _=KillTimer(h,NAV_TIMER);
