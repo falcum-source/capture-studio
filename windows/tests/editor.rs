@@ -999,21 +999,31 @@ fn appearance_is_a_reversible_draft_and_never_changes_exported_artwork() {
 }
 
 #[test]
-fn switching_windows_preserves_editor_transparency_and_restores_frosting() {
+fn opening_and_closing_settings_preserves_the_editor_backdrop() {
     use capture_studio::draw::{BASE, CARD, RAIL, WHITE};
     use capture_studio::studio::Backdrop::{Acrylic, Clear, Opaque};
 
     let mut canvas = Canvas::new(4, 4, 1.);
-    for (transparency, frosted, active, inactive, alpha) in [
-        (0, true, Opaque, Opaque, 255),
-        (50, false, Clear, Clear, 128),
-        (50, true, Acrylic, Clear, 128),
-        (100, true, Acrylic, Clear, 0),
+    for (transparency, frosted, expected, alpha) in [
+        (0, true, Opaque, 255),
+        (50, false, Clear, 128),
+        (50, true, Acrylic, 128),
+        (100, true, Acrylic, 0),
     ] {
-        canvas.style.transparency = transparency;
-        canvas.style.frosted = frosted;
-        for (focused, expected) in [(true, active), (false, inactive), (true, active)] {
-            canvas.backdrop = canvas.style.backdrop().for_window(focused);
+        let mut ui = Editor::new(Studio::read("{}", || 0));
+        ui.doc.appearance.transparency = transparency;
+        ui.doc.appearance.frosted = frosted;
+        for action in [
+            None,
+            Some(Action::Open(Page::Appearance)),
+            Some(Action::Close),
+        ] {
+            if let Some(action) = action {
+                ui.action(action, "");
+            }
+            assert_eq!(ui.draft.is_some(), matches!(action, Some(Action::Open(_))));
+            canvas.style = ui.appearance();
+            canvas.backdrop = canvas.style.backdrop();
             assert_eq!(canvas.backdrop, expected);
             for bg in [BASE, CARD, RAIL] {
                 canvas.clear(bg);
@@ -1028,9 +1038,16 @@ fn switching_windows_preserves_editor_transparency_and_restores_frosting() {
 fn glass_uses_premultiplied_surfaces_with_an_opaque_fallback() {
     use capture_studio::draw::{rect, BASE, BORDER, CARD, DIALOG, RAIL};
     let mut c = Canvas::new(100, 100, 1.);
+    // If Windows rejects Acrylic, even the most transparent setting must
+    // leave a solid workspace behind the controls.
+    c.style.frosted = true;
+    c.style.transparency = 100;
+    for bg in [BASE, CARD, RAIL] {
+        c.clear(bg);
+        assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
+    }
+    c.style.frosted = false;
     c.style.transparency = 50;
-    c.clear(BASE);
-    assert_eq!(c.pixels.pixel(0, 0).unwrap().alpha(), 255);
     c.backdrop = capture_studio::studio::Backdrop::Clear;
     c.clear(BASE);
     c.border(rect(5., 5., 90., 90.), CARD, BORDER);

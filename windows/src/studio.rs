@@ -298,16 +298,6 @@ pub enum Backdrop {
     Clear,
     Acrylic,
 }
-impl Backdrop {
-    pub fn for_window(self, active: bool) -> Self {
-        // Windows can replace inactive Desktop Acrylic with a solid colour.
-        // Keep the editor's per-pixel transparency until it regains focus.
-        match (self, active) {
-            (Self::Acrylic, false) => Self::Clear,
-            _ => self,
-        }
-    }
-}
 impl Appearance {
     pub fn backdrop(&self) -> Backdrop {
         match (self.transparency, self.frosted) {
