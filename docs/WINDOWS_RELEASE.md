@@ -4,7 +4,7 @@
 - The bars still show live audio at up to 60 fps. They respond to peaks immediately, fall more smoothly between sounds, and clear on silence.
 - Before recording, the mixer now processes bursts of audio together so the bars can catch up in one pass. Only the bars redraw as the sound changes.
 
-This update also keeps **Frosted** enabled when you switch apps or open Settings. If Windows can’t provide blur, the background stays solid.
+This update also includes the recent **Multistream** and **PC check** settings changes and keeps **Frosted** enabled when you switch apps or open Settings.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

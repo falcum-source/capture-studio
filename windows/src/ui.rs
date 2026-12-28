@@ -14,6 +14,24 @@ mod appearance;
 mod audio;
 mod menu;
 
+// Keep the Settings menu and the dialog sidebar in the same order.
+const SETTINGS: [(&str, Page, Icon); 10] = [
+    ("Preview", Page::View, Icon::Display),
+    (
+        "Recording",
+        Page::Profile(crate::outputs::RECORDING),
+        Icon::Record,
+    ),
+    ("Multistream", Page::Output, Icon::Stream),
+    ("Audio", Page::Audio, Icon::Speaker),
+    ("Replay", Page::Replay, Icon::Replay),
+    ("Keybinds", Page::Keys, Icon::Grid),
+    ("Appearance", Page::Appearance, Icon::Sliders),
+    ("PC check", Page::Hardware, Icon::Chart),
+    ("OBS import", Page::Obs(crate::obs::Tab::Home), Icon::Folder),
+    ("Updates", Page::Updates, Icon::Down),
+];
+
 struct View<'a> {
     c: &'a mut Canvas,
     popup: Option<Rect>,
@@ -1042,11 +1060,7 @@ impl View<'_> {
             | Page::View
             | Page::Appearance => ("Settings", 512.),
             Targets => (
-                if ui.draft.is_some() && ui.source_list == SourceList::Windows {
-                    "Game or window capture"
-                } else {
-                    ui.source_list.label()
-                },
+                ui.source_list.label(),
                 199. + 44. * ui.targets.len().clamp(4, TARGET_PAGE_SIZE) as f32,
             ),
             LiveAudio => ("Live audio", 498.),
@@ -1068,7 +1082,7 @@ impl View<'_> {
             AddText => ("Add text", 220.),
             Studio | Menu(_) | Obs(_) | Performance | Updates | Audience(_) => return,
         };
-        let settings = ui.draft.as_ref().filter(|_| ui.page != Targets);
+        let settings = ui.draft.as_ref();
         let rail = if settings.is_some() { 190. } else { 0. };
         let w = if ui.page == Output {
             (b.w - 56.).clamp(756., 920.)
@@ -1120,18 +1134,6 @@ impl View<'_> {
         self.c
             .fill(rect(dialog.x + 1., y - 10., w - 2., 1.), BORDER);
         if let Some(doc) = settings {
-            let tabs = [
-                ("Preview", Page::View),
-                ("Recording", Profile(crate::outputs::RECORDING)),
-                ("Multistream", Output),
-                ("Audio", Audio),
-                ("Replay", Replay),
-                ("Keybinds", Keys),
-                ("Appearance", Page::Appearance),
-                ("PC check", Hardware),
-                ("OBS import", Obs(crate::obs::Tab::Home)),
-                ("Updates", Updates),
-            ];
             let active = match ui.page {
                 Profile(n) if n < crate::outputs::SLOTS => Output,
                 SceneKeys(_) => Keys,
@@ -1141,27 +1143,15 @@ impl View<'_> {
                 rect(dialog.x + rail, dialog.y + 1., 1., dialog.h - 2.),
                 BORDER,
             );
-            for (i, (label, page)) in tabs.iter().enumerate() {
+            for (i, (label, page, icon)) in SETTINGS.into_iter().enumerate() {
                 let r = rect(
                     dialog.x + 10.,
                     y + i as f32 * 36. + if i >= 8 { 10. } else { 0. },
                     rail - 20.,
                     33.,
                 );
-                let a = Action::Open(*page);
-                let selected = *page == active;
-                let icon = [
-                    Icon::Display,
-                    Icon::Record,
-                    Icon::Stream,
-                    Icon::Speaker,
-                    Icon::Replay,
-                    Icon::Grid,
-                    Icon::Sliders,
-                    Icon::Chart,
-                    Icon::Folder,
-                    Icon::Down,
-                ][i];
+                let a = Action::Open(page);
+                let selected = page == active;
                 if selected {
                     self.c.round_alpha(r, 0x5b5e66, 8., 148, false);
                     let progress = ui
@@ -1183,7 +1173,7 @@ impl View<'_> {
                     selected,
                     ink,
                 );
-                if *page == Updates && matches!(ui.updates, crate::updates::State::Ready(_)) {
+                if page == Updates && matches!(ui.updates, crate::updates::State::Ready(_)) {
                     self.c.right(r.r() - 10., r.cy(), "Ready", 12., true, MINT);
                 }
                 self.hit(r, a);
@@ -1195,21 +1185,24 @@ impl View<'_> {
                 let local = slot == crate::outputs::RECORDING;
                 let site = if local { 0 } else { out.streams[slot].site };
                 let p = out.get(slot);
-                self.button(
-                    rect(x, y, 116., 37.),
-                    Some(Icon::Back),
-                    "Outputs",
-                    Action::Open(Output),
-                    false,
-                );
-                let label = if local {
-                    "Recording & replays".to_string()
-                } else if site == 0 {
-                    "Add output".to_owned()
+                if local {
+                    self.c
+                        .text(x, y + 18., "Recording & replays", 16., true, WHITE);
                 } else {
-                    format!("Output {}", slot + 1)
-                };
-                self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
+                    self.button(
+                        rect(x, y, 116., 37.),
+                        Some(Icon::Back),
+                        "Outputs",
+                        Action::Open(Output),
+                        false,
+                    );
+                    let label = if site == 0 {
+                        "Add output".to_owned()
+                    } else {
+                        format!("Output {}", slot + 1)
+                    };
+                    self.c.text(x + 134., y + 18., &label, 16., true, WHITE);
+                }
                 if !local && site == 0 {
                     self.choose_service(mid(54., 324.), p.vertical);
                     return;
@@ -1281,7 +1274,7 @@ impl View<'_> {
                                 .right(right, y + dy, &profile.label(), 13., false, ACCENT);
                         }
                     }
-                    if out.active().next().is_some() {
+                    if out.streams.iter().any(|d| d.site != 0) {
                         self.switch(
                             rect(x, bottom, 238., 42.),
                             "Record while streaming",
@@ -1382,9 +1375,11 @@ impl View<'_> {
                     );
                 }
             } else {
-                if !matches!(ui.page, Page::View | Page::Appearance | Audio | Output) {
+                if !matches!(
+                    ui.page,
+                    Page::View | Page::Appearance | Audio | Output | Hardware
+                ) {
                     let sub = match ui.page {
-                        Hardware => "Test these settings on this PC before recording.",
                         Replay => "Save recent video or recover an interrupted recording.",
                         _ => "Set global shortcuts for capture and scene changes.",
                     };
@@ -1611,6 +1606,13 @@ impl View<'_> {
                         }
                     }
                     Hardware => {
+                        self.c.text(x, y + 20., "Device tier", 14., true, WHITE);
+                        self.segments(
+                            rect(x + 122., y, width - 122., 40.),
+                            &TIERS,
+                            doc.tier,
+                            Action::Tier,
+                        );
                         if ui.checking {
                             self.c.centre(
                                 mid(105., 42.),
@@ -1805,34 +1807,22 @@ impl View<'_> {
                             MUTED,
                         );
                         self.c.fill(mid(241., 1.), BORDER);
-                        self.switch(
-                            small(253.),
-                            "Full recording",
-                            doc.full,
-                            Action::Toggle(Toggle::Full),
-                            doc.outputs.active().next().is_some() || doc.replay != 0,
-                        );
                         self.c.text(
-                            x + 8.,
-                            y + 318.,
-                            &format!(
-                                "Full recordings use about {} MB per minute in total.",
-                                doc.outputs.recording_mb_per_minute(doc.tier)
-                            ),
+                            x,
+                            y + 277.,
+                            "Replays use the main file quality in Recording.",
                             13.,
                             false,
                             MUTED,
                         );
-                        if doc.outputs.active().next().is_none() && doc.replay == 0 {
-                            self.c.text(
-                                x + 8.,
-                                y + 348.,
-                                "Enable replay to record clips only.",
-                                13.,
-                                false,
-                                ACCENT,
-                            );
-                        }
+                        self.c.text(
+                            x,
+                            y + 305.,
+                            "Use Start replay to save clips without a full recording.",
+                            13.,
+                            false,
+                            MUTED,
+                        );
                     }
                     _ => {}
                 }
@@ -1842,30 +1832,13 @@ impl View<'_> {
             }
             if ui.page == Output {
                 self.c.fill(rect(x, bottom - 5., width, 1.), BORDER);
-                if doc.outputs.active().next().is_some() && ui.message.is_empty() {
-                    self.switch(
-                        rect(x, bottom, 238., 42.),
-                        "Record while streaming",
-                        doc.full,
-                        Action::Toggle(Toggle::Full),
-                        true,
-                    );
-                }
             }
             self.button(
                 rect(right - 146., bottom, 146., 42.),
                 None,
-                if ui.page == Hardware {
-                    "Back to outputs"
-                } else {
-                    "Save settings"
-                },
-                if ui.page == Hardware {
-                    Action::Open(Output)
-                } else {
-                    Action::Apply
-                },
-                ui.page != Hardware,
+                "Save settings",
+                Action::Apply,
+                true,
             );
             self.button(
                 rect(right - 257., bottom, 100., 42.),
@@ -2008,15 +1981,6 @@ impl View<'_> {
                             },
                         );
                         self.hit(row, Action::Target(id));
-                    }
-                    if !ui.source_list.video_device() {
-                        self.switch(
-                            rect(x + 126., bottom, width - 252., 37.),
-                            "Show cursor",
-                            ui.preview_doc().cursor,
-                            Action::ToggleCursor,
-                            true,
-                        );
                     }
                     if ui.target_offset > 0 {
                         self.button(
