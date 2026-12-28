@@ -596,6 +596,11 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
         ui.action(section, "");
         ui.render(&mut c);
         check(&ui, Action::Audience(cmd));
+        if i == 2 {
+            let glow = Action::Audience(Command::ChatAdjust(chat::Control::Glow, 1));
+            check(&ui, glow);
+            assert_eq!(ui.action(glow, ""), Effect::Persist);
+        }
         if i != 3 {
             check(&ui, Action::Simulate);
         } else {
@@ -617,6 +622,7 @@ fn chat_designer_controls_fit_the_small_window_and_save_independently_of_alerts(
     assert_eq!(restored.audience.chat_style.scale, 90);
     assert_eq!(restored.audience.chat_style.paints, chat::ALL_PAINTS ^ 1);
     assert_eq!(restored.audience.chat_style.shuffle, 1);
+    assert_eq!(restored.audience.chat_style.glow, 2);
     assert!(!restored.audience.chat_style.animate);
     assert_eq!(restored.audience.design(0), alert);
     assert_eq!(
@@ -732,7 +738,7 @@ fn assignments_follow_viewer_ids_across_messages_saves_and_both_youtube_inputs()
 }
 
 #[test]
-fn every_effect_animates_inside_the_name_with_no_outline_or_changes_to_message_pixels() {
+fn every_effect_animates_without_an_outline_or_changes_to_badge_and_message_pixels() {
     use chat::{ChatRenderer, ChatStyle, Motion, PAINTS};
     let Event::Message(line) = viewer("subscriber", "Hello world!") else {
         panic!()
@@ -752,6 +758,7 @@ fn every_effect_animates_inside_the_name_with_no_outline_or_changes_to_message_p
         let second = frame(37);
         assert_ne!(first.data(), second.data(), "{label}");
         let mut sample = Vec::new();
+        let mut moving_accents = false;
         for (index, (a, b)) in first
             .data()
             .as_chunks::<4>()
@@ -760,16 +767,112 @@ fn every_effect_animates_inside_the_name_with_no_outline_or_changes_to_message_p
             .zip(second.data().as_chunks::<4>().0)
             .enumerate()
         {
-            assert_eq!(a[3], b[3]);
-            if (index % chat::WIDTH as usize) >= 200 {
+            moving_accents |= a[3] != b[3];
+            if !(50..200).contains(&(index % chat::WIDTH as usize)) {
                 assert_eq!(a, b, "{label}");
+            }
+            for px in [a, b] {
+                assert!(px[..3].iter().all(|&c| c <= px[3]), "{label}");
+                assert!(px[3] < 5 || px[..3] != [0; 3], "{label}");
             }
             if a != b && a[3] == 255 {
                 sample.push(*a);
             }
         }
+        // The original 24 are fixed letter masks. The new eight also
+        // move small accents outside the letters inside the same name area.
+        assert_eq!(moving_accents, i >= 24, "{label}");
         assert!(!sample.is_empty());
         assert!(!samples.contains(&sample), "duplicate effect {label}");
         samples.push(sample);
     }
+}
+
+#[test]
+fn glow_modes_add_soft_colour_behind_names_without_affecting_layout_or_regular_viewers() {
+    use chat::{ChatRenderer, ChatStyle, Motion};
+    let mut renderer = ChatRenderer::default();
+    let Event::Message(l) = viewer("subscriber", "Hello world!") else {
+        panic!()
+    };
+    let lines = [std::sync::Arc::new(l)];
+    let base = ChatStyle {
+        glow: 0,
+        paints: 1,
+        shadow: 0,
+        ..Default::default()
+    };
+    let mut frame = |glow, phase, lines: &[std::sync::Arc<Line>]| {
+        let style = ChatStyle {
+            glow,
+            ..base.clone()
+        };
+        renderer.paint(&style, lines, Motion { phase, entry: 4 })
+    };
+    let off = frame(0, 0, &lines);
+    let alpha = |im: &tiny_skia::Pixmap| {
+        im.data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(p[3]))
+            .sum::<u64>()
+    };
+    let soft = frame(1, 0, &lines);
+    let bright = frame(2, 0, &lines);
+    assert!(alpha(&off) < alpha(&soft) && alpha(&soft) < alpha(&bright));
+    assert!(alpha(&frame(3, 25, &lines)) > alpha(&frame(3, 75, &lines)));
+    let sweep = frame(4, 0, &lines);
+    let later = frame(4, 50, &lines);
+    assert!(sweep
+        .data()
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .ne(later.data().iter().skip(3).step_by(4)));
+    for im in [soft, bright, sweep] {
+        assert_eq!(off.height(), im.height());
+        for (index, (a, b)) in off
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(im.data().as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a[3] == 255 || !(50..200).contains(&(index % chat::WIDTH as usize)) {
+                assert_eq!(a, b);
+            }
+            if a[3] == 0 && b[3] > 4 {
+                assert!(b[2] > b[0] && b[2] > b[1]);
+            }
+        }
+    }
+    let Event::Message(regular) = viewer("moderator", "Hello world!") else {
+        panic!()
+    };
+    let lines = [std::sync::Arc::new(regular)];
+    assert_eq!(frame(0, 0, &lines).data(), frame(4, 50, &lines).data());
+}
+
+#[test]
+fn full_gallery_expands_on_upgrade_and_custom_selections_survive() {
+    use chat::{ChatStyle, ALL_PAINTS, PAINTS};
+    assert_eq!(ALL_PAINTS.count_ones() as usize, PAINTS.len());
+    let old_all = (1_u32 << 24) - 1;
+    for (before, after) in [(0, 0), (3, 3), (old_all, ALL_PAINTS)] {
+        let mut saved: ChatStyle = serde_json::from_value(json!({"paints":before})).unwrap();
+        saved.clean();
+        assert_eq!(saved.paints, after);
+        assert_eq!(saved.glow, 1);
+    }
+    let custom = ChatStyle {
+        paints: old_all,
+        glow: 0,
+        ..Default::default()
+    };
+    let mut reload: ChatStyle =
+        serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
+    reload.clean();
+    assert_eq!(custom, reload);
 }

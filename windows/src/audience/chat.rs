@@ -17,6 +17,7 @@ pub const SPACING: [&str; 6] = ["Smallest", "Smaller", "Small", "Medium", "Large
 pub const SHADOWS: [&str; 4] = ["Off", "Small", "Medium", "Large"];
 pub const STROKES: [&str; 3] = ["Off", "Fine", "Thick"];
 pub const INDICATORS: [&str; 3] = ["Off", "Icon", "Dot"];
+pub const GLOWS: [&str; 5] = ["Off", "Soft", "Bright", "Pulse", "Sweep"];
 pub const EFFECTS: [&str; 5] = [
     "Off",
     "Subs + members",
@@ -53,6 +54,9 @@ pub struct ChatStyle {
     pub indicator: usize,
     pub effect: usize,
     pub paints: u32,
+    #[serde(default)]
+    pub paint_count: u8,
+    pub glow: usize,
     pub shuffle: u32,
     pub speed: u8,
     pub readable: bool,
@@ -91,6 +95,8 @@ impl Default for ChatStyle {
             indicator: 0,
             effect: 1,
             paints: ALL_PAINTS,
+            paint_count: PAINTS.len() as u8,
+            glow: 1,
             shuffle: 0,
             speed: 2,
             readable: true,
@@ -131,7 +137,18 @@ impl ChatStyle {
         self.stroke = self.stroke.min(STROKES.len() - 1);
         self.indicator = self.indicator.min(INDICATORS.len() - 1);
         self.effect = self.effect.min(EFFECTS.len() - 1);
-        self.paints &= ALL_PAINTS;
+        // Only expand a previously full gallery. Keep hand-picked sets,
+        // including an intentionally empty set, exactly as they were.
+        let previous_count = if self.paint_count == 0 {
+            24
+        } else {
+            self.paint_count
+        };
+        if previous_count < PAINTS.len() as u8 && self.paints == (1 << previous_count) - 1 {
+            self.paints = ALL_PAINTS;
+        }
+        self.paint_count = PAINTS.len() as u8;
+        self.glow = self.glow.min(GLOWS.len() - 1);
         self.speed = self.speed.clamp(1, 4);
         self.opacity = self.opacity.min(100);
         self.messages = self.messages.clamp(1, MAX_MESSAGES);
@@ -146,7 +163,7 @@ impl ChatStyle {
 
     pub fn animated_name(&self, line: &Line) -> bool {
         self.names
-            && self.paints & ALL_PAINTS != 0
+            && self.paints != 0
             && match self.effect {
                 1 => line.author.supporter,
                 2 => line.author.supporter && line.source == 0,
@@ -265,6 +282,7 @@ pub enum Control {
     Indicator,
     Effect,
     Speed,
+    Glow,
     Readable,
     Uniform,
     Opacity,
@@ -302,6 +320,7 @@ impl ChatStyle {
             Stroke => self.stroke = cycle(self.stroke, STROKES.len()),
             Indicator => self.indicator = cycle(self.indicator, INDICATORS.len()),
             Effect => self.effect = cycle(self.effect, EFFECTS.len()),
+            Glow => self.glow = cycle(self.glow, GLOWS.len()),
             Speed => self.speed = self.speed.saturating_add_signed(delta),
             Readable => self.readable = !self.readable,
             Uniform => self.uniform = !self.uniform,

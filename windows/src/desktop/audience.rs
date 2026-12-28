@@ -98,6 +98,7 @@ impl Window {
                             style.effect = current.effect;
                         }
                         style.speed = current.speed;
+                        style.glow = current.glow;
                         style.colours[2..4].copy_from_slice(&current.colours[2..4]);
                         style.supporters_only = current.supporters_only;
                         *current = style;

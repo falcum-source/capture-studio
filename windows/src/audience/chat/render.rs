@@ -1,6 +1,8 @@
+mod lights;
 use super::{ChatStyle, Line, LineRef, Motion, Paint, PAINTS, SIZES};
 use crate::draw::{rect, Canvas, Icon};
 use ab_glyph::{point, Font, FontArc, FontRef, FontVec, ScaleFont, VariableFont};
+use lights::Lights;
 use std::{collections::HashMap, io::Read, path::Path, sync::OnceLock};
 use tiny_skia::Pixmap;
 
@@ -280,6 +282,7 @@ impl<'a> Layout<'a> {
         let h = (height.ceil() as u32).min(HEIGHT);
         let mut c = Canvas::new(WIDTH, h, 1.);
         let mut animated = Vec::new();
+        let mut lights = Vec::new();
         let mut top = PAD;
         for row in rows {
             let left = if self.style.centre {
@@ -289,6 +292,7 @@ impl<'a> Layout<'a> {
             };
             let y = top + row.height * 0.5;
             let mut start = None;
+            let begin = animated.len();
             for (offset, item) in row.items {
                 let x = left + offset;
                 match item {
@@ -355,12 +359,27 @@ impl<'a> Layout<'a> {
                     }
                 }
             }
+            let half = (row.height * 0.5).min(self.size * 0.6);
+            let band = (y - half).round() as usize..((y + half).round() as usize).min(h as usize);
+            let minimum_x = start
+                .filter(|&x| x > left)
+                .map_or(0, |x| (x - 0.06 * self.size) as usize);
+            if let Some(light) = Lights::new(
+                &animated[begin..],
+                WIDTH as usize,
+                band,
+                self.size,
+                minimum_x,
+            ) {
+                lights.push(light);
+            }
             top += row.height;
         }
         effects(&mut c.pixels, self.style);
         Layer {
             pixels: c.pixels,
             animated,
+            lights,
             first_height: first_height.round() as u32,
         }
     }
@@ -454,39 +473,65 @@ fn recolour(data: &mut [u8], pixels: &[AnimatedPixel], style: &ChatStyle, phase:
 pub(super) struct Gallery {
     sheet: Pixmap,
     animated: Vec<AnimatedPixel>,
+    lights: Vec<Lights>,
 }
 
 impl Gallery {
     pub(super) fn new() -> Self {
-        let mut c = Canvas::new(1680, 576, 2.);
+        const STEP: usize = 72;
+        const STRIDE: usize = 1680;
+        const EM: f32 = 36.;
+        let mut c = Canvas::new(STRIDE as u32, 576, 2.);
         let mut animated = Vec::new();
-        for (i, &(_, label)) in PAINTS.iter().enumerate() {
-            let x = (i % 4) as f32 * 210.;
-            let y = (i / 4) as f32 * 48.;
-            c.centre(rect(x + 24., y, 172., 42.), label, 19., true, 0xffffff);
-        }
-        for (i, rgba) in c.pixels.data().as_chunks::<4>().0.iter().enumerate() {
-            if rgba[3] == 0 {
-                continue;
+        let mut lights = Vec::new();
+        for (i, &(paint, label)) in PAINTS.iter().enumerate() {
+            let left = (i % 4) * 420;
+            let top = (i / 4) * STEP;
+            let begin = animated.len();
+            c.centre(
+                rect(left as f32 * 0.5 + 24., top as f32 * 0.5, 172., 32.),
+                label,
+                EM * 0.5,
+                true,
+                0xffffff,
+            );
+            let rows = top..top + 64;
+            for y in rows.clone() {
+                for x in left..left + 420 {
+                    let index = 4 * (y * STRIDE + x);
+                    let alpha = c.pixels.data()[index + 3];
+                    if alpha != 0 {
+                        animated.push(AnimatedPixel {
+                            index: index as u32,
+                            alpha,
+                            paint,
+                            x: (x - left) as f32 / (EM * 4.),
+                            y: ((y - top) as f32 - 32.) / EM + 0.5,
+                        });
+                    }
+                }
             }
-            let x = i % 1680;
-            let y = i / 1680;
-            animated.push(AnimatedPixel {
-                index: (i * 4) as u32,
-                alpha: rgba[3],
-                paint: PAINTS[(y / 96) * 4 + x / 420].0,
-                x: (x % 420) as f32 / (38. * 4.),
-                y: (y % 96) as f32 / 38. - 42. / 38. + 0.5,
-            });
+            if let Some(light) = Lights::new(&animated[begin..], STRIDE, rows, EM, left) {
+                lights.push(light);
+            }
         }
         Self {
             sheet: c.pixels,
             animated,
+            lights,
         }
     }
 
     pub(super) fn draw(&mut self, style: &ChatStyle, phase: u8) -> &Pixmap {
-        recolour(self.sheet.data_mut(), &self.animated, style, phase);
+        let data = self.sheet.data_mut();
+        data.fill(0);
+        for p in &self.animated {
+            data[p.index as usize + 3] = p.alpha;
+        }
+        recolour(data, &self.animated, style, phase);
+        for light in &self.lights {
+            light.draw(data, style, f32::from(phase) / 100.);
+        }
         &self.sheet
     }
 }
@@ -494,6 +539,7 @@ impl Gallery {
 struct Layer {
     pixels: Pixmap,
     animated: Vec<AnimatedPixel>,
+    lights: Vec<Lights>,
     first_height: u32,
 }
 
@@ -502,6 +548,9 @@ impl Layer {
         let mut bitmap = self.pixels.clone();
         let data = bitmap.data_mut();
         recolour(data, &self.animated, style, motion.phase);
+        for light in &self.lights {
+            light.draw(data, style, f32::from(motion.phase) / 100.);
+        }
         if motion.entry < 4 {
             let stride = WIDTH as usize * 4;
             let h = self.first_height as usize;

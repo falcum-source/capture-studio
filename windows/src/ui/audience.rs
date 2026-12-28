@@ -723,9 +723,9 @@ impl View<'_> {
         for i in 0..chat::PAINTS.len() {
             let b = rect(
                 x + (i % 4) as f32 * 210.,
-                top + (i / 4) as f32 * 48.,
+                top + (i / 4) as f32 * 36.,
                 202.,
-                42.,
+                32.,
             );
             let action = cmd(Cmd::ChatPaint(i));
             let checked = s.paints & (1 << i) != 0;
@@ -896,18 +896,12 @@ impl View<'_> {
                     ["Slow", "Normal", "Fast", "Fastest"][s.speed as usize - 1],
                     Speed,
                 );
-                colour(self, 2, "Silk wave base", 2);
-                colour(self, 3, "Silk wave highlight", 3);
-                toggle(self, 4, "Brighten dark chat colours", s.readable, Readable);
-                toggle(self, 5, "One colour for regular names", s.uniform, Uniform);
-                colour(self, 6, "Regular name", 1);
-                self.button(
-                    row(7),
-                    None,
-                    &format!("Choose effects · {} selected", s.paints.count_ones()),
-                    cmd(Cmd::ChatSection(3)),
-                    false,
-                );
+                choice(self, 2, "Name glow", chat::GLOWS[s.glow], Glow);
+                colour(self, 3, "Silk wave base", 2);
+                colour(self, 4, "Silk wave highlight", 3);
+                toggle(self, 5, "Brighten dark chat colours", s.readable, Readable);
+                toggle(self, 6, "One colour for regular names", s.uniform, Uniform);
+                colour(self, 7, "Regular name", 1);
             }
             4 => {
                 toggle(self, 0, "Animate incoming messages", s.animate, Animate);
@@ -1040,6 +1034,8 @@ impl View<'_> {
         }
         let status = if !ui.message.is_empty() {
             ui.message.as_str()
+        } else if section == 2 {
+            "Glow follows the colours of animated names. Choose your favourites under Effects."
         } else if !ui.doc.audience_options().chat {
             "Add or show a Chat overlay under Sources to use this style."
         } else if audience::simulcast(&ui.doc) && !ui.doc.audience.overlay.simulcast {

@@ -28,10 +28,18 @@ pub enum Paint {
     Matrix,
     Comet,
     Neon,
+    Stardust,
+    Fireflies,
+    Hearts,
+    Meteor,
+    Frost,
+    Solar,
+    Bubbles,
+    PixelPop,
 }
 
 // Indices are saved in the project. Append new entries without reordering.
-pub const PAINTS: [(Paint, &str); 24] = [
+pub const PAINTS: [(Paint, &str); 32] = [
     (Paint::Wave, "Silk wave"),
     (Paint::Rainbow, "Rainbow"),
     (Paint::Aurora, "Aurora"),
@@ -56,8 +64,16 @@ pub const PAINTS: [(Paint, &str); 24] = [
     (Paint::Matrix, "Matrix"),
     (Paint::Comet, "Comet"),
     (Paint::Neon, "Neon"),
+    (Paint::Stardust, "Stardust"),
+    (Paint::Fireflies, "Fireflies"),
+    (Paint::Hearts, "Sweetheart"),
+    (Paint::Meteor, "Meteor"),
+    (Paint::Frost, "Snowfall"),
+    (Paint::Solar, "Solar flare"),
+    (Paint::Bubbles, "Bubbles"),
+    (Paint::PixelPop, "Pixel pop"),
 ];
-pub const ALL_PAINTS: u32 = (1 << PAINTS.len()) - 1;
+pub const ALL_PAINTS: u32 = u32::MAX;
 
 // A stable pseudo-random score for each viewer / effect pair. Disabling
 // an effect only changes the assignments of people who were using it.
@@ -231,6 +247,44 @@ impl Paint {
                     0xffffff,
                     1. - tail * 10.,
                 )
+            }
+            Stardust => loop_colour(
+                [0x9570ff, 0xffc7ff, 0xc98bff, 0x829aff],
+                0.6 * y + x + 0.14 * wave(2. * x - t),
+            ),
+            Fireflies => {
+                let gold = wave(2. * x + t) * 0.4 + (0.85 - y);
+                blend(0x29e8aa, 0xfffa74, gold)
+            }
+            Hearts => blend(
+                0xff438b,
+                0xffcaca,
+                1. - y + 0.19 * wave(3. * x - t) + 0.16 * wave(t * 2.),
+            ),
+            Meteor => {
+                let sky = loop_colour([0x667cff, 0x75edff, 0x7894ff, 0x9767ff], x + y * 0.52 - t);
+                blend(sky, 0xfff9ea, 1. - 6. * stripe(x - t - 0.2 * y))
+            }
+            Frost => {
+                let frost = 1.1 - y + 0.15 * stripe(14. * x) + 0.14 * wave(2. * x + t);
+                blend(0x289fff, 0xecffff, frost)
+            }
+            Solar => blend(
+                0xff5d2f,
+                0xffed80,
+                1. - (y - 0.4).abs() * 1.8 + 0.28 * wave(x - t),
+            ),
+            Bubbles => loop_colour(
+                [0x48f5f4, 0x5daaff, 0xae87ff, 0x72ffff],
+                y + t + 0.1 * wave(3. * x + t),
+            ),
+            PixelPop => {
+                let column = (x * 18.).floor();
+                let level = 0.45
+                    + 0.19 * wave(t * 2. + column * 0.13)
+                    + 0.12 * wave(t * 3. - column * 0.21);
+                let meter = blend(0x45ffb3, 0xffe369, 1. - y);
+                blend(0x5c88f8, meter, (y - level) * 30. + 0.5)
             }
             Neon => {
                 let beam = stripe(x * 2. - y * 0.42 + t);
