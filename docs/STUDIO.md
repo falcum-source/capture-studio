@@ -2,6 +2,18 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Share or duplicate a source
+
+In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it.
+
+- To use the same camera, title or overlay in both layouts, select **Vertical → Add source → Use from Horizontal**. Click **Link** beside the source. Changing its input, text or effects on either canvas updates both. A stacked layers icon marks linked sources.
+- To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100%.
+- To keep a linked layer in place and edit it separately, choose **⋯ → Make independent**. This keeps the current settings on each canvas and stops future changes from syncing.
+
+Each canvas saves its own position, crop, transform, stacking order, groups, locks and visibility. Hiding or removing a linked source affects only the selected canvas. Scenes saved before version 0.1.46 open with their existing sources linked, including the default display.
+
+A link uses one source slot across both canvases. Duplicating or making a source independent needs a free slot of the same type. Video and live overlay effects during capture depend on GPU support. The audio mixer, chat design and alert design remain shared.
+
 ## Switch scenes with Fade or Move
 
 In the **Scene Transitions** panel next to **Controls**, choose **Cut**, **Fade** or **Move**, then click a scene or use its shortcut. You can change the choice during capture. Capture Studio remembers it after you close the app.
@@ -30,7 +42,7 @@ The layout is saved between sessions. **Windows → Reset layout** returns all f
 
 Click a source, then **Shift-click** more sources on the canvas or in **Sources**. Shift-click again to remove a source from the selection. Drag any selected source on the canvas to move the selection, or drag an outer handle to resize it. Hidden and locked sources stay in place.
 
-Click **Group** in the Sources header or press **Ctrl+G**. Matching labels such as **G1** show which sources belong together. Clicking one member selects its group. Groups are saved with the scene and shared across both layouts. You can still reorder individual rows, hide a source or lock it. Choose **Ungroup** or press **Ctrl+Shift+G** to separate the sources, then click one to edit it individually.
+Click **Group** in the Sources header or press **Ctrl+G**. Matching labels such as **G1** show which sources belong together. Clicking one member selects its group. Groups are saved separately for each canvas. You can still reorder individual rows, hide a source or lock it. Choose **Ungroup** or press **Ctrl+Shift+G** to separate the sources, then click one to edit it individually.
 
 ## Undo and redo
 
@@ -40,7 +52,7 @@ History follows the active scene and keeps up to 64 changes across scenes until 
 
 ## Choose what appears in front
 
-Before capture, drag an unlocked source by its name in **Sources**. Release when the line appears where you want it. The top row is in front. To keep your camera over chat, drop **Chat overlay** between **Cam Link 4K** and **Primary display**. The scene saves this order for both canvases and keeps each source's position and crop.
+Before capture, drag an unlocked source by its name in **Sources**. Release when the line appears where you want it. The top row is in front. To keep your camera over chat, drop **Chat overlay** between **Cam Link 4K** and **Primary display**. Reordering affects only the current canvas and keeps each source's position and crop.
 
 Hold near the top or bottom of a long list to scroll. Press **Esc** or drop outside the list to cancel. You can also use **⋯ → Move forward** or **Move backward** to move one row at a time.
 
@@ -79,9 +91,9 @@ Each scene saves separate wide and vertical layouts. Recordings, replays and str
 
 1. Under Scenes, choose New scene and enter a name. The three dots offer Rename, Duplicate and Delete.
 2. Use **Add source → Display capture**, then add **Webcam → Cam Link 4K** or another camera. Check that the display stays visible and both rows appear. Add text over the camera, then drag the text row below the camera in **Sources**. The camera should cover the overlapping text. The lock prevents movement. The eye hides that layer in the preview, recording, replay and stream, including during capture.
-3. Add the vertical canvas. Move the title there. The horizontal version should stay where you left it. Reopen the app and check both positions.
+3. Add the vertical canvas. Choose **Vertical → Add source → Use from Horizontal**, link the title and move it. The horizontal version should stay where you left it. Reopen the app and check both positions.
 4. Use the speaker or microphone icon to mute an input. Drag a slider to set its volume. Open Settings for the destination, quality tier, sound filters and replay duration.
-5. Both canvases use the same source list. Start a short recording. Disable the preview from its right-click menu and turn it back on with the button. Repeat using the menu to enable it. Check the saved video for continuous motion. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
+5. Duplicate the title on Vertical and lower the copy’s opacity. Check that the horizontal list still has one title. Start a short recording. Disable the preview from its right-click menu and turn it back on with the button. Repeat using the menu to enable it. Check the saved video for continuous motion. Restore minimized windows and choose **Refresh** to rescan. Browse six choices at a time with Previous, Next, Page Up or Page Down. If a window closes before selection, the original source stays selected. Protected content can appear black.
 6. Pictures are linked by path. Keep the original file in place. The editor accepts up to 48 scenes with up to 8 video layers and 8 overlays per scene. The number of simultaneous inputs your GPU can blend may be lower. Each PNG must fit within 8 MB and 4 megapixels, with at most 32 MB of decoded images per scene.
 
 ## Video sources
@@ -153,7 +165,7 @@ Play audio or speak into an enabled microphone to see the bars move. They show l
 Before capture, the studio opens only enabled inputs for metering. Windows may show its microphone indicator. Muting the mic, leaving the studio page or minimizing the window releases the idle mic. Metering alone never saves audio, plays it back or starts a broadcast.
 
 1. Open a device list to refresh it. Choose **Windows default** to follow the default at input start, or choose a named device to keep that selection. Active virtual devices such as Elgato Wave Link appear in their Windows input or playback list. Use Next for additional devices. A missing pinned device needs reconnecting or replacing. These choices leave Windows defaults alone.
-2. Under **Sound**, **Selected app** follows the first visible window or browser at capture start. **Desktop** includes every program and notification on the chosen playback device. **Apps** replaces desktop capture to keep sources separate. Leave **Device audio noise suppression** off for music or game audio.
+2. Under **Sound**, **Selected app** follows the first visible window or browser at capture start. It checks Horizontal first, then Vertical if enabled. **Desktop** includes every program and notification on the chosen playback device. **Apps** replaces desktop capture to keep sources separate. Leave **Device audio noise suppression** off for music or game audio.
 3. Enable **Capture microphone** and choose an input. Suppression can be Off or Standard (built in). Strong requires Normal or Strong PC mode and downloads a 30 MB model once. Standard runs while it downloads. **Listen through** sends the processed mic to headphones during capture. It starts off. Keep the volume low and use a separate output from desktop capture. Monitoring is blocked if the two resolve to the same output.
 4. In Audio settings, choose **Test levels** to check the enabled sound inputs or microphone for ten seconds before saving changes. This records no file, plays no mic audio and starts no broadcast. Closing the page, changing settings or leaving the app stops the test. Save settings to keep your choices. During capture, use the speaker or mic to mute and the slider to adjust gain. Stop capture to change devices.
 
@@ -163,7 +175,7 @@ Before capture, the studio opens only enabled inputs for metering. Windows may s
 
 Menus appear above the live picture on both canvases. To check for pauses, play a video in a captured window. Drag the studio, Settings, Chat or Events by its title bar, hold still for a few seconds, then release. The picture should keep moving throughout.
 
-**Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. During capture, both canvases share the active sources and follow their frame rates. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
+**Cancel** keeps your current preview. Saving a different preview resolution or cursor setting can briefly reopen the source. During capture, each canvas shows its own visible sources. Linked layers use the same input frames. If the preview fails, the studio tries again three times. If it stays unavailable, restore the selected window and choose **Retry preview**.
 
 Windows can switch to a protected desktop for an administrator prompt. Display capture may freeze or go black while the prompt is open. After you approve or cancel it, Capture Studio reconnects to the same monitor. To check recovery, move a window across the display and watch both canvases. You can also make a short test recording and check that motion resumes after the prompt.
 
@@ -314,7 +326,7 @@ Open **Chat → Accounts** to follow the four steps in Capture Studio.
 
 The test only shows new messages. If a message sent from Streamer.bot appears on Twitch but the status stays at **Waiting for chat**, try sending one directly in Twitch chat. Check that the **Broadcaster Account** in Streamer.bot is signed into the same channel. For YouTube, check that Streamer.bot is monitoring the live broadcast.
 
-Keep Streamer.bot running. With the editor preview on and **Chat overlay** visible in your scene, Capture Studio connects automatically. New messages appear in the overlay on both canvases, including before you go live. Closing Audience or choosing **End test** leaves the overlay running. Hide the source with its eye icon to stop the preview. The usual chat filters and message expiry still apply.
+Keep Streamer.bot running. With the editor preview on and **Chat overlay** visible in your scene, Capture Studio connects automatically. New messages appear on each canvas where the overlay is visible, including before you go live. Closing Audience or choosing **End test** leaves the overlay running. Hide the source with its eye icon on each canvas to stop the preview. The usual chat filters and message expiry still apply.
 
 Preview messages stay out of local recordings and replays. Starting a stream opens a fresh feed so earlier test messages won’t go on air. **Simulate overlays** temporarily shows samples. Stop the simulation to see real messages again.
 
