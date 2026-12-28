@@ -35,7 +35,7 @@ Pick the tier at first start from total RAM, CPU cores and the hardware encoder'
 |---|---|---|---|---|---|
 | Potato | ≤3 GB RAM, ≤4 cores, iGPU, iPhone 8 / iPad 2019 | 720p30, 2.5 Mbit/s | 720p30, 4 Mbit/s | ≤60 s | Off (RNNoise classic if on) |
 | Normal | 4-6 GB, mid GPU | 720p60 or 1080p30, 4.5-6 Mbit/s | 1080p30, 8 Mbit/s | ≤180 s | RNNoise classic |
-| Strong | 8 GB+, dedicated GPU | 1080p60, 6 Mbit/s (Twitch) / up to 12 (YouTube) | 1440p60, 16 Mbit/s | ≤600 s | On |
+| Strong | 8 GB+, dedicated GPU | 936p60 at 6 Mbit/s (Windows Twitch), 1080p60 at up to 12 Mbit/s (YouTube) | 1440p60, 16 Mbit/s | ≤600 s | On |
 
 Twitch: 1080p max and 6 Mbit/s max (Destinova's `twitchBitrate`). Keyframes every 2 s for streams, every 4 s or so
 for recordings. Audio AAC at 48 kHz: 96 kbit/s on potato, 160 kbit/s otherwise.

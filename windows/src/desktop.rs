@@ -1779,7 +1779,11 @@ impl Window {
             if self.ui.area(Action::Field(Field::Bitrate)).is_some()
                 && !matches!(
                     a,
-                    Action::Close | Action::Automatic | Action::SuggestedBitrate | Action::Field(_)
+                    Action::Close
+                        | Action::Automatic
+                        | Action::SuggestedBitrate
+                        | Action::TwitchMotion
+                        | Action::Field(_)
                 )
             {
                 if let Err(message) = self.ui.set_stream_bitrate(&self.read(Field::Bitrate)) {

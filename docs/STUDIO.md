@@ -235,6 +235,20 @@ For a headless layout check, run `cargo run --example preview -- OUTPUT_DIRECTOR
 - **End stream** disconnects every destination and keeps an active recording running. **Stop all** ends both.
 - If replay is enabled, the main profile keeps a rolling buffer across these changes. Only **Save replay** creates a clip. To keep buffering after the last stream and recording end, use **Start replay** first. Otherwise, buffering ends with the last output.
 
+### Smoother motion on Twitch
+
+If games look blocky during quick turns, open **Settings → Multistream → Edit** beside Twitch, choose **Fast motion** and click **Save settings**. The change takes effect the next time you start the stream. Your canvas, audio tracks, key and delay stay the same.
+
+| PC tier | Fast motion | Video bitrate |
+|---|---|---|
+| Strong | 1664 × 936 at 60 fps | 6 Mbps |
+| Normal | 1280 × 720 at 60 fps | 6 Mbps |
+| Potato | 1280 × 720 at 30 fps | 4 Mbps |
+
+Strong PCs also use 936p60 on automatic Twitch settings. It gives the encoder about a third more bits per pixel than 1080p60 at the same upload rate. For mostly static text, you can still choose **1080p** and **30 fps**. Existing manual settings stay in place. On upgrade, Twitch also keeps 1080p60 if a manually matched stream or custom recording shares its encoder.
+
+Check the combined upload estimate in **Multistream**. Leave room for audio, other destinations and network overhead. If the Twitch dropped frame count keeps rising in **Performance**, try **720p**, **30 fps** and **3,000 kbps**. If the encoder is busy, disable preview or reduce the number of different video formats. A recording that follows Twitch uses the same video settings.
+
 ### 1440p at 60 fps
 
 In **Settings → Multistream**, click **Edit** beside YouTube or choose **Add output → YouTube**. Set the canvas, **1440p** and **60 fps**. Choose the hardware codec before using the suggested bitrate button. Existing manual rates stay in place until you change them.

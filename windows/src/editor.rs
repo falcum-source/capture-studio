@@ -224,6 +224,7 @@ pub enum Action {
     Bitrate(i32),
     StreamDelay(u32),
     SuggestedBitrate,
+    TwitchMotion,
     Automatic,
     Follow(Option<usize>),
     RecordingSet(crate::outputs::RecordingSet),
@@ -1296,6 +1297,7 @@ impl Editor {
                 | Action::Automatic
                 | Action::Bitrate(_)
                 | Action::SuggestedBitrate
+                | Action::TwitchMotion
                 | Action::Resolution(_)
                 | Action::Fps(_)
                 | Action::Orientation(_)
@@ -1842,6 +1844,16 @@ impl Editor {
                     return Effect::None;
                 }
                 doc.outputs.streams[i].delay_seconds = seconds;
+            }
+            TwitchMotion => {
+                let Page::Profile(i @ 0..=2) = self.page else {
+                    return Effect::None;
+                };
+                let d = &mut doc.outputs.streams[i];
+                if !draft || d.site != 1 {
+                    return Effect::None;
+                }
+                d.profile = crate::outputs::Profile::twitch_motion(doc.tier, d.profile.vertical);
             }
             Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | SuggestedBitrate | Automatic => {
                 if let Page::Profile(i) = self.page {

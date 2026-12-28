@@ -1,4 +1,10 @@
-# Capture Studio 0.1.66 for Windows
+# Capture Studio 0.1.67 for Windows
+
+- For blocky gameplay, open **Settings → Multistream → Edit** beside Twitch, choose **Fast motion** and click **Save settings**. The next stream uses 936p60 on Strong PCs, 720p60 on Normal and 720p30 on Potato.
+- Automatic Twitch settings on Strong PCs now use 936p60 at 6 Mbps. Manual settings stay in place. If Twitch already shares 1080p60 video with a manually matched output, the update keeps them together.
+- Short upload stalls can now clear without skipping video or lowering quality. A second Twitch VOD audio track no longer counts against the video backlog. Slow recordings no longer reduce the stream bitrate.
+
+### Also included from 0.1.66
 
 - Pinned taskbar shortcuts and File Explorer now show the Capture Studio logo. If Windows still shows the generic icon after updating, unpin the old shortcut and pin Capture Studio again.
 

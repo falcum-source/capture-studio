@@ -1511,13 +1511,7 @@ impl View<'_> {
                         |i| Action::Codec(codecs[i]),
                     );
                     self.c.text(x, y + 242., "Resolution", 13., true, MUTED);
-                    let res = ["720p", "1080p", "1440p"];
-                    self.segments(
-                        rect(x, y + 254., col, 36.),
-                        &res,
-                        (p.lines / 360 - 2) as usize,
-                        |i| Action::Resolution(720 + 360 * i as u32),
-                    );
+                    self.resolutions(rect(x, y + 254., col, 36.), p.lines, false);
                     self.c
                         .text(second, y + 242., "Frame rate", 13., true, MUTED);
                     self.segments(

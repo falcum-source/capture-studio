@@ -475,6 +475,9 @@ impl Studio {
             }
             s.wrapped_chat = true;
         }
+        if s.tier == 2 {
+            s.outputs.keep_shared_twitch_format();
+        }
         s.normalise();
         // Earlier versions enabled overlays for every scene. Convert once, never
         // displacing an existing layer or reviving a removed source on restart.

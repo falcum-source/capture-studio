@@ -1,9 +1,23 @@
 //! One destination per page. Keep service and credentials together above
 //! the encoder controls, with a consistent tab order at either window size.
 use super::*;
-use crate::{codec::Codec, outputs::recommended_1440_kbps};
+use crate::{
+    codec::Codec,
+    outputs::{recommended_1440_kbps, Profile, RESOLUTIONS},
+};
 
 impl View<'_> {
+    pub(super) fn resolutions(&mut self, r: Rect, lines: u32, twitch: bool) {
+        let labels = ["720p", "936p", "1080p", "1440p"];
+        let count = if twitch { 3 } else { RESOLUTIONS.len() };
+        self.segments(
+            r,
+            &labels[..count],
+            RESOLUTIONS.iter().position(|&n| n == lines).unwrap_or(0),
+            |i| Action::Resolution(RESOLUTIONS[i]),
+        );
+    }
+
     pub(super) fn output_profile(
         &mut self,
         ui: &Editor,
@@ -76,7 +90,16 @@ impl View<'_> {
         );
         let suggested =
             (d.site == 2 && p.lines == 1440).then(|| recommended_1440_kbps(d.site, d.codec));
-        if let Some(rate) = suggested.filter(|&n| n != p.kbps) {
+        if d.site == 1 {
+            let motion = Profile::twitch_motion(doc.tier, p.vertical);
+            self.button(
+                rect(r.r() - 286., video_y - 17., 148., 34.),
+                None,
+                "Fast motion",
+                Action::TwitchMotion,
+                p.quality(doc.tier) == motion.quality(doc.tier),
+            );
+        } else if let Some(rate) = suggested.filter(|&n| n != p.kbps) {
             self.button(
                 rect(r.r() - 286., video_y - 17., 148., 34.),
                 None,
@@ -109,13 +132,7 @@ impl View<'_> {
                 .text(right, first + offset + h / 2., "H.264", 14., true, WHITE);
         }
         self.c.text(r.x, second, "Resolution", 13., true, MUTED);
-        let lines = ["720p", "1080p", "1440p"];
-        self.segments(
-            rect(r.x, second + offset, col, h),
-            &lines[..if d.site == 1 { 2 } else { 3 }],
-            (p.lines / 360 - 2) as usize,
-            |i| Action::Resolution(720 + 360 * i as u32),
-        );
+        self.resolutions(rect(r.x, second + offset, col, h), p.lines, d.site == 1);
         self.c.text(right, second, "Frame rate", 13., true, MUTED);
         self.segments(
             rect(right, second + offset, col, h),

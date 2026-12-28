@@ -8,6 +8,7 @@ pub const SLOTS: usize = 3;
 pub const RECORDING: usize = SLOTS;
 pub const MAX_FILES: usize = SLOTS + 1;
 pub const MAX_DELAY_SECONDS: u32 = 600;
+pub const RESOLUTIONS: [u32; 4] = [720, 936, 1080, 1440];
 
 /// High-motion 1440p60 presets. Keep saved manual rates and custom server
 /// budgets intact. Network presets are applied only on explicit selection.
@@ -46,6 +47,23 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Keep a full 60 Hz timeline on capable PCs. At Twitch's 6 Mbps
+    /// ceiling, 1664x936 gives each pixel ~33% more bits than 1920x1080.
+    pub fn twitch_motion(tier: usize, vertical: bool) -> Self {
+        let (lines, fps, kbps) = match tier {
+            0 => (720, 30, 4000),
+            1 => (720, 60, 6000),
+            _ => (936, 60, 6000),
+        };
+        Self {
+            lines,
+            fps,
+            kbps,
+            vertical,
+            automatic: false,
+        }
+    }
+
     pub fn suggest(site: usize, tier: usize) -> Self {
         let (lines, fps, kbps) = match (site, tier) {
             (0, 0) => (720, 30, 4000),
@@ -53,7 +71,12 @@ impl Profile {
             (0, _) => (1440, 60, recommended_1440_kbps(0, Codec::H264)),
             (_, 0) => (720, 30, 2500),
             (_, 1) => (1080, 30, 6000),
-            (1, _) => (1080, 60, 6000),
+            (1, _) => {
+                return Self {
+                    automatic: true,
+                    ..Self::twitch_motion(tier, false)
+                }
+            }
             _ => (1080, 60, 12000),
         };
         Self {
@@ -71,7 +94,7 @@ impl Profile {
                 ..Self::suggest(site, tier)
             };
         }
-        if !matches!(self.lines, 720 | 1080 | 1440) {
+        if !RESOLUTIONS.contains(&self.lines) {
             self.lines = 720;
         }
         if site == 1 {
@@ -193,6 +216,34 @@ impl Default for Outputs {
 }
 
 impl Outputs {
+    /// An older automatic Twitch profile may already share its encoder
+    /// with a manually matched stream or custom recording. Keep that pair
+    /// together on upgrade until the owner selects a new preset.
+    pub(crate) fn keep_shared_twitch_format(&mut self) {
+        let mut matched = [false; 2];
+        let mut check = |p: Profile, codec: Codec| {
+            if codec == Codec::H264 && !p.automatic && (p.lines, p.fps, p.kbps) == (1080, 60, 6000)
+            {
+                matched[p.vertical as usize] = true;
+            }
+        };
+        for (_, d) in self.active() {
+            check(d.profile, d.video_codec());
+        }
+        if self.followed().is_none() {
+            check(self.record, self.record_codec);
+        }
+        for d in &mut self.streams {
+            let p = &mut d.profile;
+            if d.site == 1
+                && matched[p.vertical as usize]
+                && (p.lines, p.fps, p.kbps) == (1080, 60, 6000)
+            {
+                p.automatic = false;
+            }
+        }
+    }
+
     pub fn active(&self) -> impl Iterator<Item = (usize, &Destination)> {
         self.streams.iter().enumerate().filter(|(_, d)| d.enabled())
     }
