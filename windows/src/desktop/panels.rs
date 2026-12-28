@@ -495,6 +495,19 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         WM_SIZE => {let _ = InvalidateRect(h,None,false);}
         WM_MOVE => with_window(|window| window.sync_panel_visibility(false)),
+        WM_POWERBROADCAST => {
+            if matches!(w.0 as u32, PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC) {
+                with_window(|window| {
+                    if let Some(f) = window.panels.iter_mut().flatten().find(|f| f.h == h) {
+                        if f.surface == Some(Backdrop::Acrylic) {
+                            f.surface = None;
+                            let _ = InvalidateRect(h, None, false);
+                        }
+                    }
+                });
+            }
+            return default_proc(h, msg, w, l);
+        }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE | WM_DWMCOMPOSITIONCHANGED => with_window(|window| {
             if let Some(f) = window.panels.iter_mut().flatten().find(|f| f.h == h) {
                 f.surface = None;
