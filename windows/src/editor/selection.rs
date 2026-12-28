@@ -1,5 +1,5 @@
-use super::{rect, Editor, Effect, Page, Rect, SourceId};
-use crate::studio::{Scene, MAX_LAYERS};
+use super::{rect, Action, Editor, Effect, Page, Rect, SourceId};
+use crate::studio::{Placement, Scene, MAX_LAYERS};
 
 // Source IDs are row indices. A scene has at most 16 rows, including videos.
 // Store group membership on the layer itself so it follows reordering.
@@ -94,6 +94,83 @@ impl Editor {
                 let (x, y) = (a.x.min(b.x), a.y.min(b.y));
                 rect(x, y, a.r().max(b.r()) - x, a.b().max(b.b()) - y)
             })
+    }
+
+    /// Move in output pixels, independently of the size and DPI of the preview.
+    /// A held key records the starting layout only once.
+    pub fn nudge(&mut self, step: (i32, i32), repeat: bool) -> bool {
+        if self.page != Page::Studio
+            || self.live.is_some()
+            || !self.doc.preview
+            || self.drag.is_some()
+            || self.selected.is_none()
+            || matches!(
+                self.focus,
+                Some(Action::Gain(_) | Action::Style(_) | Action::Field(_))
+            )
+        {
+            return false;
+        }
+        let side = self.side;
+        let stage = self.stages[side];
+        if stage.w <= 0.
+            || stage.h <= 0.
+            || self.layer_frames[side].len() != self.doc.scene().layers.len()
+        {
+            return false;
+        }
+        let mut profile = self
+            .doc
+            .outputs
+            .active()
+            .map(|(_, d)| d.profile)
+            .find(|p| p.vertical == (side == 1))
+            .unwrap_or_else(|| self.doc.outputs.local());
+        profile.vertical = side == 1;
+        let q = profile.quality(self.doc.tier);
+        let mut dx = step.0 as f32 * stage.w / q.width as f32;
+        let mut dy = step.1 as f32 * stage.h / q.height as f32;
+        let mut movable = self.selection();
+        for (i, layer) in self.doc.scene().layers.iter().enumerate() {
+            if !self.is_selected(i) {
+                continue;
+            }
+            if let Some((frame, _)) = self.editable(layer.id(i), side) {
+                frame.limit_move(stage, layer.video().is_some(), &mut dx, &mut dy);
+            } else {
+                movable &= !(1 << i);
+            }
+        }
+        if movable == 0 || (dx == 0. && dy == 0.) {
+            return false;
+        }
+        let before = (!repeat).then(|| self.snapshot());
+        for (i, layer) in self.doc.scene_mut().layers.iter_mut().enumerate() {
+            if movable & (1 << i) == 0 {
+                continue;
+            }
+            // Several key messages can arrive before the next paint.
+            let frame = &mut self.layer_frames[side][i];
+            for r in [&mut frame.visible, &mut frame.full] {
+                r.x += dx;
+                r.y += dy;
+            }
+            let pos = &mut layer.positions[side];
+            let auto = *pos == Placement::FIT;
+            if auto {
+                pos.width = frame.full.w / stage.w;
+            }
+            if auto || dx != 0. {
+                pos.x = (frame.visible.x - stage.x) / stage.w;
+            }
+            if auto || dy != 0. {
+                pos.y = (frame.visible.y - stage.y) / stage.h;
+            }
+        }
+        if let Some(before) = before {
+            self.record_edit(before);
+        }
+        true
     }
 
     pub fn can_group(&self) -> bool {

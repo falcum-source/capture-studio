@@ -147,6 +147,21 @@ pub struct Frame {
 }
 
 impl Frame {
+    // Limit a common translation by each member so the selection stays rigid.
+    pub(crate) fn limit_move(self, stage: Rect, video: bool, dx: &mut f32, dy: &mut f32) {
+        let r = self.visible;
+        let requested = rect(r.x + *dx, r.y + *dy, r.w, r.h);
+        let mut moved = requested;
+        constrain(&mut moved, stage, video);
+        // Unconstrained members must not round a shared delta away from the edge.
+        if moved.x != requested.x {
+            *dx = (moved.x - r.x).clamp(dx.min(0.), dx.max(0.));
+        }
+        if moved.y != requested.y {
+            *dy = (moved.y - r.y).clamp(dy.min(0.), dy.max(0.));
+        }
+    }
+
     pub fn capture(stage: Rect, aspect: f32, placement: Option<Placement>) -> Self {
         match placement {
             Some(p) => p.frame(stage, aspect, true),
@@ -341,11 +356,12 @@ pub(crate) fn transform_selection(
             dy = ay * (1. - scale);
         } else {
             for (item, _) in items {
-                let r = item.frame.visible;
-                let mut moved = rect(r.x + dx, r.y + dy, r.w, r.h);
-                constrain(&mut moved, stage, matches!(item.id, SourceId::Video(_)));
-                dx = (moved.x - r.x).clamp(dx.min(0.), dx.max(0.));
-                dy = (moved.y - r.y).clamp(dy.min(0.), dy.max(0.));
+                item.frame.limit_move(
+                    stage,
+                    matches!(item.id, SourceId::Video(_)),
+                    &mut dx,
+                    &mut dy,
+                );
             }
         }
     }
