@@ -377,7 +377,14 @@ impl View<'_> {
                 };
                 let area = rect(r.r() - (TRACKS + 1 - i) as f32 * 41., y + 5., 37., 29.);
                 let on = t == selected;
-                let disabled = vod && t == live;
+                let disabled = if vod {
+                    t == live
+                } else {
+                    doc.outputs
+                        .streams
+                        .get(slot)
+                        .is_some_and(|d| d.vod_track() == t)
+                };
                 let label = if i == 0 {
                     "Off".to_owned()
                 } else {
@@ -573,7 +580,10 @@ impl View<'_> {
                 self.c.text(
                     x + 8.,
                     y + 153.,
-                    &format!("{count} apps selected"),
+                    &format!(
+                        "{count} {} selected",
+                        if count == 1 { "app" } else { "apps" }
+                    ),
                     14.,
                     false,
                     WHITE,

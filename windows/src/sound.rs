@@ -200,6 +200,7 @@ pub fn weights(path: &Path) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 pub struct Mixer {
+    single: Option<routing::Mixes>,
     microphone: Option<Noise>,
     strong: Option<Noise>,
     game: [Option<Noise>; 2],
@@ -335,10 +336,14 @@ impl Mixer {
         s: Settings,
         monitor: impl FnOnce(&[i16; SAMPLES]),
     ) -> [i16; SAMPLES] {
-        let mut mixes = routing::Mixes::new(&[0]);
+        let mut mixes = self
+            .single
+            .take()
+            .unwrap_or_else(|| routing::Mixes::new(&[0]));
         self.peaks[0] = self.route_device(device, s, 1, &mut mixes);
         self.peaks[1] = self.route_mic(mic, s, 1, &mut mixes, monitor);
         let (_, block) = mixes.drain().next().unwrap();
+        self.single = Some(mixes);
         block
     }
 }

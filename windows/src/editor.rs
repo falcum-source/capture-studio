@@ -1071,7 +1071,9 @@ impl Editor {
                 if slot == crate::outputs::RECORDING {
                     doc.outputs.record_track = track;
                 } else if let Some(d) = doc.outputs.streams.get_mut(slot).filter(|d| d.site != 0) {
-                    d.track = track;
+                    if d.vod_track() != Some(track) {
+                        d.track = track;
+                    }
                 }
             }
             VodTrack(slot, track) if draft && self.page == Page::Audio => {

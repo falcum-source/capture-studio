@@ -677,7 +677,7 @@ impl Window {
         self.meter = path()
             .and_then(|dest| {
                 crate::audio::Meter::start(
-                    capture_studio::sound::Routes::from_studio(doc, self.plan().pid()),
+                    capture_studio::sound::Routes::from_studio(doc, self.plan().audio_pid(doc)),
                     settings,
                     self.ui.testing_audio,
                     dest.with_file_name("noise.bin"),

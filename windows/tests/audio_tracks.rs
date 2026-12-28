@@ -198,6 +198,8 @@ fn app_picker_track_grid_twitch_and_disk_survive_restart_and_cancel() {
     }
     ui.render(&mut c);
     assert!(ui.area(VodTrack(0, Some(0))).is_none());
+    assert!(ui.area(OutputTrack(0, 1)).is_none());
+    ui.action(OutputTrack(0, 1), "");
     assert_eq!(ui.action(Apply, ""), Effect::ApplySettings);
     let saved = Studio::read(
         &serde_json::to_string(ui.draft.as_ref().unwrap()).unwrap(),

@@ -422,7 +422,7 @@ fn run(
     } else {
         crate::screen::CursorMode::Hidden
     };
-    let audio_pid = plan.pid();
+    let audio_pid = plan.audio_pid(doc);
     let mut tracks: Vec<Track<Option<Screen>>> = vec![];
     let sync =
         |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace, switch: Option<&mut Switch>| {
