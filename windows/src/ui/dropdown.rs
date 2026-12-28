@@ -52,13 +52,12 @@ impl View<'_> {
             28.
         };
         let height = 8. + row_height * rows as f32;
-        // The native edit boxes on Filtering sit immediately below Platform.
-        let above = field == Dropdown::Platform
-            || area.b() + height + 4. > self.popup.unwrap_or_else(|| self.c.bounds()).b() - 6.;
-        let top = if above {
-            area.y - height - 4.
+        let bounds = self.popup.unwrap_or_else(|| self.c.bounds());
+        let below = area.b() + 4.;
+        let top = if below + height <= bounds.b() - 6. {
+            below
         } else {
-            area.b() + 4.
+            area.y - height - 4.
         };
         let list = rect(area.x, top, area.w, height);
         self.c.round_alpha(
