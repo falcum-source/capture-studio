@@ -453,6 +453,23 @@ impl Editor {
         ui.load_images();
         ui
     }
+    /// Show attacks on the first frame. Limit drops between audible peaks
+    /// to 6 dB per tick, without replaying missed frames. Silence
+    /// and noise below the bar's −60 dB floor always clear immediately.
+    pub fn update_meters(&mut self, peaks: [u16; 2], missed: u64) -> bool {
+        let next = std::array::from_fn(|i| {
+            match peaks[i] {
+                0..=32 => 0,
+                // Ten halvings put even a full-scale peak below the floor.
+                peak if missed >= 9 => peak,
+                peak => peak.max(self.peaks[i] >> (1 + missed)),
+            }
+        });
+        let changed = next != self.peaks;
+        self.peaks = next;
+        changed
+    }
+
     /// Only the studio and an explicit, single-track test need their own
     /// audio inputs. A live session supplies its peaks directly.
     pub fn meter_settings(&self) -> Option<crate::sound::Settings> {

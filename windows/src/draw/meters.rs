@@ -1,6 +1,5 @@
-//! Only the meter bars and numeric readings change at the editor frame rate.
-//! Retain the pixels behind each strip so translucent cards, hover highlights
-//! and rounded sliders survive a falling peak without a full window repaint.
+//! Only the level bars change at the editor frame rate. Cache the empty
+//! track so falling peaks leave the surrounding controls untouched.
 use super::*;
 
 #[derive(Default)]
@@ -8,15 +7,13 @@ pub(super) struct Strip {
     pub(super) background: Vec<u8>,
     bounds: [u32; 4],
     bar: Rect,
-    label: Option<f32>,
     peak: u16,
 }
 
 impl Canvas {
-    fn draw_level(&mut self, r: Rect, label: Option<f32>, peak: u16) {
+    fn draw_level(&mut self, r: Rect, peak: u16) {
         let db = 20. * (peak.max(1) as f32 / 32768.).log10();
         let value = ((db + 60.) / 60.).clamp(0., 1.);
-        self.round(r, 0x35373d, 2.);
         for (start, end, ink) in [(0., 0.8, MINT), (0.8, 0.95, 0xffc478), (0.95, 1., RED)] {
             if value > start {
                 self.round(
@@ -26,40 +23,14 @@ impl Canvas {
                 );
             }
         }
-        if let Some(right) = label {
-            let reading = if peak == 0 {
-                "−∞ dB".to_owned()
-            } else {
-                format!("{} dB", db.round() as i32)
-            };
-            self.right(
-                right,
-                r.cy(),
-                &reading,
-                11.,
-                false,
-                if peak >= 32767 { RED } else { MUTED },
-            );
-        }
     }
 
-    pub(crate) fn meter(
-        &mut self,
-        channel: usize,
-        bar: Rect,
-        label: Option<f32>,
-        peak: u16,
-        active: bool,
-    ) {
+    pub(crate) fn meter(&mut self, channel: usize, bar: Rect, peak: u16, active: bool) {
+        self.round(bar, 0x35373d, 2.);
         if active {
-            let area = match label {
-                Some(right) => rect(bar.x - 1., bar.cy() - 9., right - bar.x + 3., 18.),
-                None => bar.inset(-1.),
-            };
-            let bounds @ [left, top, right, bottom] = self.bounds_px(area);
+            let bounds @ [left, top, right, bottom] = self.bounds_px(bar.inset(-1.));
             let strip = &mut self.meters[channel];
             strip.bar = bar;
-            strip.label = label;
             strip.peak = peak;
             strip.bounds = bounds;
             strip.background.clear();
@@ -75,7 +46,7 @@ impl Canvas {
                 }
             }
         }
-        self.draw_level(bar, label, peak);
+        self.draw_level(bar, peak);
     }
 
     /// Return the changed rectangle in physical pixels. A full render resets
@@ -93,8 +64,8 @@ impl Canvas {
             self.pixels.data_mut()[pos..pos + width].copy_from_slice(src);
         }
         strip.peak = peak;
-        let (bar, label) = (strip.bar, strip.label);
-        self.draw_level(bar, label, peak);
+        let bar = strip.bar;
+        self.draw_level(bar, peak);
         Some(bounds)
     }
 }

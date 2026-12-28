@@ -1144,20 +1144,48 @@ fn studio_meters_follow_enabled_inputs_without_video_or_recording() {
     assert_eq!(ui.peaks, [0, 0]);
     ui.render(&mut canvas);
     for i in 0..2 {
-        // Check the bar and the dB readout above each volume slider.
+        // Only the bar follows the input. The dB label follows the fader.
         let slider = ui.area(Action::Gain(i)).unwrap();
         let y = (slider.cy() - 17.) as u32;
         let x = slider.cx() as u32;
         assert_ne!(active.pixel(x, y), canvas.pixels.pixel(x, y));
         let right = slider.r() as u32;
-        assert!((right - 40..right).any(|x| active.pixel(x, y) != canvas.pixels.pixel(x, y)));
+        for row in y - 6..=y + 6 {
+            for col in right - 50..right + 5 {
+                assert_eq!(active.pixel(col, row), canvas.pixels.pixel(col, row));
+            }
+        }
     }
+
+    let slider = ui.area(Action::Gain(0)).unwrap();
+    assert!(ui.press(Action::Gain(0), slider.cx(), slider.cy()));
+    ui.drag = None;
+    ui.render(&mut canvas);
+    let y = (slider.cy() - 17.) as u32;
+    let right = slider.r() as u32;
+    assert!((right - 50..right).any(|x| active.pixel(x, y) != canvas.pixels.pixel(x, y)));
 
     ui.action(Action::Toggle(Toggle::Device), "");
     mixer.mix(desktop, mic, ui.meter_settings().unwrap());
     assert_eq!(mixer.peaks, [0, 4096]);
     ui.action(Action::Toggle(Toggle::Mic), "");
     assert!(ui.meter_settings().is_none());
+}
+
+#[test]
+fn meter_bars_respond_immediately_and_skip_stale_frames() {
+    let mut ui = Editor::new(Studio::default());
+    assert!(!ui.update_meters([1, 2], 0));
+    assert!(ui.update_meters([32768, 128], 0));
+    assert_eq!(ui.peaks, [32768, 128]);
+    assert!(ui.update_meters([100, 16384], 0));
+    assert_eq!(ui.peaks, [16384, 16384]);
+    assert!(ui.update_meters([100, 16384], 2));
+    assert_eq!(ui.peaks, [2048, 16384]);
+    assert!(ui.update_meters([100, 33], u64::MAX));
+    assert_eq!(ui.peaks, [100, 33]);
+    assert!(ui.update_meters([0, 32], 0));
+    assert_eq!(ui.peaks, [0; 2]);
 }
 
 #[test]
@@ -1172,6 +1200,7 @@ fn meter_strip_updates_match_full_paints() {
         let mut ui = Editor::new(Studio::default());
         ui.doc.mic = true;
         ui.doc.preview = preview;
+        ui.doc.gains = [1, 0];
         ui.preview = Preview::Visible;
         ui.doc.appearance.transparency = 38;
         ui.doc.appearance.rounded_controls = scale > 1.;
@@ -1184,6 +1213,9 @@ fn meter_strip_updates_match_full_paints() {
             ui.peaks = peaks;
             for (i, peak) in peaks.into_iter().enumerate() {
                 let [l, t, r, b] = partial.repaint_meter(i, peak).unwrap();
+                let slider = ui.area(Action::Gain(i)).unwrap();
+                assert!(r as f32 <= (slider.r() - 50.) * scale);
+                assert!((b - t) as f32 <= (9. * scale).ceil());
                 assert!((r - l) * (b - t) < w * h / 20);
                 assert_eq!(partial.repaint_meter(i, peak), None);
             }

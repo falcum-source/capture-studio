@@ -1,5 +1,24 @@
 use super::*;
 
+// The mixer multiplies PCM amplitudes by the slider percentage.
+pub(super) fn gain_label(percent: u8) -> String {
+    match percent {
+        0 => "−∞ dB".into(),
+        100 => "0 dB".into(),
+        _ => format!("−{:.1} dB", 20. * (100. / f32::from(percent)).log10()),
+    }
+}
+
+#[test]
+fn mixer_gain_uses_the_linear_amplitude_ratio() {
+    assert_eq!(gain_label(100), "0 dB");
+    assert_eq!(gain_label(99), "−0.1 dB");
+    assert_eq!(gain_label(50), "−6.0 dB");
+    assert_eq!(gain_label(25), "−12.0 dB");
+    assert_eq!(gain_label(1), "−40.0 dB");
+    assert_eq!(gain_label(0), "−∞ dB");
+}
+
 impl View<'_> {
     fn dropdown(&mut self, ui: &Editor, doc: &Studio, r: Rect, kind: AudioEndpoint) {
         let a = Action::AudioList(kind);
@@ -257,7 +276,6 @@ impl View<'_> {
         self.c.meter(
             i,
             rect(x + 8., y + 296., w - 16., 6.),
-            None,
             if on { ui.peaks[i] } else { 0 },
             on,
         );

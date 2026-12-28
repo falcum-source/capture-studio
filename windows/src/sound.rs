@@ -40,10 +40,14 @@ impl Routes {
 #[derive(Default)]
 pub struct Peaks([AtomicU32; 2]);
 impl Peaks {
+    fn add_channel(&self, channel: usize, value: u16) {
+        // Reserve zero for a display interval with no new PCM block.
+        self.0[channel].fetch_max(u32::from(value) + 1, Relaxed);
+    }
+
     pub fn add(&self, levels: [u16; 2]) {
-        for (peak, value) in self.0.iter().zip(levels) {
-            // Reserve zero for a display interval with no new PCM block.
-            peak.fetch_max(u32::from(value) + 1, Relaxed);
+        for (i, value) in levels.into_iter().enumerate() {
+            self.add_channel(i, value);
         }
     }
     pub fn read(&self) -> [u16; 2] {
@@ -220,6 +224,57 @@ impl Mixer {
         }
         !s.mic || !s.clean || !s.strong || self.strong.is_some()
     }
+    fn filter_device(&mut self, device: &mut [i16; SAMPLES], s: Settings) {
+        if s.device && s.game {
+            for (side, f) in self.game.iter_mut().enumerate() {
+                if let Some(f) = f {
+                    f.apply(device, side);
+                }
+            }
+        }
+    }
+    fn filter_mic(&mut self, mic: &mut [i16; SAMPLES], s: Settings) {
+        if s.mic && s.clean {
+            // Voice is mono. Process it once, then route it to both sides.
+            for pair in mic.as_chunks_mut::<2>().0 {
+                pair[0] = ((pair[0] as i32 + pair[1] as i32) / 2) as i16;
+            }
+            if let Some(f) = self.strong.as_mut().or(self.microphone.as_mut()) {
+                f.apply(mic, 0);
+            }
+            for pair in mic.as_chunks_mut::<2>().0 {
+                pair[1] = pair[0];
+            }
+        }
+    }
+    /// An idle meter has no encoder clock. Drain a burst in one poll, keeping
+    /// its loudest sample. Only the filters need complete 10 ms blocks.
+    pub fn meter_input(&mut self, i: usize, queue: &mut Pcm, s: Settings, levels: &Peaks) {
+        if ![s.device, s.mic][i] {
+            levels.add_channel(i, 0);
+            return;
+        }
+        let filtered = if i == 0 { s.game } else { s.clean };
+        let minimum = if filtered { SAMPLES } else { 1 };
+        if queue.len < minimum {
+            return;
+        }
+        let mut block = [0; SAMPLES];
+        let mut peak = 0;
+        while queue.len >= minimum {
+            queue.pop(&mut block);
+            if i == 0 {
+                self.filter_device(&mut block, s);
+            } else {
+                self.filter_mic(&mut block, s);
+            }
+            for sample in block {
+                peak = peak.max(sample.unsigned_abs());
+            }
+        }
+        // Applying gain once to the largest magnitude gives the same peak as capture.
+        levels.add_channel(i, (u32::from(peak) * u32::from(s.gains[i]) / 100) as u16);
+    }
     pub fn mix(
         &mut self,
         device: [i16; SAMPLES],
@@ -235,25 +290,8 @@ impl Mixer {
         s: Settings,
         monitor: impl FnOnce(&[i16; SAMPLES]),
     ) -> [i16; SAMPLES] {
-        if s.device && s.game {
-            for (side, f) in self.game.iter_mut().enumerate() {
-                if let Some(f) = f {
-                    f.apply(&mut device, side);
-                }
-            }
-        }
-        if s.mic && s.clean {
-            // Voice is mono. Process it once, then route it to both sides.
-            for pair in mic.as_chunks_mut::<2>().0 {
-                pair[0] = ((pair[0] as i32 + pair[1] as i32) / 2) as i16;
-            }
-            if let Some(f) = self.strong.as_mut().or(self.microphone.as_mut()) {
-                f.apply(&mut mic, 0);
-            }
-            for pair in mic.as_chunks_mut::<2>().0 {
-                pair[1] = pair[0];
-            }
-        }
+        self.filter_device(&mut device, s);
+        self.filter_mic(&mut mic, s);
         let gains = [
             if s.device { s.gains[0] as i32 } else { 0 },
             if s.mic { s.gains[1] as i32 } else { 0 },
@@ -344,6 +382,65 @@ mod routing_tests {
         let saved = Studio::read(&serde_json::to_string(&doc).unwrap(), || 0);
         assert_eq!(Routes::from_studio(&saved, 48), desktop);
     }
+    #[test]
+    fn idle_meters_drain_bursts_without_dropping_transients_or_inventing_silence() {
+        let mut mixer = Mixer::default();
+        let s = Settings {
+            device: true,
+            mic: true,
+            gains: [50, 25],
+            ..Default::default()
+        };
+        let levels = Peaks::default();
+        let mut queue = Pcm::default();
+        let mut previous = [0; 2];
+        for sample in [0, 1, i16::MIN, 600, 42, 0] {
+            queue.push(&[sample; SAMPLES]);
+        }
+        mixer.meter_input(0, &mut queue, s, &levels);
+        assert_eq!(queue.len, 0);
+        queue.push(&[-4000, 2000]);
+        mixer.meter_input(1, &mut queue, s, &levels);
+        assert_eq!(levels.read_display(&mut previous), [16384, 1000]);
+
+        mixer.meter_input(0, &mut queue, s, &levels);
+        queue.push(&[0; SAMPLES]);
+        mixer.meter_input(1, &mut queue, s, &levels);
+        assert_eq!(levels.read_display(&mut previous), [16384, 0]);
+        assert_eq!(levels.read_display(&mut previous), [0; 2]);
+    }
+
+    #[test]
+    fn filtered_idle_meters_match_capture_across_split_packets() {
+        let s = Settings {
+            device: true,
+            mic: true,
+            game: true,
+            clean: true,
+            gains: [75, 38],
+            ..Default::default()
+        };
+        let mut capture = Mixer::default();
+        let mut idle = Mixer::default();
+        for mixer in [&mut capture, &mut idle] {
+            mixer.configure(s, Path::new("missing-model"));
+        }
+        let levels = Peaks::default();
+        let mut queues = [Pcm::default(), Pcm::default()];
+        for n in 0..4 {
+            let block = std::array::from_fn(|i| (i * 177 + n * 341) as i16);
+            capture.mix(block, block, s);
+            for (i, queue) in queues.iter_mut().enumerate() {
+                queue.push(&block[..240]);
+                idle.meter_input(i, queue, s, &levels);
+                assert_eq!(queue.len, 240);
+                queue.push(&block[240..]);
+                idle.meter_input(i, queue, s, &levels);
+            }
+            assert_eq!(levels.read(), capture.peaks);
+        }
+    }
+
     #[test]
     fn meter_bridges_one_late_block_but_displays_actual_silence_immediately() {
         let levels = Peaks::default();

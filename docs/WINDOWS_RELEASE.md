@@ -1,10 +1,8 @@
-# Capture Studio 0.1.21 for Windows
+# Capture Studio 0.1.22 for Windows
 
-- The editor preview and active audio meters now target **60 fps** on every PC tier. This applies automatically to existing settings, including Auto, 15 and 30 fps.
-- Meter changes redraw only the bars and dB readings. A late audio block can hold the previous reading for one frame to prevent flicker. Silence still appears immediately.
-- Recording and streaming keep their own frame rates. The number of new frames the preview can show depends on the source and your PC.
-
-This update also includes **Settings → Multistream**, layered video sources, display recovery after administrator prompts, and **Simulate overlays** for trying chat and alerts before going live.
+- The mixer’s dB numbers now stay steady until you move a volume slider. At 100% you’ll see 0 dB, at 50% you’ll see −6.0 dB, and at 0% you’ll see −∞ dB.
+- The bars still show live audio at up to 60 fps. They respond to peaks immediately, fall more smoothly between sounds, and clear on silence.
+- Before recording, the mixer now processes bursts of audio together so the bars can catch up in one pass. Only the bars redraw as the sound changes.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 

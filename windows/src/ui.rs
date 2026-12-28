@@ -624,15 +624,17 @@ impl View<'_> {
                 MUTED,
             );
             let peak = if on { ui.peaks[i] } else { 0 };
-            let meter = rect(r.x + 12., y + 15., r.w - 67., 7.);
+            let meter = rect(r.x + 12., y + 15., r.w - 78., 7.);
             let track = rect(r.x + 12., y + 33., r.w - 24., 4.);
             self.slider(track, doc.gains[i] as f32 / 100., on, Action::Gain(i));
-            self.c.meter(
-                i,
-                meter,
-                Some(r.r() - 8.),
-                peak,
-                on && ui.page == Page::Studio,
+            self.c.meter(i, meter, peak, on && ui.page == Page::Studio);
+            self.c.right(
+                r.r() - 8.,
+                meter.cy(),
+                &audio::gain_label(doc.gains[i]),
+                11.,
+                false,
+                MUTED,
             );
             if i == 0 {
                 self.c
