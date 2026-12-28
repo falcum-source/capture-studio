@@ -224,3 +224,47 @@ fn legacy_settings_and_duplicate_slot_order_do_not_lose_panels() {
         assert_eq!(restored.panels.docked().collect::<Vec<_>>(), Panel::ALL);
     }
 }
+
+#[test]
+fn existing_dual_canvas_settings_expose_transitions_with_or_without_auto_updates() {
+    // Match older settings with a chat overlay, two scenes and no saved dock state.
+    let mut previous = Studio::default();
+    previous.vertical = true;
+    previous
+        .scene_mut()
+        .add_feed(capture_studio::studio::Feed::Chat, 6);
+    previous.scenes.push(Scene::new("cam".into()));
+    let mut json = serde_json::to_value(previous).unwrap();
+    let fields = json.as_object_mut().unwrap();
+    fields.remove("panels");
+    fields.remove("transition");
+    let mut canvas = Canvas::new(1260, 788, 1.);
+    for automatic in [false, true] {
+        let doc = Studio::read(&json.to_string(), || panic!());
+        let mut ui = Editor::new(doc);
+        ui.auto_updates = automatic;
+        ui.render(&mut canvas);
+        assert!(ui.stages.iter().all(|r| r.h > 0. && r.w > 0.));
+        assert_eq!(ui.doc.scenes.len(), 2);
+        let menu = Action::Open(Page::Menu(WINDOWS_MENU));
+        let button = target(&ui, None, menu);
+        let simulate = target(&ui, None, Action::Simulate);
+        assert!(button.r() <= simulate.x);
+        let choose = Action::SetTransition(Transition::Move);
+        target(&ui, None, choose);
+        assert_eq!(ui.action(choose, ""), Effect::Persist);
+        let close = PanelCommand(Toggle(Transitions));
+        target(&ui, None, close);
+        ui.action(close, "");
+        ui.render(&mut canvas);
+        assert!(ui.area(choose).is_none());
+        ui.action(menu, "");
+        ui.render(&mut canvas);
+        target(&ui, None, close);
+        ui.action(close, "");
+        ui.render(&mut canvas);
+        target(&ui, None, choose);
+        assert_eq!(ui.doc.transition, Transition::Move);
+        assert_eq!(ui.doc.scenes[1].name, "cam");
+    }
+}
