@@ -2,7 +2,7 @@
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
-    to_bgra, Channel, Settings, Tiles,
+    to_bgra, AlertRenderer, Channel, Settings, Tiles,
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
@@ -126,6 +126,7 @@ pub fn produce(
     let mut previewing = false;
     let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
+    let mut alerts = AlertRenderer::default();
     let mut renderer = capture_studio::audience::chat::ChatRenderer::default();
     let mut emotes = settings
         .includes_twitch()
@@ -170,9 +171,14 @@ pub fn produce(
                     .and_then(|d| d.design.image.as_deref())
                     .and_then(capture_studio::editor::picture);
             }
-            let mut next = display
-                .as_ref()
-                .map(|d| Arc::new(Tiles::render(d, art.as_ref(), &mut renderer)));
+            let mut next = display.as_ref().map(|d| {
+                Arc::new(Tiles::render_cached(
+                    d,
+                    art.as_ref(),
+                    &mut renderer,
+                    &mut alerts,
+                ))
+            });
             // The editor needs premultiplied RGBA. Keep only the latest tiles
             // and let every encoder share the converted copy as before.
             if let Ok(mut tiles) = state.preview.tiles.lock() {
@@ -187,16 +193,14 @@ pub fn produce(
             let _ = tx.try_send(next);
             last = display;
         }
-        let moving = last
-            .as_ref()
-            .is_some_and(|d| d.motion.active(&d.chat_style, &d.messages));
-        if moving {
+        let idle = Duration::from_millis(if options.overlay.chat { 100 } else { 1000 });
+        let wait = last.as_ref().map_or(idle, |d| d.next_frame(now, idle));
+        if wait.is_zero() {
             // The capture loop asks for the next frame as it takes this one.
             // A timeout also allows prompt shutdown if video has stopped.
             let _ = frames.recv_timeout(Duration::from_millis(100));
         } else {
-            let idle = if options.overlay.chat { 100 } else { 1000 };
-            std::thread::park_timeout(Duration::from_millis(idle).saturating_sub(now.elapsed()));
+            std::thread::park_timeout(wait.saturating_sub(now.elapsed()));
             // The queued request while idle belongs to an earlier video frame.
             let _ = frames.try_recv();
         }

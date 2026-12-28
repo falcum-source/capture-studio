@@ -1,7 +1,11 @@
 //! Render the chat and alert textures independently. Video remains on the GPU.
-use super::{chat::ChatRenderer, Display};
+use super::{chat::ChatRenderer, Design, Display, LineRef};
 use crate::draw::{rect, Canvas, Icon};
-use tiny_skia::Pixmap;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 #[derive(Clone)]
 pub struct Tile {
@@ -18,74 +22,209 @@ pub fn paint(display: &Display) -> Tile {
     paint_with(display, art.as_ref())
 }
 pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
-    let opts = display.options;
-    let [accent, title_ink, message_ink, back, glow] = display.design.colours;
-    let chat = (!display.messages.is_empty()).then(|| {
-        ChatRenderer::default().paint(&display.chat_style, &display.messages, display.motion)
-    });
-    let height = if display.alert.is_some() { 80 } else { 0 }
-        + chat.as_ref().map_or(0, |p| p.height().div_ceil(2));
-    let mut c = Canvas::new(600, height.max(1), 1.);
-    // Stream artwork keeps its original geometry regardless of editor style.
-    c.style.rounded_controls = true;
-    let mut y = 0.;
-    if let Some(a) = &display.alert {
-        let area = rect(0., 0., 600., 76.);
-        let minimal = opts.style == 3;
-        let classic = opts.style == 1;
-        if !classic {
-            c.tint(area, back, if minimal { 175 } else { 235 });
-            if opts.style == 2 {
-                for i in 0..5 {
-                    let inset = i as f32;
-                    let ink = if i < 2 { accent } else { glow };
-                    let a = if i < 2 { 255 } else { 100 / (i as u8 - 1) };
-                    for stripe in [
-                        rect(inset, inset, 600. - 2. * inset, 1.),
-                        rect(inset, 75. - inset, 600. - 2. * inset, 1.),
-                        rect(inset, inset, 1., 76. - 2. * inset),
-                        rect(599. - inset, inset, 1., 76. - 2. * inset),
-                    ] {
-                        c.tint(stripe, ink, a);
-                    }
-                }
-            }
+    let mut tiles = Tiles::new(display, art);
+    if tiles.chat.is_none() {
+        if let Some(alert) = tiles.alerts.take() {
+            return alert;
         }
-        let x = if classic && art.is_none() { 8. } else { 76. };
-        if let Some(img) = art {
-            c.image(
-                img,
-                rect(9., 10., 56., 56.).fit(img.width() as f32 / img.height() as f32),
-            );
-        } else if !classic {
-            c.icon(Icon::Heart, 38., 38., 30., accent);
-        }
-        let title = a.title(&display.design);
-        let body = !minimal && !a.text.is_empty();
-        let mut line = |text: &str, y: f32, size: f32, bold: bool, ink: u32| {
-            let width = 584. - x;
-            let left = if classic {
-                x + (width - c.measure(text, size, bold)).max(0.) / 2.
-            } else {
-                x
-            };
-            if classic {
-                c.fit_text(rect(left + 2., y + 2., width, 30.), text, size, bold, 0);
-            }
-            c.fit_text(rect(left, y, width, 30.), text, size, bold, ink);
-        };
-        line(&title, if body { 9. } else { 23. }, 22., true, title_ink);
-        if body {
-            line(&a.text, 39., 18., false, message_ink);
-        }
-        y = 80.;
     }
-    if let Some(bitmap) = chat {
-        c.image(&bitmap, rect(0., y, 600., bitmap.height() as f32 / 2.));
+    let y = if tiles.alerts.is_some() { 80 } else { 0 };
+    let height = y + tiles
+        .chat
+        .as_ref()
+        .map_or(0, |p| p.bitmap.height().div_ceil(2));
+    let mut c = Canvas::new(600, height.max(1), 1.);
+    if let Some(alert) = tiles.alerts {
+        c.image(&alert.bitmap, rect(0., 0., 600., 80.));
+    }
+    if let Some(chat) = tiles.chat {
+        c.image(
+            &chat.bitmap,
+            rect(0., y as f32, 600., chat.bitmap.height() as f32 / 2.),
+        );
     }
     Tile {
         bitmap: c.pixels,
-        anchor: opts.anchor,
+        anchor: display.options.anchor,
+    }
+}
+
+fn artwork(display: &Display, a: &LineRef, art: Option<&Pixmap>) -> Pixmap {
+    let opts = display.options;
+    if opts.style == 0 {
+        return super::glass::card(a, &display.design, art);
+    }
+    let [accent, title_ink, message_ink, back, glow] = display.design.colours;
+    let mut c = Canvas::new(600, 80, 1.);
+    c.style.rounded_controls = true;
+    let area = rect(0., 0., 600., 76.);
+    let minimal = opts.style == 3;
+    let classic = opts.style == 1;
+    if !classic {
+        c.tint(area, back, if minimal { 175 } else { 235 });
+        if opts.style == 2 {
+            for i in 0..5 {
+                let inset = i as f32;
+                let ink = if i < 2 { accent } else { glow };
+                let a = if i < 2 { 255 } else { 100 / (i as u8 - 1) };
+                for stripe in [
+                    rect(inset, inset, 600. - 2. * inset, 1.),
+                    rect(inset, 75. - inset, 600. - 2. * inset, 1.),
+                    rect(inset, inset, 1., 76. - 2. * inset),
+                    rect(599. - inset, inset, 1., 76. - 2. * inset),
+                ] {
+                    c.tint(stripe, ink, a);
+                }
+            }
+        }
+    }
+    let x = if classic && art.is_none() { 8. } else { 76. };
+    if let Some(img) = art {
+        c.image(
+            img,
+            rect(9., 10., 56., 56.).fit(img.width() as f32 / img.height() as f32),
+        );
+    } else if !classic {
+        c.icon(Icon::Heart, 38., 38., 30., accent);
+    }
+    let title = a.title(&display.design);
+    let body = !minimal && !a.text.is_empty();
+    let mut line = |text: &str, y: f32, size: f32, bold: bool, ink: u32| {
+        let width = 584. - x;
+        let left = if classic {
+            x + (width - c.measure(text, size, bold)).max(0.) / 2.
+        } else {
+            x
+        };
+        if classic {
+            c.fit_text(rect(left + 2., y + 2., width, 30.), text, size, bold, 0);
+        }
+        c.fit_text(rect(left, y, width, 30.), text, size, bold, ink);
+    };
+    line(&title, if body { 9. } else { 23. }, 22., true, title_ink);
+    if body {
+        line(&a.text, 39., 18., false, message_ink);
+    }
+    c.pixels
+}
+
+const ENTER: Duration = Duration::from_millis(420);
+const EXIT: Duration = Duration::from_millis(320);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AlertMotion {
+    #[default]
+    Still,
+    Enter(Duration),
+    Hold(Instant),
+    Exit(Duration),
+}
+
+impl AlertMotion {
+    pub(super) fn at(start: Instant, now: Instant, duration: Duration) -> Self {
+        let age = now.saturating_duration_since(start);
+        let remaining = duration.saturating_sub(age);
+        if age < ENTER {
+            Self::Enter(age)
+        } else if remaining <= EXIT {
+            Self::Exit(remaining)
+        } else {
+            // Fixed while reading, so equality suppresses unnecessary uploads.
+            Self::Hold(start + duration - EXIT)
+        }
+    }
+
+    fn pose(self) -> (f32, f32, f32) {
+        let (elapsed, span, shrink, offset) = match self {
+            Self::Enter(t) => (t, ENTER, 0.18, 7.),
+            Self::Exit(t) => (t, EXIT, 0.12, -4.8),
+            _ => return (1., 1., 0.),
+        };
+        let t = (elapsed.as_secs_f32() / span.as_secs_f32()).clamp(0., 1.);
+        // Cubic ease-in-out. Scale, travel and opacity have zero velocity
+        // at both ends, including the join with the reading interval.
+        let visible = t * t * (3. - 2. * t);
+        (
+            visible,
+            1. - shrink * (1. - visible),
+            offset * (1. - visible),
+        )
+    }
+
+    fn frame(self, card: &Pixmap) -> Pixmap {
+        let (opacity, scale, dy) = self.pose();
+        if opacity == 1. {
+            return card.clone();
+        }
+        let (w, h) = (card.width(), card.height());
+        let mut frame = Pixmap::new(w, h).unwrap();
+        if opacity > 0. {
+            let tx = (1. - scale) * w as f32 * 0.5;
+            let ty = ((1. - scale) * 0.5 + dy / 80.) * h as f32;
+            frame.draw_pixmap(
+                0,
+                0,
+                card.as_ref(),
+                &PixmapPaint {
+                    opacity,
+                    quality: FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                Transform::from_row(scale, 0., 0., scale, tx, ty),
+                None,
+            );
+        }
+        frame
+    }
+}
+
+impl Display {
+    /// Wake in time for the exit even on streams with chat turned off.
+    pub fn next_frame(&self, now: Instant, idle: Duration) -> Duration {
+        if self.motion.active(&self.chat_style, &self.messages) {
+            return Duration::ZERO;
+        }
+        match self.alert_motion {
+            AlertMotion::Enter(_) | AlertMotion::Exit(_) => Duration::ZERO,
+            AlertMotion::Hold(until) => idle.min(until.saturating_duration_since(now)),
+            AlertMotion::Still => idle,
+        }
+    }
+}
+
+struct Card {
+    line: LineRef,
+    design: Design,
+    style: usize,
+    pixels: Pixmap,
+}
+
+/// Retain only the current alert. Chat, sound and the animation clock
+/// can change independently of its text and artwork.
+#[derive(Default)]
+pub struct AlertRenderer(Option<Card>);
+
+impl AlertRenderer {
+    fn render(&mut self, display: &Display, art: Option<&Pixmap>) -> Option<Tile> {
+        let Some(line) = &display.alert else {
+            self.0 = None;
+            return None;
+        };
+        let style = display.options.style;
+        if self.0.as_ref().is_none_or(|card| {
+            !Arc::ptr_eq(&card.line, line) || card.style != style || card.design != display.design
+        }) {
+            self.0 = Some(Card {
+                line: line.clone(),
+                design: display.design.clone(),
+                style,
+                pixels: artwork(display, line, art),
+            });
+        }
+        Some(Tile {
+            bitmap: display.alert_motion.frame(&self.0.as_ref().unwrap().pixels),
+            anchor: display.options.anchor,
+        })
     }
 }
 
@@ -100,6 +239,14 @@ impl Tiles {
         Self::render(display, art, &mut ChatRenderer::default())
     }
     pub fn render(display: &Display, art: Option<&Pixmap>, renderer: &mut ChatRenderer) -> Self {
+        Self::render_cached(display, art, renderer, &mut AlertRenderer::default())
+    }
+    pub fn render_cached(
+        display: &Display,
+        art: Option<&Pixmap>,
+        renderer: &mut ChatRenderer,
+        alerts: &mut AlertRenderer,
+    ) -> Self {
         let chat = (!display.messages.is_empty()).then(|| Tile {
             bitmap: renderer.paint_with_tail(
                 &display.chat_style,
@@ -109,11 +256,7 @@ impl Tiles {
             ),
             anchor: display.options.anchor,
         });
-        let alerts = display.alert.as_ref().map(|_| {
-            let mut alert = display.clone();
-            alert.messages = Default::default();
-            paint_with(&alert, art)
-        });
+        let alerts = alerts.render(display, art);
         Self { chat, alerts }
     }
     pub fn get(&self, feed: crate::studio::Feed) -> Option<&Tile> {
@@ -193,5 +336,102 @@ impl Tile {
             _ => height as i32 - h - margin,
         } & !1;
         [x, y, x + w, y + h]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audience::{Board, Event, Line, Settings};
+
+    #[test]
+    fn scale_travel_and_fade_ease_at_both_ends() {
+        for (span, phase) in [
+            (ENTER, AlertMotion::Enter as fn(Duration) -> AlertMotion),
+            (EXIT, AlertMotion::Exit),
+        ] {
+            let at = |i| phase(span * i / 4).pose();
+            let (a, s, y) = at(0);
+            assert_eq!(a, 0.);
+            assert_eq!(at(4), (1., 1., 0.));
+            for (i, progress) in [(1, 0.15625), (2, 0.5), (3, 0.84375)] {
+                let (opacity, size, offset) = at(i);
+                assert!((opacity - progress).abs() < 0.0001);
+                assert!((size - (s + (1. - s) * progress)).abs() < 0.0001);
+                assert!((offset - y * (1. - progress)).abs() < 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn alert_only_stream_wakes_for_exit_and_animates_the_next_event() {
+        let mut board = Board::default();
+        let mut settings = Settings::default();
+        settings.overlay.alerts = true;
+        settings.rules[9].seconds = Some(2);
+        board.apply(Event::Message(Line::example()));
+        let mut second = Line::example();
+        second.id = "second".into();
+        board.apply(Event::Message(second));
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut sample = |t| {
+            board
+                .configured_display(&settings, false, start + ms(t))
+                .unwrap()
+        };
+        let idle = ms(1000);
+        let mut alerts = AlertRenderer::default();
+        let mut alpha = |d: &Display| {
+            let tile = alerts.render(d, None).unwrap();
+            tile.bitmap
+                .pixels()
+                .iter()
+                .map(|p| p.alpha())
+                .max()
+                .unwrap()
+        };
+        assert_eq!(alpha(&sample(0)), 0);
+        assert!((126..=129).contains(&alpha(&sample(210))));
+        let hold = sample(420);
+        assert_eq!(alpha(&hold), 255);
+        assert_eq!(hold, sample(1500));
+        assert_eq!(hold.next_frame(start + ms(1500), idle), ms(180));
+        assert!(sample(1680).next_frame(start + ms(1680), idle).is_zero());
+        assert!((126..=129).contains(&alpha(&sample(1840))));
+        assert_eq!(alpha(&sample(1999)), 0);
+        let next = sample(2000);
+        assert_eq!(next.alert.as_ref().unwrap().id, "second");
+        assert_eq!(alpha(&next), 0);
+        assert_eq!(alpha(&sample(2500)), 255);
+        assert!(board
+            .configured_display(&settings, false, start + ms(4000))
+            .is_none());
+    }
+
+    #[test]
+    fn glass_hugs_content_with_clear_corners_and_preserves_custom_art() {
+        let mut display = Settings::default().preview(2);
+        let tile = paint(&display);
+        let ink = |x, y| tile.bitmap.pixel(x, y).unwrap().alpha();
+        assert_eq!(ink(10, 80), 0);
+        assert_eq!(ink(1190, 80), 0);
+        assert!((180..255).contains(&ink(600, 80)));
+        let mut art = Pixmap::new(32, 24).unwrap();
+        art.fill(tiny_skia::Color::from_rgba8(0, 0, 255, 255));
+        let custom = paint_with(&display, Some(&art));
+        assert!(custom
+            .bitmap
+            .pixels()
+            .iter()
+            .any(|p| p.blue() == 255 && p.red() == 0));
+        let line = Arc::make_mut(display.alert.as_mut().unwrap());
+        line.text.clear();
+        line.name = "Long name ".repeat(20);
+        let wide = paint(&display);
+        assert!(wide.bitmap.pixel(40, 80).unwrap().alpha() > 0);
+        for x in [0, 1199] {
+            assert!((0..160).all(|y| wide.bitmap.pixel(x, y).unwrap().alpha() == 0));
+        }
     }
 }

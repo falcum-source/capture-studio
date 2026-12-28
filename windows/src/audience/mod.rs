@@ -11,17 +11,18 @@ mod design;
 pub mod sound;
 pub use design::{Design, Rule, Sound, KINDS};
 mod events;
+pub(crate) mod glass;
 pub mod network;
 mod paint;
 pub use events::{subscriptions, twitch, youtube, youtube_streams, Page, Video};
-pub use paint::{paint, paint_with, to_bgra, Tile, Tiles};
+pub use paint::{paint, paint_with, to_bgra, AlertRenderer, Tile, Tiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const ORIGINS: [&str; 3] = ["Twitch", "YouTube 1", "YouTube 2"];
-pub const STYLES: [&str; 4] = ["Modern", "Classic", "Neon", "Minimal"];
+pub const STYLES: [&str; 4] = ["Glass", "Classic", "Neon", "Minimal"];
 pub const COLOURS: [u32; 5] = [0xc9f569, 0x92adff, 0xfb96c8, 0xffcb78, 0x64d9ac];
 const HISTORY: usize = 200;
 const SEEN: usize = 1024;
@@ -268,6 +269,7 @@ pub struct Display {
     pub(crate) trailing: Vec<LineRef>,
     pub chat_style: ChatStyle,
     pub motion: Motion,
+    alert_motion: paint::AlertMotion,
 }
 impl Board {
     pub fn page(&self, alerts: bool, offset: usize) -> Snapshot {
@@ -426,8 +428,15 @@ impl Board {
             trailing.extend(visible.take(style.messages).cloned());
         }
         let n = self.showing.as_ref().map_or(0, |(l, _)| l.kind);
+        let options = settings.resolve(n);
         Some(Display {
-            options: settings.resolve(n),
+            options,
+            alert_motion: self
+                .showing
+                .as_ref()
+                .map_or(paint::AlertMotion::Still, |(_, start)| {
+                    paint::AlertMotion::at(*start, now, Duration::from_secs(options.seconds as u64))
+                }),
             design: settings.design(n),
             alert: self.showing.as_ref().map(|v| v.0.clone()),
             messages,
