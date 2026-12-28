@@ -88,6 +88,9 @@ impl Settings {
         }
         opts
     }
+    pub(crate) fn volume(&self, n: usize) -> u8 {
+        self.rules[n].volume.or(self.rules[0].volume).unwrap_or(70)
+    }
     pub fn design(&self, n: usize) -> Design {
         let shared = &self.rules[0];
         let rule = &self.rules[n];
@@ -114,7 +117,7 @@ impl Settings {
                 .clone()
                 .or_else(|| shared.sound.clone())
                 .unwrap_or_default(),
-            volume: rule.volume.or(shared.volume).unwrap_or(70),
+            volume: self.volume(n),
         }
     }
     pub fn preview(&self, n: usize) -> super::Display {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::audience::{self, chat::NameSetting, Command as Cmd, Tab, COLOURS, ORIGINS, STYLES};
+use crate::audience::{self, Command as Cmd, Tab, COLOURS, ORIGINS, STYLES};
 
 fn cmd(c: Cmd) -> Action {
     Action::Audience(c)
@@ -7,6 +7,7 @@ fn cmd(c: Cmd) -> Action {
 fn tab(t: Tab) -> Action {
     Action::Open(Page::Audience(t))
 }
+pub(super) const CHAT_ROW: f32 = 40.;
 const TWITCH: Ink = 0xc6a7ff;
 const YOUTUBE: Ink = 0xff9696;
 
@@ -343,25 +344,7 @@ impl View<'_> {
                     }
                     self.c
                         .text(x + 253., y + 307., "Duration", 13., true, MUTED);
-                    if opts.seconds > 2 {
-                        self.small(
-                            x + 340.,
-                            y + 307.,
-                            Icon::Down,
-                            cmd(Cmd::Duration(-1)),
-                            ACCENT,
-                        );
-                    }
-                    self.c.centre(
-                        rect(x + 357., y + 290., 48., 34.),
-                        &format!("{} s", opts.seconds),
-                        14.,
-                        true,
-                        WHITE,
-                    );
-                    if opts.seconds < 15 {
-                        self.small(x + 420., y + 307., Icon::Up, cmd(Cmd::Duration(1)), ACCENT);
-                    }
+                    self.choice_field(ui, rect(x + 326., y + 290., 184., 34.), Dropdown::Duration);
                     self.c.text(
                         x,
                         y + 343.,
@@ -471,15 +454,7 @@ impl View<'_> {
                         },
                     );
                     self.c.text(x, y + 429., "Volume", 13., true, MUTED);
-                    self.small(x + 86., y + 429., Icon::Down, cmd(Cmd::Volume(-10)), ACCENT);
-                    self.c.centre(
-                        rect(x + 105., y + 412., 60., 34.),
-                        &format!("{}%", example.design.volume),
-                        14.,
-                        true,
-                        WHITE,
-                    );
-                    self.small(x + 184., y + 429., Icon::Up, cmd(Cmd::Volume(10)), ACCENT);
+                    self.choice_field(ui, rect(x + 70., y + 412., 272., 34.), Dropdown::Volume);
                     if ui.live.is_none() {
                         self.button(
                             rect(right - 146., y + 412., 146., 34.),
@@ -921,76 +896,6 @@ impl View<'_> {
             .fit_text(rect(x, y + 380., r.w, 24.), status, 13., false, MUTED);
     }
 
-    fn name_dropdown(&mut self, ui: &Editor, row: Rect, label: &str, field: NameSetting) -> Rect {
-        let area = rect(row.x + 166., row.y, row.w - 166., row.h);
-        let action = cmd(Cmd::NameMenu(field));
-        let expanded = ui.audience.name_menu == Some(field);
-        let selected = field.selected(&ui.doc.audience.chat_style);
-        self.c.text(row.x + 6., area.cy(), label, 13.5, true, WHITE);
-        if expanded || self.over(action) {
-            self.c.border(area, LIGHT, ACCENT);
-        } else {
-            self.c.round(area, LIGHT, 5.);
-        }
-        self.c.text(
-            area.x + 13.,
-            area.cy(),
-            field.choices()[selected],
-            13.5,
-            true,
-            WHITE,
-        );
-        self.c.icon(
-            if expanded { Icon::Up } else { Icon::Down },
-            area.r() - 18.,
-            area.cy(),
-            17.,
-            ACCENT,
-        );
-        self.hit(area, action);
-        area
-    }
-
-    fn name_choices(&mut self, field: NameSetting, area: Rect, selected: usize) {
-        const ROW: f32 = 30.;
-        let choices = field.choices();
-        let list = rect(
-            area.x,
-            area.b() + 4.,
-            area.w,
-            8. + ROW * choices.len() as f32,
-        );
-        self.c.round_alpha(
-            rect(list.x - 2., list.y + 2., list.w + 4., list.h + 3.),
-            0,
-            6.,
-            82,
-            false,
-        );
-        self.c.border(list, 0x26282e, BORDER);
-        self.hit(list, cmd(Cmd::NameDismiss));
-        for (i, label) in choices.iter().enumerate() {
-            let option = rect(list.x + 4., list.y + 4. + ROW * i as f32, list.w - 8., ROW);
-            let action = cmd(Cmd::NamePick(field, i));
-            if i == selected {
-                self.c.round(option, SELECTED, 4.);
-                self.c
-                    .icon(Icon::Check, area.r() - 18., option.cy(), 16., ACCENT);
-            } else if self.over(action) || self.focus == Some(action) {
-                self.c.round(option, LIGHT, 4.);
-            }
-            self.c.text(
-                area.x + 13.,
-                option.cy(),
-                label,
-                13.5,
-                i == selected,
-                if i == selected { ACCENT } else { WHITE },
-            );
-            self.hit(option, action);
-        }
-    }
-
     fn chat_designer(&mut self, ui: &Editor, r: Rect) {
         use audience::chat::{self, Control::*};
         let s = &ui.doc.audience.chat_style;
@@ -1016,36 +921,14 @@ impl View<'_> {
             self.chat_effects(ui, r);
             return;
         }
-        let row = |i: usize| rect(x, y + 47. + i as f32 * 40., 402., 35.);
-        let choice = |v: &mut Self, i, label: &str, value: &str, field| {
+        let row = |i: usize| rect(x, y + 47. + i as f32 * CHAT_ROW, 402., 35.);
+        let choice = |v: &mut Self, i, label: &str, field| {
             let b = row(i);
             v.c.text(x + 6., b.cy(), label, 13.5, true, WHITE);
-            let area = rect(x + 166., b.y, b.w - 166., b.h);
-            v.c.round(area, LIGHT, 5.);
-            v.small(
-                area.x + 18.,
-                b.cy(),
-                Icon::Down,
-                cmd(Cmd::ChatAdjust(field, -1)),
-                ACCENT,
-            );
-            v.small(
-                area.r() - 18.,
-                b.cy(),
-                Icon::Up,
-                cmd(Cmd::ChatAdjust(field, 1)),
-                ACCENT,
-            );
-            v.c.centre(
-                rect(area.x + 36., area.y, area.w - 72., b.h),
-                value,
-                13.5,
-                false,
-                WHITE,
-            );
+            v.choice_field(ui, rect(x + 166., b.y, b.w - 166., b.h), field);
         };
         let toggle = |v: &mut Self, i, label: &str, value, field| {
-            v.switch(row(i), label, value, cmd(Cmd::ChatAdjust(field, 1)), true)
+            v.switch(row(i), label, value, cmd(Cmd::ChatAdjust(field)), true)
         };
         let colour = |v: &mut Self, i, label: &str, k: usize| {
             let b = row(i);
@@ -1060,14 +943,8 @@ impl View<'_> {
         let hint = |v: &mut Self, i, text: &str| v.c.fit_text(row(i), text, 13., false, MUTED);
         match section {
             0 => {
-                choice(
-                    self,
-                    0,
-                    "Text size",
-                    ["Small · 20 px", "Medium · 34 px", "Large · 48 px"][s.size],
-                    Size,
-                );
-                choice(self, 1, "Font", chat::FONTS[s.font], Font);
+                choice(self, 0, "Text size", Dropdown::Size);
+                choice(self, 1, "Font", Dropdown::Font);
                 self.c
                     .text(x + 6., row(2).cy(), "Custom font", 13.5, true, WHITE);
                 let name = s
@@ -1082,29 +959,17 @@ impl View<'_> {
                     cmd(Cmd::ChatFont),
                     false,
                 );
-                choice(self, 3, "Text weight", chat::WEIGHTS[s.weight], Weight);
-                choice(self, 4, "Text stroke", chat::STROKES[s.stroke], Stroke);
-                choice(self, 5, "Text shadow", chat::SHADOWS[s.shadow], Shadow);
+                choice(self, 3, "Text weight", Dropdown::Weight);
+                choice(self, 4, "Text stroke", Dropdown::Stroke);
+                choice(self, 5, "Text shadow", Dropdown::Shadow);
                 colour(self, 6, "Message colour", 0);
-                choice(
-                    self,
-                    7,
-                    "Platform indicator",
-                    chat::INDICATORS[s.indicator],
-                    Indicator,
-                );
+                choice(self, 7, "Platform indicator", Dropdown::Indicator);
             }
             1 => {
-                choice(self, 0, "Chat scale", &format!("{}%", s.scale), Scale);
-                choice(
-                    self,
-                    1,
-                    "Emote scale",
-                    &format!("{}%", s.emote_scale),
-                    EmoteScale,
-                );
-                choice(self, 2, "Line height", chat::SPACING[s.spacing], Spacing);
-                choice(self, 3, "Message limit", &s.messages.to_string(), Messages);
+                choice(self, 0, "Chat scale", Dropdown::Scale);
+                choice(self, 1, "Emote scale", Dropdown::EmoteScale);
+                choice(self, 2, "Line height", Dropdown::Spacing);
+                choice(self, 3, "Message limit", Dropdown::Messages);
                 toggle(self, 4, "Centre lines", s.centre, Centre);
                 toggle(self, 5, "Newest message first", s.reverse, Reverse);
                 colour(
@@ -1113,57 +978,25 @@ impl View<'_> {
                     if s.glass { "Glass tint" } else { "Background" },
                     4,
                 );
-                choice(
-                    self,
-                    7,
-                    if s.glass {
-                        "Glass strength"
-                    } else {
-                        "Background opacity"
-                    },
-                    &format!("{}%", if s.glass { s.glass_opacity } else { s.opacity }),
-                    if s.glass { GlassOpacity } else { Opacity },
-                );
+                if s.glass {
+                    choice(self, 7, "Glass strength", Dropdown::GlassOpacity);
+                } else {
+                    choice(self, 7, "Background opacity", Dropdown::Opacity);
+                }
             }
             2 => {
-                let mut menu = None;
-                for (i, (field, label)) in [
-                    (NameSetting::Effect, "Animated names"),
-                    (NameSetting::Speed, "Effect speed"),
-                    (NameSetting::Glow, "Name glow"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let area = self.name_dropdown(ui, row(i), label, field);
-                    if ui.audience.name_menu == Some(field) {
-                        menu = Some((field, area));
-                    }
-                }
+                choice(self, 0, "Animated names", Dropdown::NameEffect);
+                choice(self, 1, "Effect speed", Dropdown::Speed);
+                choice(self, 2, "Name glow", Dropdown::Glow);
                 colour(self, 3, "Silk wave base", 2);
                 colour(self, 4, "Silk wave highlight", 3);
                 toggle(self, 5, "Brighten dark chat colours", s.readable, Readable);
                 toggle(self, 6, "One colour for regular names", s.uniform, Uniform);
                 colour(self, 7, "Regular name", 1);
-                // Place list hits last so covered controls never receive the click.
-                if let Some((field, area)) = menu {
-                    self.name_choices(field, area, field.selected(s));
-                }
             }
             4 => {
                 toggle(self, 0, "Animate messages", s.animate, Animate);
-                let timeout = chat::LIFETIMES[s.lifetime];
-                choice(
-                    self,
-                    1,
-                    "Hide after",
-                    &if timeout == 0 {
-                        "Never".into()
-                    } else {
-                        format!("{timeout} seconds")
-                    },
-                    Lifetime,
-                );
+                choice(self, 1, "Hide after", Dropdown::Lifetime);
                 toggle(self, 2, "Show names", s.names, Names);
                 toggle(self, 3, "Colon after names", s.colon, Colon);
                 toggle(self, 4, "Role badges", s.badges, Badges);
@@ -1193,14 +1026,11 @@ impl View<'_> {
                             &["Slide + fade", "Slide", "Fade", "Pop", "Off"],
                             effects.iter().position(|&e| e == effect).unwrap(),
                             |n| {
-                                cmd(Cmd::ChatAdjust(
-                                    if i == 1 {
-                                        Entrance(effects[n])
-                                    } else {
-                                        Exit(effects[n])
-                                    },
-                                    1,
-                                ))
+                                cmd(Cmd::ChatAdjust(if i == 1 {
+                                    Entrance(effects[n])
+                                } else {
+                                    Exit(effects[n])
+                                }))
                             },
                         );
                         if effect.slides() {
@@ -1211,14 +1041,11 @@ impl View<'_> {
                                 &["Auto", "Left", "Right", "Top", "Bottom"],
                                 directions.iter().position(|&d| d == direction).unwrap(),
                                 |n| {
-                                    cmd(Cmd::ChatAdjust(
-                                        if i == 1 {
-                                            From(directions[n])
-                                        } else {
-                                            To(directions[n])
-                                        },
-                                        1,
-                                    ))
+                                    cmd(Cmd::ChatAdjust(if i == 1 {
+                                        From(directions[n])
+                                    } else {
+                                        To(directions[n])
+                                    }))
                                 },
                             );
                         }
@@ -1239,7 +1066,7 @@ impl View<'_> {
                 }
             }
             6 => {
-                choice(self, 0, "Platform", chat::PLATFORMS[s.platform], Platform);
+                choice(self, 0, "Platform", Dropdown::Platform);
                 toggle(
                     self,
                     1,
@@ -1302,7 +1129,7 @@ impl View<'_> {
             rect(r.r() - 112., y + 44., 112., 36.),
             "Glass",
             s.glass,
-            cmd(Cmd::ChatAdjust(Glass, 1)),
+            cmd(Cmd::ChatAdjust(Glass)),
             true,
         );
         let stage = rect(
