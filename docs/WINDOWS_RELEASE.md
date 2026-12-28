@@ -1,14 +1,8 @@
-# Capture Studio 0.1.51 for Windows
+# Capture Studio 0.1.52 for Windows
 
-- Open **Chat** and **Stream events** from **Windows**. Both open the interactive docks. **Settings** now fills the last row of Controls.
-- Drag a panel title over the top or bottom of another panel and release on the horizontal line to stack them. Drop at a side edge to create a separate column.
-- Drag a vertical divider to adjust the width or the divider between stacked panels to adjust their heights. Your layout is saved automatically.
-
-### Also included from 0.1.50
-
-- Choose **⋯ → Effects → Blur** on an unlocked source. Pick **Light**, **Medium**, **Strong** or **Max**. **Off** keeps the original look and skips blur processing.
-- For a soft background, duplicate your camera, move the copy behind the original and enlarge it to fill the canvas. Apply blur only to the copy. A linked source shares its blur across Horizontal and Vertical.
-- Blur affects the whole source. During capture, video blur runs at reduced resolution on the GPU. Existing scenes open with blur off.
+- Choose **⋯ → Effects** and drag the **Blur** slider from **0%** to **100%**. Start at **3–5%** for a subtle effect. The old **Light** preset was **25%**.
+- See the undimmed preview as you drag. Press **Esc** while dragging to cancel, or use **←** and **→** on the selected slider for **1%** adjustments. Each drag is one undo step.
+- Low strengths preserve finer detail. Saved scenes keep their blur percentage. Linked sources still share blur across both canvases, and duplicates can have their own settings.
 
 Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
 
