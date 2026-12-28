@@ -99,31 +99,39 @@ impl View<'_> {
             false,
             MUTED,
         );
-        for (n, (name, value)) in [("Opacity", fx.opacity), ("Saturation", fx.saturation)]
-            .into_iter()
-            .enumerate()
+        for (n, (name, value)) in [
+            ("Opacity", fx.opacity),
+            ("Saturation", fx.saturation),
+            ("Blur", fx.blur),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let y = 44. + 70. * n as f32;
             self.c.fit_text(mid(y, 22.), name, 13., true, WHITE);
             self.segments(
                 mid(y + 24., 36.),
-                &["0%", "25%", "50%", "75%", "100%"],
+                if n == 2 {
+                    &["Off", "Light", "Medium", "Strong", "Max"]
+                } else {
+                    &["0%", "25%", "50%", "75%", "100%"]
+                },
                 usize::from(value / 25),
                 |k| {
                     let v = (k * 25) as u8;
-                    let next = if n == 0 {
-                        Effects { opacity: v, ..fx }
-                    } else {
-                        Effects {
+                    let next = match n {
+                        0 => Effects { opacity: v, ..fx },
+                        1 => Effects {
                             saturation: v,
                             ..fx
-                        }
+                        },
+                        _ => Effects { blur: v, ..fx },
                     };
                     Action::SetEffects(i, next)
                 },
             );
         }
-        let r = mid(200., 38.);
+        let r = mid(270., 38.);
         self.button(
             rect(r.x, r.y, 110., r.h),
             None,

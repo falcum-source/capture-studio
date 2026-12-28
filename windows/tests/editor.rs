@@ -915,10 +915,17 @@ fn preview_settings_and_microphone_are_separate_from_output_profiles() {
     ];
     let mut c = Canvas::new(920, 560, 1.);
     ui.render(&mut c);
-    for a in [Action::Events, Action::Chat, Action::Open(Page::View)] {
-        let r = ui.area(a).unwrap();
-        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
-    }
+    let settings = Action::Open(Page::View);
+    let r = ui.area(settings).unwrap();
+    assert_eq!(ui.hit(r.cx(), r.cy()), Some(settings));
+    assert_eq!(
+        r.w,
+        ui.area(Action::Start(capture_studio::live::Mode::Record))
+            .unwrap()
+            .w
+    );
+    assert!(ui.area(Action::Chat).is_none());
+    assert!(ui.area(Action::Events).is_none());
     ui.open(Page::View);
     ui.render(&mut c);
     for a in [Action::PreviewSize(720), Action::Open(Page::Audio)] {
@@ -1514,8 +1521,7 @@ fn compact_docks_and_menus_fit_at_minimum_size_and_scaled_dpi() {
                 Action::Mixer(1),
                 Action::Open(Page::View),
                 Action::Start(Mode::Record),
-                Action::Events,
-                Action::Chat,
+                Action::Open(Page::Menu(capture_studio::panels::WINDOWS_MENU)),
             ] {
                 let r = ui.area(a).unwrap_or_else(|| panic!("missing {a:?}"));
                 assert!(r.x >= 0. && r.r() <= c.bounds().w && r.y >= 0. && r.b() <= c.bounds().h);

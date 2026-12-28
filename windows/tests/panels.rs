@@ -26,6 +26,8 @@ fn headers_and_windows_menu_work_at_compact_and_scaled_sizes_while_recording() {
         for live in [false, true] {
             ui.live = live.then(|| Live::new(Mode::Record, &ui.doc));
             ui.render(&mut c);
+            assert!(ui.area(Action::Chat).is_none());
+            assert!(ui.area(Action::Events).is_none());
             for panel in Panel::ALL {
                 let area = ui.panel_row.slots[panel as usize].unwrap();
                 for command in [Drag(panel), Float(panel, Bounds::default()), Toggle(panel)] {
@@ -50,8 +52,14 @@ fn headers_and_windows_menu_work_at_compact_and_scaled_sizes_while_recording() {
             for panel in Panel::ALL {
                 target(&ui, None, PanelCommand(Toggle(panel)));
             }
-            for item in [PanelCommand(Reset), Action::Chat, Action::Events] {
-                target(&ui, None, item);
+            target(&ui, None, PanelCommand(Reset));
+            for (item, effect) in [
+                (Action::Chat, Effect::Chat),
+                (Action::Events, Effect::Events),
+            ] {
+                let r = target(&ui, None, item);
+                let action = ui.hit(r.cx(), r.cy()).unwrap();
+                assert_eq!(ui.action(action, ""), effect);
             }
             assert_eq!(ui.action(hide, ""), Effect::Persist);
             assert_eq!(ui.page, Page::Studio);
@@ -131,6 +139,8 @@ fn floating_controls_share_the_session_and_keep_separate_hit_maps() {
                 target(&ui, Some(panel), PanelCommand(command));
             }
         }
+        assert!(ui.area_in(Some(Controls), Action::Chat).is_none());
+        assert!(ui.area_in(Some(Controls), Action::Events).is_none());
         assert_eq!(ui.stages, stage);
         let mode = Action::SetTransition(if live {
             Transition::Move

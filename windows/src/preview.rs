@@ -3,6 +3,7 @@
 //! Only scene artwork and overlapping editor controls travel from RAM to the GPU.
 mod feed;
 mod transition;
+use crate::scaler::Scaler;
 use crate::screen::{CursorMode, Plan, Screen, Target, Track};
 use capture_studio::transition::Switch;
 use capture_studio::{
@@ -49,12 +50,28 @@ unsafe fn apply_effects(
     image: &IDCompositionVisual,
     clipped: &IDCompositionVisual,
     fx: Effects,
+    size: (f32, f32),
 ) -> Result<()> {
-    if fx.saturation != 100 {
+    let saturation = if fx.saturation != 100 {
         let filter = device
             .cast::<IDCompositionDevice3>()?
             .CreateSaturationEffect()?;
         filter.SetSaturation2(f32::from(fx.saturation) / 100.)?;
+        Some(filter)
+    } else {
+        None
+    };
+    if fx.blur != 0 {
+        let blur = device
+            .cast::<IDCompositionDevice3>()?
+            .CreateGaussianBlurEffect()?;
+        blur.SetStandardDeviation2(fx.blur_sigma(size.0, size.1))?;
+        blur.SetBorderMode(windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD)?;
+        if let Some(filter) = saturation {
+            blur.SetInput(0, &filter, 0)?;
+        }
+        image.SetEffect(&blur)?;
+    } else if let Some(filter) = saturation {
         image.SetEffect(&filter)?;
     }
     if fx.opacity != 100 {
@@ -858,7 +875,13 @@ impl Preview {
                             orientation,
                         });
                     }
-                    apply_effects(&self.device, &image, &clipped, layer.effects)?;
+                    apply_effects(
+                        &self.device,
+                        &image,
+                        &clipped,
+                        layer.effects,
+                        (output.Width as f32, output.Height as f32),
+                    )?;
                     stack.AddVisual(&clipped, false, None)?;
                 }
                 let foreground = if let Some(area) = overlays[i] {
@@ -913,112 +936,5 @@ impl Drop for Preview {
             let _ = self.target.SetRoot(None);
             let _ = self.device.Commit();
         }
-    }
-}
-
-// Independent preview resolution. Keep a single reusable BGRA output on
-// the capture adapter, never allocate an encoder or read a frame back.
-struct Scaler {
-    device: ID3D11VideoDevice,
-    context: ID3D11VideoContext,
-    enumerator: ID3D11VideoProcessorEnumerator,
-    processor: ID3D11VideoProcessor,
-    output: ID3D11VideoProcessorOutputView,
-    image: ID3D11Texture2D,
-    size: SizeInt32,
-}
-
-impl Scaler {
-    unsafe fn new(context: &ID3D11DeviceContext, src: SizeInt32, lines: u32) -> Result<Self> {
-        let dev = context.GetDevice()?;
-        let device: ID3D11VideoDevice = dev.cast()?;
-        let context: ID3D11VideoContext = context.cast()?;
-        let height = lines;
-        let width = ((src.Width as u32 * height / src.Height as u32) & !1).max(2);
-        let rate = DXGI_RATIONAL {
-            Numerator: 60,
-            Denominator: 1,
-        };
-        let enumerator =
-            device.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                InputFrameRate: rate,
-                OutputFrameRate: rate,
-                InputWidth: src.Width as u32,
-                InputHeight: src.Height as u32,
-                OutputWidth: width,
-                OutputHeight: height,
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-            })?;
-        let processor = device.CreateVideoProcessor(&enumerator, 0)?;
-        context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-        let mut image = None;
-        dev.CreateTexture2D(
-            &D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                ArraySize: 1,
-                MipLevels: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                ..Default::default()
-            },
-            None,
-            Some(&mut image),
-        )?;
-        let image = image.ok_or(E_FAIL)?;
-        let mut output = None;
-        device.CreateVideoProcessorOutputView(
-            &image,
-            &enumerator,
-            &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            },
-            Some(&mut output),
-        )?;
-        Ok(Self {
-            device,
-            context,
-            processor,
-            enumerator,
-            output: output.ok_or(E_FAIL)?,
-            image,
-            size: SizeInt32 {
-                Width: width as i32,
-                Height: height as i32,
-            },
-        })
-    }
-    unsafe fn scale(&self, src: &ID3D11Texture2D) -> Result<()> {
-        use std::mem::ManuallyDrop;
-        let mut view = None;
-        self.device.CreateVideoProcessorInputView(
-            src,
-            &self.enumerator,
-            &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            },
-            Some(&mut view),
-        )?;
-        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: TRUE,
-            pInputSurface: ManuallyDrop::new(view),
-            ..Default::default()
-        };
-        let result = self.context.VideoProcessorBlt(
-            &self.processor,
-            &self.output,
-            0,
-            std::slice::from_ref(&stream),
-        );
-        ManuallyDrop::drop(&mut stream.pInputSurface);
-        result
     }
 }

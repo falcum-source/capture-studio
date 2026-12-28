@@ -173,6 +173,7 @@ pub enum Action {
     SelectScene(usize),
     SetTransition(Transition),
     PanelCommand(panels::Command),
+    Divider(panels::Divider),
     Select(SourceId),
     Resize(Handle),
     ResetCapture,
@@ -285,6 +286,7 @@ pub struct Hit {
 pub(crate) const LIST_ROW: f32 = 28.;
 
 pub enum Drag {
+    Panels(Box<panels::Resize>),
     SourceRow {
         from: usize,
         start_y: f32,
@@ -423,7 +425,7 @@ pub struct Editor {
     pub rows: usize,
     pub(crate) scene_rows: usize,
     pub panel_row: panels::Row,
-    pub dock_hint: Option<f32>,
+    pub dock_hint: Option<Rect>,
     pub(crate) panel_hits: [Vec<Hit>; panels::COUNT],
     pub hits: Vec<Hit>,
     pub hover: Option<Action>,
@@ -723,7 +725,9 @@ impl Editor {
         for hit in hits {
             if !matches!(
                 hit.action,
-                Action::Resize(_) | Action::PanelCommand(panels::Command::Drag(_))
+                Action::Resize(_)
+                    | Action::Divider(_)
+                    | Action::PanelCommand(panels::Command::Drag(_))
             ) && !actions.contains(&hit.action)
             {
                 actions.push(hit.action);
@@ -1512,7 +1516,7 @@ impl Editor {
                 return Effect::Persist;
             }
             SetTransition(mode) => doc.transition = mode,
-            PanelCommand(panels::Command::Drag(_)) => return Effect::None,
+            Divider(_) | PanelCommand(panels::Command::Drag(_)) => return Effect::None,
             PanelCommand(command) => {
                 if draft || !matches!(self.page, Page::Studio | Page::Menu(panels::WINDOWS_MENU)) {
                     return Effect::None;
@@ -1954,6 +1958,18 @@ impl Editor {
         self.press_in(None, a, x, y)
     }
     pub fn press_in(&mut self, panel: Option<Panel>, a: Action, x: f32, y: f32) -> bool {
+        if let Action::Divider(divider) = a {
+            if panel.is_some() || self.page != Page::Studio {
+                return false;
+            }
+            let Some(resize) =
+                panels::Resize::begin(&self.doc.panels, self.panel_row, divider, x, y)
+            else {
+                return false;
+            };
+            self.drag = Some(Drag::Panels(Box::new(resize)));
+            return true;
+        }
         if matches!(a, Action::Gain(_) | Action::AppGain(_) | Action::Style(_)) {
             let Some(from) = self.area_in(panel, a) else {
                 return false;
@@ -2065,6 +2081,7 @@ impl Editor {
 
     pub fn motion(&mut self, x: f32, y: f32) {
         match &mut self.drag {
+            Some(Drag::Panels(resize)) => resize.update(&mut self.doc.panels, x, y),
             Some(Drag::SourceRow {
                 start_y, pointer, ..
             }) => {

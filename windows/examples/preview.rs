@@ -175,6 +175,7 @@ fn main() {
                     capture_studio::studio::Effects {
                         opacity: 50,
                         saturation: 0,
+                        blur: 50,
                     },
                 ),
                 "",
@@ -372,6 +373,36 @@ fn main() {
             docks
                 .pixels
                 .save_png(format!("{dir}/audience-docks.png"))
+                .unwrap();
+            let chat = ui.panel_row.slots[Panel::Chat as usize].unwrap();
+            let (stack, _) = ui
+                .panel_row
+                .drop_at(Panel::Events, chat.cx(), chat.y + 6.)
+                .unwrap();
+            ui.action(Action::PanelCommand(stack), "");
+            ui.render(&mut docks);
+            for (divider, dx, dy) in [
+                (
+                    capture_studio::panels::Divider::Column(Panel::Events),
+                    -80.,
+                    0.,
+                ),
+                (
+                    capture_studio::panels::Divider::Rows(Panel::Events, Panel::Chat),
+                    0.,
+                    -110.,
+                ),
+            ] {
+                let action = Action::Divider(divider);
+                let grip = ui.area(action).unwrap();
+                assert!(ui.press(action, grip.cx(), grip.cy()));
+                ui.motion(grip.cx() + dx, grip.cy() + dy);
+                ui.finish_drag();
+                ui.render(&mut docks);
+            }
+            docks
+                .pixels
+                .save_png(format!("{dir}/audience-stacked.png"))
                 .unwrap();
             ui.doc.panels.apply(Command::Reset);
             ui.preview = capture_studio::editor::Preview::Paused;

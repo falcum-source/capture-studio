@@ -1333,7 +1333,7 @@ impl Window {
         } else {
             (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32 / 100.)
                 .min(w as f32 / self.ui.doc.panels.min_width())
-                .min(h as f32 / 560.)
+                .min(h as f32 / self.ui.doc.panels.min_height())
                 .max(0.25)
         };
         if hwnd == self.input_window() && self.scale != scale {
@@ -2088,6 +2088,17 @@ impl Window {
             }
             return true;
         }
+        if matches!(self.ui.drag, Some(Drag::Panels(_))) {
+            if key == VK_ESCAPE {
+                if let Some(Drag::Panels(resize)) = self.ui.drag.take() {
+                    self.ui.doc.panels = resize.original;
+                }
+                self.ui.pressed = None;
+                let _ = ReleaseCapture();
+                self.redraw();
+            }
+            return true;
+        }
         if self.ui.listening.is_some() {
             if key == VK_ESCAPE {
                 self.ui.listening = None;
@@ -2454,6 +2465,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     let x = pt.x as f32 / scale;
                     let y = pt.y as f32 / scale;
                     cursor = match window.ui.hit_in(panel,x, y) {
+                        Some(Action::Divider(capture_studio::panels::Divider::Column(_)))=>IDC_SIZEWE,
+                        Some(Action::Divider(capture_studio::panels::Divider::Rows(..)))=>IDC_SIZENS,
                         Some(Action::PanelCommand(PanelCommand::Drag(_))) => IDC_SIZEALL,
                         Some(Action::Resize(Handle::TopLeft | Handle::BottomRight)) => IDC_SIZENWSE,
                         Some(Action::Resize(Handle::TopRight | Handle::BottomLeft)) => IDC_SIZENESW,
