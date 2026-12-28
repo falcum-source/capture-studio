@@ -121,8 +121,9 @@ pub fn produce(
     tx: Sender<Banner>,
     pending: Receiver<Banner>,
     frames: Receiver<()>,
+    network: Arc<crate::capture::Network>,
 ) {
-    let _connection = listen(state.board.clone(), &settings);
+    let _connection = listen(network.board.clone(), &settings);
     let mut previewing = false;
     let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
@@ -132,12 +133,12 @@ pub fn produce(
         .includes_twitch()
         .then(capture_studio::audience::network::Emotes::start)
         .flatten();
-    while !state.control.stop.load(Relaxed) {
+    while !state.control.stop.load(Relaxed) && !network.stop.load(Relaxed) {
         let Some(options) = state.display.lock().ok().map(|o| o.clone()) else {
             break;
         };
         let now = Instant::now();
-        let display = state
+        let display = network
             .board
             .lock()
             .ok()
@@ -157,7 +158,9 @@ pub fn produce(
                     .and_then(|d| d.design.samples())
                     .unwrap_or_default();
                 if let Ok(mut cue) = state.control.cue.lock() {
-                    *cue = Some(samples);
+                    if !network.stop.load(Relaxed) {
+                        *cue = Some(samples);
+                    }
                 }
             }
             // Decode artwork once per alert, even when chat changes every second.
@@ -182,6 +185,9 @@ pub fn produce(
             // The editor needs premultiplied RGBA. Keep only the latest tiles
             // and let every encoder share the converted copy as before.
             if let Ok(mut tiles) = state.preview.tiles.lock() {
+                if network.stop.load(Relaxed) {
+                    break;
+                }
                 *tiles = if previewing { next.clone() } else { None };
             }
             if let Some(tiles) = next.as_mut().map(Arc::make_mut) {

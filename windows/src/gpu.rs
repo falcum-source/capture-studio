@@ -142,6 +142,9 @@ pub struct Processor {
     cursor_disabled: bool,
     output: Vec<ID3D11VideoProcessorOutputView>,
     inputs: Inputs,
+    // A bit is valid until the scene changes. The tracked sample allocator
+    // still owns access to the corresponding NV12 surface.
+    current: [bool; POOL],
     frame: u32,
     q: Quality,
 }
@@ -257,7 +260,7 @@ impl Processor {
                 enumerator,
                 processor,
                 cache: Vec::with_capacity(MAX_VIDEOS * 3),
-                layers: Vec::with_capacity(MAX_LAYERS),
+                layers: Vec::new(),
                 black: None,
                 max_inputs,
                 can_mix: max_inputs >= 2
@@ -267,6 +270,7 @@ impl Processor {
                 cursor_disabled: false,
                 output,
                 inputs: Inputs::new(buffers)?,
+                current: [false; POOL],
                 frame: 0,
                 q,
             })
@@ -313,9 +317,6 @@ impl Processor {
                 }
             }
         }
-        self.layers.clear();
-        self.live = [None, None];
-        self.cache.clear();
         if self.black.is_none() {
             let mut black = Pixmap::new(
                 self.q.width / BACKDROP_SCALE,
@@ -332,6 +333,10 @@ impl Processor {
                 },
             )?);
         }
+        // A live output change can reuse this encoder. Stage all uploads
+        // before replacing the old views so that a failed allocation leaves
+        // the running scene and its artwork indices intact.
+        let mut layers = Vec::with_capacity(scene.len());
         for layer in scene {
             let view = match layer {
                 Artwork::Static(image) => {
@@ -345,8 +350,12 @@ impl Processor {
                 }
                 Artwork::Live(..) | Artwork::Video(..) => None,
             };
-            self.layers.push(view);
+            layers.push(view);
         }
+        self.layers = layers;
+        self.live = [None, None];
+        self.cache.clear();
+        self.current.fill(false);
         Ok(())
     }
     pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
@@ -785,10 +794,20 @@ impl Processor {
         scene: &[Artwork],
         tracks: &[Track<Option<Screen>>],
         switch: Option<(&Switch, f32)>,
+        redraw: bool,
     ) -> Result<Option<IMFSample>> {
+        if redraw || switch.is_some() {
+            self.current.fill(false);
+        }
         let Some((index, sample)) = self.inputs.take()? else {
             return Ok(None);
         };
+        // An unchanged desktop still needs timestamps at 60 fps. Reuse
+        // pixels only after the hardware releases this specific surface.
+        // Never modify an in-flight sample or copy through system memory.
+        if self.current[index] {
+            return Ok(Some(sample));
+        }
         let output = self.output[index].clone();
         if let (Some((switch, t)), Some(mix)) = (switch, self.mix.take()) {
             if self.transition(&mix, switch, t, tracks, &output).is_ok() {
@@ -816,6 +835,7 @@ impl Processor {
             }
         }
         self.blit(batch, &output)?;
+        self.current[index] = true;
         Ok(Some(sample))
     }
 

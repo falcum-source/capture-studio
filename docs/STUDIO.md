@@ -177,14 +177,36 @@ The UI renders on demand. Inter is distributed under [the SIL Open Font License]
 
 For a headless layout check, run `cargo run --example preview -- OUTPUT_DIRECTORY` inside windows/ with an existing directory. Run `cargo test --locked` for scene placement, persistence, limits and settings checks.
 
+## Stream and record independently
+
+**Start streaming** connects the enabled destinations. It leaves full recording off, even if an older version saved a preference to record every stream. **Start recording** saves local MP4 files and never starts a broadcast. Start either one first, then use the other button in **Controls** whenever you want both.
+
+- **Stop recording** finishes the current file set and keeps streaming. Start recording again for a new set of files. A recording starts on the next keyframe.
+- **End stream** disconnects every destination and keeps an active recording running. **Stop all** ends both.
+- If replay is enabled, the main profile keeps a rolling buffer across these changes. Only **Save replay** creates a clip. To keep buffering after the last stream and recording end, use **Start replay** first. Otherwise, buffering ends with the last output.
+
+### 1440p at 60 fps
+
+In **Settings → Multistream**, click **Edit** beside YouTube or choose **Add output → YouTube**. Set the canvas, **1440p** and **60 fps**. Choose the hardware codec before using the suggested bitrate button. Existing manual rates stay in place until you change them.
+
+| Output | Suggested video bitrate | When to use it |
+| --- | ---: | --- |
+| YouTube H.264 | 24 Mbps | Widest hardware support. A matching local recording can use the same video packets. |
+| YouTube HEVC or AV1 | 18 Mbps | Requires a compatible hardware encoder and driver. These streams use Enhanced RTMPS. |
+| Recording → Custom, H.264 | 32 Mbps | Higher local quality for fast motion. Allow about 242 MB per minute including audio. |
+
+Use **Settings → PC check** before going live. If the driver rejects the chosen codec, try H.264. Twitch and custom RTMP outputs still use H.264. Add up the bitrate of every destination and allow room for audio and network overhead. A higher bitrate cannot restore detail missing from the source.
+
+To minimize GPU load, set **Recording → Main file** to a matching H.264 stream. **Custom** lets you choose different settings. The studio shares the original sources. Each active audio track has its own mix. Different codecs, dimensions, frame rates or bitrates require separate hardware encoding sessions on the same GPU. Local MP4 and replay use H.264 even when following the resolution and rate of a YouTube AV1 or HEVC stream. Opening another hardware session can briefly interrupt frame delivery. If the GPU cannot open the new format, the existing capture continues.
+
 ## Windows outputs and PC check
 
 - Arrange the current scene in the editor. Use **Sources** to add or change a display, window, camera or overlay. Each stream includes the visible layers on its canvas and the track selected in **Audio → Outputs**. Switching scenes updates both canvases.
-- **Settings → Multistream** opens on the canvas selected in the editor. Select **Main canvas** for 16:9 or **Vertical canvas** for 9:16. **Add output** creates a destination on that canvas. You can have up to three destinations in total. Enabling a vertical output adds the portrait canvas to the editor. Each canvas keeps its own framing.
-- Click an output or its gear to change its settings. Turn an output off to skip it without losing the setup. Use the trash icon and confirm **Remove** to free a slot. **Save settings** applies your changes and **Cancel** discards them. The studio remembers displays. Reconnect game windows after a restart.
-- Choose the canvas, resolution, frame rate and bitrate separately. With no streams selected, **Try three-output example** fills in editable sample settings. **Recording** can follow a stream or have its own settings. Replay uses that recording profile. Removing portrait switches destinations to wide and preserves source placements.
+- **Settings → Multistream** lists up to three destinations together. Each row shows the service, resolution, frame rate, codec, bitrate, audio track and canvas. The summary estimates upload speed and how many encoders streaming and replay need. Select **Wide 16:9** or **Vertical 9:16** beside **Add output** to choose the next destination’s canvas. The initial choice follows the editor. Enabling a vertical output adds the portrait canvas to the editor. Each canvas keeps its own framing.
+- Click a row or **Edit** to change its settings. Type the video bitrate in kbps or use the minus and plus buttons to change it by 1,000 kbps. Click **Outputs** to return to the list. Turn an output off to skip it without losing the setup. Use the trash icon and confirm **Remove** to free a slot. **Save settings** applies your changes and **Cancel** discards them. The studio remembers displays. Reconnect game windows after a restart.
+- Choose the canvas, resolution, frame rate and bitrate separately. With no destinations configured, **Try three-output example** fills in editable sample settings. **Recording** can follow a stream or have its own settings. Replay uses that recording profile. Removing portrait switches destinations to wide and preserves source placements.
 - Open **Settings → PC check** to change **Device tier** for the whole studio. Choose **Potato**, **Normal** or **Strong**, then **Save settings**. You can also run **Check my PC** for a recommendation.
-- **Check my PC** reads physical CPU cores, memory, graphics adapter and video memory. It tries to start the current combination of Media Foundation hardware H.264 encoders together, then tries suggested settings. It also processes a black test frame on the GPU for each format. It never captures your screen, sends video or creates a file.
+- **Check my PC** reads physical CPU cores, memory, graphics adapter and video memory. It tests the configured stream and recording profiles together on Media Foundation hardware encoders, then tries suggested settings. Streaming alone can need fewer encoders. It also processes a black test frame on the GPU for each format. It never captures your screen, sends video or creates a file.
 - **Use suggested settings** changes the draft. Review individual outputs, then choose **Save settings**. Cancel discards the draft. The first launch chooses a tier automatically. A later check never changes saved settings on its own.
 - When you start a recording, replay buffer or stream, the studio tries the next compatible graphics card if the first one cannot prepare all the selected formats.
 - The check tests GPU and encoder setup. It cannot predict game performance, temperature or available upload speed. The upload estimate includes audio for each destination. Allow extra capacity for network overhead. A missing encoder needs a compatible graphics driver and Windows media features.
@@ -200,9 +222,9 @@ In **Settings → Recording**, choose a stream profile for the main file or use 
 | Wide + vertical | One 16:9 and one 9:16 file. The second uses the first configured stream on the other canvas if available. Otherwise it uses the main quality with the dimensions swapped. |
 | Each format | The main file plus one file per additional distinct stream format, up to four files with three streams and a custom main file. Matching outputs share a file. |
 
-**Start recording** uses those formats locally without connecting to any service. **Settings → Recording → Record while streaming** controls whether **Start streaming** also saves those files. All files use the same scene and the **Audio → Outputs → Recording & replay** track. Replay always uses the main profile. **Start replay** only runs the main buffer. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
+Each file uses the same scene and the **Audio → Outputs → Recording & replay** track. Replay always uses the main profile. The recording shortcut starts and stops the entire file set independently of streaming. Removing the vertical canvas changes **Wide + vertical** back to **Main only**.
 
-To reduce GPU work, open **Settings → Multistream**. If streams or recordings on the same canvas use different quality settings, **Share encoders · match lowest** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count, upload estimate and number of files before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Settings → PC check** before a live session. Potato mode allows one format.
+To reduce GPU work, open **Settings → Multistream**. If outputs with the same codec and canvas use different quality settings, **Share encoders · match lowest** selects the lowest resolution, frame rate and bitrate in that group. Wide and vertical remain separate. Check the encoder count and upload estimate in Multistream, then review the number of files in Recording before saving. Cancel discards the changes. Each format needs a hardware encoder. Use **Settings → PC check** before a live session. Potato mode allows one format.
 
 The size estimate covers the full MP4 files. Allow extra room for replay, file indexes and long sessions. With several files, the filename includes the file number, dimensions, frame rate and bitrate. File 1 is the main recording. All files start and stop together. If one writer fails, check the recording folder for the files that finished.
 
@@ -241,14 +263,14 @@ For a file made with an earlier Capture Studio build, open **Settings → Replay
 
 ## Stream to multiple destinations
 
-1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube or Custom RTMP and enter a stream key. Set the resolution, frame rate and bitrate. Click **Outputs** to return, then add another destination on either canvas. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
-2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set Recording to follow one output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
+1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube or Custom RTMP and enter a stream key. Under **Video settings**, set the resolution, frame rate and bitrate. YouTube also offers a codec choice. Click **Outputs** to return, then add another destination on either canvas. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
+2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set Recording to follow one H.264 output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
 3. Save settings, check the scene on each canvas, then click **Start streaming** when ready to publish. The live screen shows the combined upload rate of connected outputs. If the count drops to zero, upload reads zero even while recording or replay continues. **Performance** shows the local encoder rate separately. Windows checks for missing keys, changed custom endpoints and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
-4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to finish all outputs and save the local recording if enabled.
+4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to disconnect the streams. A local recording continues until you choose **Stop recording**.
 
 If a stream stops, check the service and output number in the status bar or open **Performance**. A DNS, network or TLS error happens before publishing. Check the connection, server address and PC clock. For **Publish rejected**, check live access and paste only the current stream key in **Settings → Multistream**. The report excludes server URLs, keys and server response text.
 
-The local streaming test uses three FFmpeg listeners on loopback. Run `cargo test --locked --test record -- --include-ignored --nocapture` with FFmpeg and ffprobe. On a Unix development host with OpenSSL, `cargo test --locked --lib encrypted_publish -- --ignored` also tests certificate rejection, the protected handshake, metadata and media delivery. None of these tests contact a streaming platform.
+The local streaming test uses three FFmpeg listeners on loopback. Run `cargo test --locked --test record -- --include-ignored --nocapture` with FFmpeg and ffprobe. On a Unix development host with OpenSSL, `cargo test --locked --lib encrypted_publish -- --ignored` also tests certificate rejection, the protected handshake, metadata and media delivery. Use `cargo test --locked --lib enhanced -- --include-ignored` with a recent FFmpeg to decode AV1 and HEVC Enhanced FLV samples. None of these tests contact a streaming platform.
 
 ## Bring scenes and video settings over from OBS
 
@@ -260,6 +282,8 @@ The local streaming test uses three FFmpeg listeners on loopback. Run `cargo tes
 ## Measure performance
 
 Open **Performance** in the bottom bar during capture or after stopping. Choose **Save text report**, then **Open folder** to find the text file in Videos → Capture Studio. It contains readings only. Screen contents, file names, server URLs, keys and scene text stay out of the report.
+
+**FPS avg / target** compares the frames actually emitted by each active encoder with the selected frame rate. A 60 fps profile keeps sending frames when source pixels stay the same. A repeated input preserves the timeline but adds no new motion. The text report separates repeats from missed deadlines, bitrate limits, busy hardware and invalid packets. The older drop count omitted missed clock deadlines. The separate preview section counts changed preview frames.
 
 CPU shows Capture Studio’s share of the whole PC. Memory is its working set. Thermal zone is the hottest reading Windows provides. The video rate counts matching encodes once. Each active upload shows its own audio and video rate. Drops appear separately at the encoder, disk and each stream, because different outputs can lose the same frame. The display pauses when the app is in the background. After returning, the rate covers the interval since the last visible sample. For a useful comparison, save one report while playing at the default quality and one with fewer distinct formats.
 

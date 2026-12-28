@@ -1,402 +1,456 @@
-//! Destinations use the active scene. Tabs only filter outputs and set the
-//! default canvas for a new destination.
+//! Show every destination in one list. The canvas choice beside Add output
+//! affects only the next destination, never an existing route or the editor.
 use super::*;
 use crate::outputs::{Destination, SLOTS};
 
 impl View<'_> {
-    fn canvas_tab(&mut self, r: Rect, vertical: bool, selected: bool, count: usize) {
-        let action = Action::StreamCanvas(vertical);
-        let accent = self.c.ink(ACCENT);
-        let (icon, label) = if vertical {
-            (Icon::Mobile, "Vertical canvas   9:16")
-        } else {
-            (Icon::Display, "Main canvas   16:9")
-        };
-        let ink = if selected { ACCENT } else { MUTED };
-        self.c.round(
-            r,
-            if selected {
-                mix(RAIL, accent, 12)
-            } else if self.over(action) {
-                LIGHT
-            } else {
-                RAIL
-            },
-            8.,
-        );
-        let cx = r.cx() - self.c.measure(label, 14., true) / 2. - 10.;
-        self.c.icon(icon, cx - 18., r.cy(), 19., ink);
-        self.c.text(cx, r.cy(), label, 14., true, ink);
-        let dot = rect(
-            cx + self.c.measure(label, 14., true) + 10.,
-            r.cy() - 10.,
-            22.,
-            20.,
-        );
-        self.c.round(
-            dot,
-            if selected {
-                mix(RAIL, accent, 22)
-            } else {
-                LIGHT
-            },
-            6.,
-        );
-        self.c.centre(dot, &count.to_string(), 12., true, ink);
-        self.hit(r, action);
-    }
-
-    fn scene_summary(&mut self, scene: &Scene, side: usize, r: Rect) {
-        self.c.icon(Icon::Layers, r.x + 10., r.y + 13., 19., ACCENT);
-        self.c.fit_text(
-            rect(r.x + 28., r.y, r.w - 28., 26.),
-            &format!("Current scene  ·  {}", scene.name),
-            14.,
-            true,
-            WHITE,
-        );
-        let (hint, ink) = if scene.videos().any(|(i, v)| {
-            scene.layers[i].shown(side)
-                && matches!(v.kind, SourceList::Windows | SourceList::Browser)
-                && v.session.is_none()
-        }) {
-            (
-                "Reconnect or hide missing layers in Sources before streaming.",
-                RED,
-            )
-        } else if !scene.layers.iter().any(|layer| layer.shown(side)) {
-            (
-                "This canvas is empty. Add or show a layer in Sources.",
-                MUTED,
-            )
-        } else {
-            (
-                "All visible layers are included. Choose each mix in Audio → Outputs.",
-                MUTED,
-            )
+    fn service_icon(&mut self, x: f32, y: f32, site: usize, size: f32) {
+        let half = size / 2.;
+        let brand = match site {
+            1 => 0x9146ff,
+            2 => 0xff2439,
+            _ => 0x344964,
         };
         self.c
-            .fit_text(rect(r.x, r.y + 26., r.w, 22.), hint, 13., false, ink);
-    }
-
-    fn service_icon(&mut self, x: f32, y: f32, site: usize) {
-        self.c.round(
-            rect(x - 14., y - 14., 28., 28.),
-            match site {
-                1 => 0x9146ff,
-                2 => 0xff2439,
-                _ => 0x344964,
-            },
-            7.,
-        );
+            .round(rect(x - half, y - half, size, size), brand, 9.);
+        let unit = size / 36.;
+        let point = |dx: f32, dy: f32| (x + dx * unit, y + dy * unit);
         match site {
             1 => {
                 self.c.line(
                     &[
-                        (x - 8., y - 8.),
-                        (x + 8., y - 8.),
-                        (x + 8., y + 3.),
-                        (x + 4., y + 7.),
-                        (x, y + 7.),
-                        (x - 4., y + 10.),
-                        (x - 4., y + 7.),
-                        (x - 8., y + 7.),
-                        (x - 8., y - 8.),
+                        point(-9., -10.),
+                        point(10., -10.),
+                        point(10., 3.),
+                        point(5., 8.),
+                        point(0., 8.),
+                        point(-5., 12.),
+                        point(-5., 8.),
+                        point(-9., 8.),
+                        point(-9., -10.),
                     ],
-                    1.8,
+                    2.2 * unit,
                     WHITE,
                 );
-                for dx in [-2., 3.] {
-                    self.c.fill(rect(x + dx, y - 4., 2., 6.), WHITE);
+                for dx in [-2., 4.] {
+                    self.c
+                        .line(&[point(dx, -5.), point(dx, 2.)], 2.2 * unit, WHITE);
                 }
             }
             2 => {
-                self.c.round(rect(x - 10., y - 7., 20., 14.), WHITE, 4.);
-                self.c.line(
-                    &[(x - 2., y - 4.), (x + 4., y), (x - 2., y + 4.)],
-                    0.,
-                    0xff2439,
+                self.c.round(
+                    rect(x - 12. * unit, y - 8. * unit, 24. * unit, 16. * unit),
+                    WHITE,
+                    5.,
                 );
+                self.c
+                    .line(&[point(-3., -4.), point(5., 0.), point(-3., 4.)], 0., brand);
             }
-            _ => self.c.icon(Icon::Stream, x, y, 20., WHITE),
+            _ => self.c.icon(Icon::Stream, x, y, 24. * unit, WHITE),
         }
     }
 
     pub(super) fn choose_service(&mut self, r: Rect, vertical: bool) {
-        let canvas = if vertical {
-            "Vertical canvas   9:16"
-        } else {
-            "Main canvas   16:9"
-        };
-        self.c.right(r.r(), r.y - 36., canvas, 13., true, ACCENT);
-        self.c
-            .text(r.x, r.y + 21., "Choose a destination", 16., true, WHITE);
-        for (index, (label, hint)) in [
-            ("Twitch", "Use a stream key from the Creator Dashboard"),
-            ("YouTube", "Use a stream key from YouTube Studio"),
-            ("Custom RTMP", "Enter a server URL and stream key"),
+        let roomy = r.h >= 390.;
+        let top = if roomy { 66. } else { 42. };
+        let gap = if roomy { 14. } else { 9. };
+        let y = r.y + top / 2. - 6.;
+        self.c.text(
+            r.x,
+            y,
+            "Choose a service",
+            if roomy { 19. } else { 17. },
+            true,
+            WHITE,
+        );
+        self.c.right(
+            r.r(),
+            y,
+            if vertical {
+                "Vertical  9:16"
+            } else {
+                "Wide  16:9"
+            },
+            14.,
+            true,
+            MUTED,
+        );
+        let h = (r.h - top - 2. * gap - if roomy { 56. } else { 38. }) / 3.;
+        for (index, (name, hint)) in [
+            ("Twitch", "Stream key from Creator Dashboard"),
+            ("YouTube", "YouTube Studio stream key · H.264, HEVC or AV1"),
+            ("Custom RTMP", "Server URL and stream key"),
         ]
         .into_iter()
         .enumerate()
         {
             let site = index + 1;
-            let row = rect(r.x, r.y + 49. + index as f32 * 80., r.w, 70.);
+            let row = rect(r.x, r.y + top + index as f32 * (h + gap), r.w, h);
             let action = Action::Site(site);
             self.c
-                .round(row, if self.over(action) { LIGHT } else { CARD }, 8.);
-            self.service_icon(row.x + 32., row.cy(), site);
-            self.c
-                .text(row.x + 64., row.cy() - 11., label, 15., true, WHITE);
-            self.c
-                .text(row.x + 64., row.cy() + 11., hint, 13., false, MUTED);
-            self.c
-                .icon(Icon::Plus, row.r() - 28., row.cy(), 18., ACCENT);
+                .round(row, if self.over(action) { LIGHT } else { CARD }, 10.);
+            let offset = if roomy { 44. } else { 34. };
+            self.service_icon(
+                row.x + offset,
+                row.cy(),
+                site,
+                if roomy { 44. } else { 36. },
+            );
+            let left = row.x + 2. * offset;
+            self.c.text(
+                left,
+                row.cy() - 12.,
+                name,
+                if roomy { 17. } else { 16. },
+                true,
+                WHITE,
+            );
+            self.c.fit_text(
+                rect(left, row.cy() + 2., row.r() - left - 54., 22.),
+                hint,
+                13.5,
+                false,
+                MUTED,
+            );
+            let x = row.r() - 28.;
+            let y = row.cy();
+            self.c.line(
+                &[(x - 3., y - 6.), (x + 3., y), (x - 3., y + 6.)],
+                1.8,
+                if self.over(action) { ACCENT } else { MUTED },
+            );
             self.hit(row, action);
         }
         self.c.text(
             r.x,
-            r.b() - 4.,
-            "Use a different stream key for each broadcast.",
+            r.b() - 14.,
+            "Use a different stream key for each destination.",
             13.,
             false,
             MUTED,
         );
     }
 
-    fn output_row(&mut self, r: Rect, i: usize, d: &Destination, confirming: bool) {
-        let edit = Action::Open(Page::Profile(i));
-        self.c
-            .round(r, if self.over(edit) { LIGHT } else { CARD }, 8.);
+    fn output_toggle(&mut self, r: Rect, id: usize, enabled: bool) {
+        let action = Action::ToggleOutput(id);
+        if self.over(action) {
+            self.c.round(r, LIGHT, 7.);
+        }
         let y = r.cy();
-        self.service_icon(r.x + 24., y, d.site);
-        let label = format!("{}  ·  {}", i + 1, SITES[d.site]);
-        let stacked = r.h >= 50. && !confirming;
-        self.c.text(
-            r.x + 48.,
-            if stacked { y - 10. } else { y },
-            &label,
-            14.,
+        let left = r.r() - 44.;
+        let ink = if enabled { ACCENT } else { MUTED };
+        self.c.right(
+            left - 9.,
+            y,
+            if enabled { "On" } else { "Off" },
+            13.,
             true,
-            WHITE,
+            ink,
+        );
+        let fill = if enabled { ACCENT } else { 0x535863 };
+        self.c.fill(rect(left + 10., y - 10., 16., 20.), fill);
+        for x in [10., 26.] {
+            self.c.dot(left + x, y, 10., fill);
+        }
+        self.c.dot(
+            left + if enabled { 26. } else { 10. },
+            y,
+            7.,
+            if enabled { RAIL } else { WHITE },
+        );
+        self.hit(r, action);
+    }
+
+    fn output_row(&mut self, r: Rect, i: usize, d: &Destination, confirming: bool) {
+        let roomy = r.w >= 690.;
+        let edit = Action::Open(Page::Profile(i));
+        self.c.round(
+            r,
+            if self.over(edit) {
+                mix(CARD, LIGHT, 50)
+            } else {
+                CARD
+            },
+            10.,
+        );
+        let y = r.cy();
+        let pad = if roomy { 20. } else { 14. };
+        let size = if roomy { 40. } else { 34. };
+        self.service_icon(r.x + pad + size / 2., y, d.site, size);
+        let left = r.x + 2. * pad + size;
+        let name = if d.site == 3 {
+            "Custom RTMP"
+        } else {
+            SITES[d.site]
+        };
+        let font = if roomy { 17. } else { 15. };
+        let title_y = y - if roomy || confirming { 12. } else { 21. };
+        self.c.text(left, title_y, name, font, true, WHITE);
+        let tag = left + self.c.measure(name, font, true) + 10.;
+        self.c.text(
+            tag,
+            title_y,
+            &format!("Output {}", i + 1),
+            12.5,
+            false,
+            MUTED,
         );
         if confirming {
             self.c
-                .text(r.x + 168., y, "Remove this output?", 13., false, WHITE);
+                .text(left, y + 13., "Remove this destination?", 14., false, WHITE);
             self.button(
-                rect(r.r() - 196., y - 15., 90., 30.),
+                rect(r.r() - pad - 184., y - 18., 82., 36.),
                 None,
                 "Keep",
                 Action::ConfirmRemoval(None),
                 false,
             );
-            let remove = rect(r.r() - 99., y - 15., 90., 30.);
-            self.c.round(remove, RED, 6.);
-            self.c.centre(remove, "Remove", 13., true, WHITE);
+            let remove = rect(r.r() - pad - 94., y - 17., 94., 34.);
+            self.c.round(remove, RED, 8.);
+            self.c.centre(remove, "Remove", 14., true, RAIL);
             self.hit(remove, Action::RemoveOutput(i));
             return;
         }
+        let remove = Action::ConfirmRemoval(Some(i));
+        let trash = rect(r.r() - pad - 32., y - 18., 36., 36.);
+        let button = rect(trash.x - 64., y - 18., 56., 36.);
+        let toggle = rect(button.x - if roomy { 104. } else { 90. }, y - 18., 80., 36.);
         let p = d.profile;
+        let (icon, layout) = if p.vertical {
+            (Icon::Mobile, "Vertical")
+        } else {
+            (Icon::Display, "Wide")
+        };
         let audio = if let Some(vod) = d.vod_track() {
             format!("Track {} / VOD {}", d.track + 1, vod + 1)
         } else {
             format!("Track {}", d.track + 1)
         };
-        let quality = format!(
-            "{}p{}  ·  {} Mbps  ·  {audio}",
-            p.lines,
-            p.fps,
-            p.kbps as f32 / 1000.
-        );
-        if stacked {
-            let protocol = if d.site == 3 && !valid_server(d.address()) {
-                "Check server URL"
-            } else if d.address().starts_with("rtmps://") {
-                "RTMPS"
-            } else {
-                "RTMP"
-            };
-            self.c.text(
-                r.x + 48.,
-                y + 10.,
-                &format!("{protocol}  ·  {quality}"),
-                12.5,
-                false,
-                MUTED,
-            );
+        // Keep the entire video profile readable at the smallest window size.
+        // On narrow rows the canvas and audio mix share a third line.
+        let (cx, cy, audio_x, audio_y) = if roomy {
+            (toggle.x - 99., y, tag + 68., title_y)
         } else {
-            self.c.fit_text(
-                rect(r.x + 166., r.y, r.w - 336., r.h),
-                &quality,
-                13.,
-                false,
-                MUTED,
-            );
-        }
-        self.hit(rect(r.x, r.y, r.w - 38., r.h), edit);
-        let toggle = Action::ToggleOutput(i);
-        let track = rect(r.r() - 116., y - 9., 32., 18.);
-        let fg = if d.paused { DIM } else { ACCENT };
-        self.c.right(
-            track.x - 8.,
-            y,
-            if d.paused { "Off" } else { "On" },
-            12.,
-            true,
-            fg,
+            (left + 8., y + 21., left + 92., y + 21.)
+        };
+        self.c.icon(icon, cx, cy, 17., MUTED);
+        self.c.text(cx + 13., cy, layout, 13., false, MUTED);
+        self.c.text(audio_x, audio_y, &audio, 12.5, false, MUTED);
+        let invalid = d.site == 3 && !valid_server(d.address());
+        let sep = if roomy { "  ·  " } else { " · " };
+        let quality = if invalid {
+            "Check the server URL".into()
+        } else {
+            format!(
+                "{}p{sep}{} fps{sep}{}{sep}{} Mbps",
+                p.lines,
+                p.fps,
+                d.video_codec().label(),
+                p.kbps as f32 / 1000.,
+            )
+        };
+        let end = if roomy { cx - 18. } else { toggle.x - 5. };
+        let quality_y = if roomy { y + 13. } else { y };
+        self.c.fit_text(
+            rect(left, quality_y - 11., end - left, 22.),
+            &quality,
+            13.,
+            false,
+            if invalid { RED } else { MUTED },
         );
-        let fill = if d.paused { 0x535863 } else { ACCENT };
-        self.c.fill(rect(track.x + 9., track.y, 14., track.h), fill);
-        for dx in [9., 23.] {
-            self.c.dot(track.x + dx, y, 9., fill);
+        // The text and Edit button lead to the same keyboard stop.
+        self.hits.push(Hit {
+            area: rect(r.x, r.y, toggle.x - r.x, r.h),
+            action: edit,
+        });
+        self.output_toggle(toggle, i, d.enabled());
+        self.button(button, None, "Edit", edit, false);
+        if self.over(remove) {
+            self.c.round(trash, LIGHT, 7.);
         }
-        self.c.dot(
-            track.x + if d.paused { 9. } else { 23. },
-            y,
-            6.,
-            if d.paused { WHITE } else { RAIL },
-        );
-        self.hit(rect(track.x - 38., r.y, 78., r.h), toggle);
-        // Keep one keyboard stop for the row and its settings glyph.
         self.c.icon(
-            Icon::Settings,
-            r.r() - 54.,
+            Icon::Trash,
+            trash.cx(),
             y,
             18.,
-            if self.over(edit) { WHITE } else { MUTED },
+            if self.over(remove) { RED } else { MUTED },
         );
-        self.small(
-            r.r() - 20.,
-            y,
-            Icon::Trash,
-            Action::ConfirmRemoval(Some(i)),
-            MUTED,
+        self.hit(trash, remove);
+    }
+
+    fn add_output(&mut self, r: Rect, vertical: bool) {
+        let roomy = r.w >= 650.;
+        let width = if roomy { 162. } else { 142. };
+        let label = if roomy {
+            "Canvas for new output"
+        } else {
+            "Canvas"
+        };
+        self.c.text(r.x, r.cy(), label, 14., true, WHITE);
+        let start = r.x + if roomy { 180. } else { 78. };
+        let end = r.r() - width - 12.;
+        self.segments(
+            rect(start, r.y, end - start, r.h),
+            &["Wide 16:9", "Vertical 9:16"],
+            vertical as usize,
+            |i| Action::StreamCanvas(i == 1),
+        );
+        self.button(
+            rect(r.r() - width, r.y, width, r.h),
+            Some(Icon::Plus),
+            "Add output",
+            Action::AddOutput,
+            true,
         );
     }
 
-    pub(super) fn multistream(&mut self, ui: &Editor, doc: &Studio, r: Rect) {
-        let out = &doc.outputs;
-        let x = r.x;
-        let right = r.r();
-        let w = r.w;
-        let vertical = ui.stream_vertical;
-        for side in [false, true] {
-            let tab = rect(
-                x + if side { w / 2. + 4. } else { 0. },
-                r.y,
-                (w - 8.) / 2.,
-                36.,
-            );
-            self.canvas_tab(tab, side, side == vertical, out.on_canvas(side).count());
-        }
-        self.scene_summary(doc.scene(), vertical as usize, rect(x, r.y + 48., w, 48.));
-        let head = r.y + 126.;
-        self.c.text(x, head, "Outputs", 16., true, WHITE);
-        let used = out.on_canvas(false).count() + out.on_canvas(true).count();
-        let enabled = out.on_canvas(vertical).filter(|(_, d)| d.enabled()).count();
-        let status = if used == SLOTS {
-            format!("{enabled} enabled on this canvas")
-        } else {
-            format!("{used} of {SLOTS} slots used")
-        };
-        self.c.text(x + 78., head, &status, 12.5, false, MUTED);
-        if out.free_slot().is_some() {
-            self.button(
-                rect(right - 145., head - 16., 145., 32.),
-                Some(Icon::Plus),
-                "Add output",
-                Action::AddOutput,
-                true,
-            );
-        } else {
-            self.c.right(
-                right,
-                head,
-                &format!("All {SLOTS} slots used"),
-                12.5,
+    fn output_summary(&mut self, doc: &Studio, r: Rect) {
+        if doc.outputs.active().next().is_none() {
+            self.c.text(
+                r.x,
+                r.cy(),
+                "Turn on a destination to stream.",
+                14.,
                 false,
                 MUTED,
             );
-        }
-        let list = rect(x, head + 24., w, r.b() - 50. - (head + 24.));
-        let height = (list.h / out.on_canvas(vertical).count().max(1) as f32).min(76.);
-        for (n, (i, d)) in out.on_canvas(vertical).enumerate() {
-            let row = rect(x, list.y + height * n as f32, w, height - 4.);
-            self.output_row(row, i, d, ui.removing_output == Some(i));
-        }
-        if out.on_canvas(vertical).next().is_none() {
-            self.c.round(list, CARD, 8.);
-            let msg = if used == 0 {
-                "Choose your first destination"
-            } else {
-                "No outputs on this canvas"
-            };
-            self.c
-                .centre(rect(x, list.cy() - 47., w, 25.), msg, 15., true, WHITE);
-            if out.free_slot().is_some() {
-                self.c.centre(
-                    rect(x, list.cy() - 20., w, 22.),
-                    "Add an output for Twitch, YouTube or a custom RTMP server.",
-                    13.,
-                    false,
-                    MUTED,
-                );
-                if used == 0 {
-                    self.button(
-                        rect(list.cx() - 112., list.cy() + 15., 224., 32.),
-                        None,
-                        "Try three-output example",
-                        Action::Example,
-                        false,
-                    );
-                }
-            } else {
-                self.c.centre(
-                    rect(x, list.cy() - 16., w, 36.),
-                    "Change an output’s canvas using its settings on the other tab.",
-                    13.,
-                    false,
-                    MUTED,
-                );
-            }
-        }
-        let y = r.b() - 28.;
-        if out.active().next().is_none() {
-            if used > 0 {
-                self.c.text(x, y, "All outputs are off", 13., false, MUTED);
-            }
             return;
         }
-        let groups = doc.groups();
+        // Exclude optional MP4 encoders from the cost of going live.
+        let mut groups = doc.groups();
+        groups.retain(|g| !g.slots.is_empty() || (doc.replay != 0 && g.recording == Some(0)));
         let count = groups.len();
         let limited = doc.tier == 0 && count > 1;
-        let info = if limited {
-            "Potato allows one format. See PC check.".into()
-        } else {
-            format!(
-                "{count} {}  ·  {:.2} Mbps upload",
-                if count == 1 { "encoder" } else { "encoders" },
-                doc.upload_kbps() as f32 / 1000.
-            )
-        };
-        self.c.fit_text(
-            rect(x, y - 14., w - 230., 28.),
-            &info,
-            13.,
-            false,
-            if limited { RED } else { MUTED },
+        let info = format!(
+            "{:.2} Mbps upload   ·   {count} {}",
+            doc.upload_kbps() as f32 / 1000.,
+            if count == 1 { "encoder" } else { "encoders" }
         );
+        let y = r.cy() - if limited { 10. } else { 0. };
+        self.c.text(r.x, y, &info, 13.5, true, WHITE);
+        if limited {
+            self.c.text(
+                r.x,
+                y + 20.,
+                "Potato mode allows one encoder.",
+                12.5,
+                false,
+                RED,
+            );
+        }
+        // Following a different codec can require a separate H.264 replay
+        // encoder even after all network destinations match their peers.
+        if doc.outputs.followed().is_some() {
+            groups.retain(|g| !g.slots.is_empty());
+        }
         if groups.iter().enumerate().any(|(i, g)| {
             groups[..i].iter().any(|other| {
-                (g.quality.width > g.quality.height) == (other.quality.width > other.quality.height)
+                g.codec == other.codec
+                    && (g.quality.width > g.quality.height)
+                        == (other.quality.width > other.quality.height)
             })
         }) {
             self.button(
-                rect(right - 221., y - 15., 221., 30.),
+                rect(r.r() - 226., r.cy() - 18., 226., 36.),
                 None,
                 "Share encoders · match lowest",
                 Action::MatchQuality,
                 false,
             );
         }
+    }
+
+    pub(super) fn multistream(&mut self, ui: &Editor, doc: &Studio, r: Rect) {
+        let out = &doc.outputs;
+        let roomy = r.h >= 466.;
+        let used = out.streams.iter().filter(|d| d.site != 0).count();
+        let enabled = out.active().count();
+        let scene = doc.scene();
+        let warning = if scene.visible_videos().any(|(_, v)| {
+            matches!(v.kind, SourceList::Windows | SourceList::Browser) && v.session.is_none()
+        }) {
+            Some("Reconnect or hide missing layers in Sources before streaming.")
+        } else if !scene.layers.iter().any(|layer| layer.visible) {
+            Some("This scene is empty. Add or show a layer in Sources.")
+        } else {
+            None
+        };
+        let y = r.y + if roomy { 28. } else { 18. };
+        let font = if roomy { 19. } else { 17. };
+        self.c.text(r.x, y, "Destinations", font, true, WHITE);
+        if used > 0 {
+            self.c.text(
+                r.x + self.c.measure("Destinations", font, true) + 14.,
+                y,
+                &format!("{enabled} enabled"),
+                13.,
+                false,
+                MUTED,
+            );
+        }
+        let scene_w = self.c.measure(&scene.name, 14., false).min(r.w - 278.);
+        let scene_x = r.r() - scene_w;
+        self.c.icon(Icon::Layers, scene_x - 17., y, 18., MUTED);
+        self.c.fit_text(
+            rect(scene_x, y - 12., scene_w, 24.),
+            &scene.name,
+            14.,
+            false,
+            MUTED,
+        );
+        if let Some(message) = warning {
+            self.c
+                .fit_text(rect(r.x, y + 14., r.w, 24.), message, 13., false, RED);
+        }
+        let top = y + if roomy { 38. } else { 29. } + if warning.is_some() { 26. } else { 0. };
+        let summary = rect(r.x, r.b() - 64., r.w, 54.);
+        let gap = if roomy { 14. } else { 9. };
+        let available = summary.y - top - if roomy { 20. } else { 10. };
+        if used == 0 {
+            let mid = top + available / 2.;
+            for (dx, site) in [(-54., 1), (0., 2), (54., 3)] {
+                self.service_icon(r.cx() + dx, mid - 42., site, 40.);
+            }
+            self.c.centre(
+                rect(r.x, mid - 9., r.w, 32.),
+                "Add up to three channels",
+                18.,
+                true,
+                WHITE,
+            );
+            self.c.centre(
+                rect(r.x, mid + 24., r.w, 26.),
+                "Choose Twitch, YouTube or a custom RTMP server.",
+                14.,
+                false,
+                MUTED,
+            );
+            self.add_output(rect(r.x, summary.y - 56., r.w, 40.), ui.stream_vertical);
+            self.button(
+                rect(r.cx() - 106., summary.cy() - 18., 212., 36.),
+                None,
+                "Try three-output example",
+                Action::Example,
+                false,
+            );
+            return;
+        }
+        let free = used < SLOTS;
+        let list_h = available - if free { 40. + 2. * gap } else { 0. };
+        let height = ((list_h + gap) / used as f32 - gap).min(if roomy { 120. } else { 96. });
+        let mut row_y = top;
+        for (i, d) in out.streams.iter().enumerate().filter(|(_, d)| d.site != 0) {
+            self.output_row(
+                rect(r.x, row_y, r.w, height),
+                i,
+                d,
+                ui.removing_output == Some(i),
+            );
+            row_y += height + gap;
+        }
+        if free {
+            self.add_output(rect(r.x, row_y + gap, r.w, 40.), ui.stream_vertical);
+        }
+        self.output_summary(doc, summary);
     }
 }

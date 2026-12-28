@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Dialog {
     pub h: HWND,
     pub canvas: Option<Canvas>,
+    wide: bool,
     editor_fields: [HWND; FIELDS.len()],
     visibility: WindowVisibility,
 }
@@ -12,8 +13,29 @@ pub(super) struct Dialog {
 const WIDTH: f32 = 756.;
 const HEIGHT: f32 = 512.;
 
-pub(super) fn scale(w: i32, h: i32) -> f32 {
-    (w as f32 / WIDTH).min(h as f32 / HEIGHT)
+pub(super) fn scale(w: i32, h: i32, requested: f32) -> f32 {
+    requested.min(w as f32 / WIDTH).min(h as f32 / HEIGHT)
+}
+
+// Preserve the OS text scale while giving Multistream additional layout
+// space. On smaller monitors use the compact layout before shrinking text.
+fn size(work: RECT, requested: f32, wide: bool) -> (i32, i32) {
+    let (w, h) = (work.right - work.left, work.bottom - work.top);
+    let factor = scale(w, h, requested);
+    let (width, height) = if wide { (960., 648.) } else { (WIDTH, HEIGHT) };
+    (
+        ((width * factor).round() as i32).min(w),
+        ((height * factor).round() as i32).min(h),
+    )
+}
+
+unsafe fn work_area(h: HWND) -> Result<RECT> {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor).ok()?;
+    Ok(monitor.rcWork)
 }
 
 impl Window {
@@ -29,21 +51,9 @@ impl Window {
         });
         let mut owner = RECT::default();
         GetWindowRect(self.h, &mut owner)?;
-        let mut monitor = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetMonitorInfoW(
-            MonitorFromWindow(self.h, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        )
-        .ok()?;
-        let work = monitor.rcWork;
-        let size = (GetDpiForWindow(self.h) as f32 / 96. * self.ui.doc.appearance.scale as f32
-            / 100.)
-            .min(scale(work.right - work.left, work.bottom - work.top));
-        let width = (WIDTH * size).round() as i32;
-        let height = (HEIGHT * size).round() as i32;
+        let work = work_area(self.h)?;
+        let wide = self.ui.multistream();
+        let (width, height) = size(work, self.settings_scale(self.h), wide);
         let h = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class,
@@ -68,6 +78,7 @@ impl Window {
         self.settings = Some(Dialog {
             h,
             canvas: None,
+            wide,
             editor_fields: std::mem::replace(&mut self.fields, fields),
             visibility: WindowVisibility::Visible,
         });
@@ -104,8 +115,38 @@ impl Window {
         }
     }
 
+    pub(super) unsafe fn settings_scale(&self, h: HWND) -> f32 {
+        GetDpiForWindow(h) as f32 / 96. * self.ui.doc.appearance.scale as f32 / 100.
+    }
+
+    unsafe fn fit_settings(&mut self) -> Result<()> {
+        let wide = self.ui.multistream();
+        let Some(dialog) = self.settings.as_ref().filter(|d| d.wide != wide) else {
+            return Ok(());
+        };
+        let h = dialog.h;
+        let work = work_area(h)?;
+        let (width, height) = size(work, self.settings_scale(h), wide);
+        let mut previous = RECT::default();
+        GetWindowRect(h, &mut previous)?;
+        SetWindowPos(
+            h,
+            None,
+            previous.left.clamp(work.left, work.right - width),
+            previous.top.clamp(work.top, work.bottom - height),
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+        if let Some(dialog) = &mut self.settings {
+            dialog.wide = wide;
+        }
+        Ok(())
+    }
+
     pub(super) unsafe fn sync_settings(&mut self) {
         if self.ui.draft.is_some() == self.settings.is_some() {
+            let _ = self.fit_settings();
             return;
         }
         if let Some(dialog) = self.settings.take() {
@@ -131,8 +172,9 @@ unsafe extern "system" fn settings_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM)
             let mut pt = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
             let mut bounds = RECT::default();
             if ScreenToClient(h, &mut pt).as_bool() && GetClientRect(h, &mut bounds).is_ok() {
-                let s = scale(bounds.right, bounds.bottom);
-                if (pt.y as f32) < 44. * s && (pt.x as f32) < (WIDTH - 52.) * s {
+                let mut s = 1.;
+                with_window(|window| s = scale(bounds.right, bounds.bottom, window.settings_scale(h)));
+                if (pt.y as f32) < 44. * s && (pt.x as f32) < bounds.right as f32 - 52. * s {
                     return LRESULT(HTCAPTION as isize);
                 }
             }

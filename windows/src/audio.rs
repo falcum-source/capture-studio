@@ -5,7 +5,7 @@ use crate::{
     hardware::Media,
     samples::{self, Inputs, Output},
 };
-use capture_studio::sound::routing::{app_name, Application, Mixes};
+use capture_studio::sound::routing::{app_name, Application, Mixes, TRACKS};
 use capture_studio::sound::{Mixer, Pcm, Peaks, Routes, Settings, SAMPLES};
 use crossbeam_channel::{bounded, Sender};
 use std::{
@@ -33,6 +33,7 @@ pub struct Control {
     pub stop: AtomicBool,
     pub hot: AtomicBool,
     pub settings: AtomicU32,
+    pub tracks: AtomicU32,
     pub model_updated: AtomicBool,
     pub peaks: Peaks,
 }
@@ -510,6 +511,7 @@ pub fn run(
         .map(|&track| Aac::new(track, rate, tx.clone()))
         .collect::<Result<Vec<_>>>()?;
     let mut mixes = Mixes::new(&route.tracks);
+    let mut subscribed = route.tracks.iter().fold(0u32, |mask, &i| mask | (1 << i));
     let mut cue = capture_studio::audience::sound::Cue::default();
     let mut inputs = Feed::list(&route);
     let mut last = None;
@@ -561,6 +563,27 @@ pub fn run(
         if now < us + 10_000 {
             thread::sleep(Duration::from_micros(us + 10_000 - now));
             continue;
+        }
+        let requested = control.tracks.load(Relaxed);
+        if requested != subscribed {
+            // Keep each retained AAC encoder and its pending PCM. Only a
+            // newly subscribed mix starts at the current session timestamp.
+            encoders.retain(|e| requested & (1 << e.track) != 0);
+            for track in 0..TRACKS {
+                if requested & (1 << track) != 0 && !encoders.iter().any(|e| e.track == track) {
+                    match Aac::new(track, rate, tx.clone()) {
+                        Ok(encoder) => encoders.push(encoder),
+                        Err(_) => {
+                            let _ = notes.try_send(format!(
+                                "Audio track {} unavailable. This mix is silent.",
+                                track + 1
+                            ));
+                        }
+                    }
+                }
+            }
+            mixes = Mixes::new(&encoders.iter().map(|e| e.track).collect::<Vec<_>>());
+            subscribed = requested;
         }
         let mut levels = [0; 2];
         for input in &mut inputs {
