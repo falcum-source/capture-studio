@@ -31,20 +31,22 @@ impl ContextMenu {
         let mut rows = Vec::new();
         if let Some(i) = self.source {
             let layer = &ui.doc.scene().layers[i];
+            let row = layer.row(ui.side);
             rows.push(("Transform", TransformMenu, true));
+            rows.push(("Duplicate", DuplicateSource(i), ui.can_duplicate(i)));
+            rows.push(("Effects", Open(Page::SourceEffects(i)), !row.locked));
+            if layer.linked() {
+                rows.push(("Make independent", MakeIndependent(i), ui.can_duplicate(i)));
+            }
             if ui.can_group() {
                 rows.push(("Group", Group, true));
             }
             if ui.can_ungroup() {
                 rows.push(("Ungroup", Ungroup, true));
             }
-            rows.push((
-                if layer.visible { "Hide" } else { "Show" },
-                Visible(i),
-                true,
-            ));
-            rows.push((if layer.locked { "Unlock" } else { "Lock" }, Lock(i), true));
-            rows.push(("Remove", Open(Page::RemoveLayer(i)), !layer.locked));
+            rows.push((if row.visible { "Hide" } else { "Show" }, Visible(i), true));
+            rows.push((if row.locked { "Unlock" } else { "Lock" }, Lock(i), true));
+            rows.push(("Remove", Open(Page::RemoveLayer(i)), !row.locked));
             if layer
                 .video()
                 .is_some_and(|v| v.kind == SourceList::Browser && v.session.is_some())

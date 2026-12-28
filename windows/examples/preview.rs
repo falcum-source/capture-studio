@@ -46,6 +46,11 @@ fn main() {
         ("webcam", 920, 560, Page::Targets),
         ("browser", 920, 560, Page::Browser),
         ("vertical", 1180, 720, Page::Studio),
+        ("vertical-add", 920, 560, Page::AddSource),
+        ("link-source", 920, 560, Page::HorizontalSources(0)),
+        ("linked", 920, 560, Page::LayerOptions(0)),
+        ("effects", 920, 560, Page::SourceEffects(0)),
+        ("duplicate", 1180, 720, Page::Studio),
         ("overlays", 1180, 720, Page::Studio),
         ("simulation", 1440, 900, Page::Studio),
         (
@@ -153,7 +158,30 @@ fn main() {
         if name == "vertical" {
             ui.action(Action::Layout(true), "");
         }
+        if name == "vertical-add" {
+            ui.action(Action::CanvasSide(1), "");
+        }
+        if name == "linked" {
+            ui.action(Action::LinkHorizontal(0), "");
+        }
+        if name == "duplicate" {
+            ui.open(Page::Studio);
+            ui.action(Action::DuplicateSource(0), "");
+            ui.open(Page::SourceEffects(0));
+            ui.action(
+                Action::SetEffects(
+                    0,
+                    capture_studio::studio::Effects {
+                        opacity: 50,
+                        saturation: 0,
+                    },
+                ),
+                "",
+            );
+            ui.doc.scene_mut().layers[0].positions[1].y = 0.6;
+        }
         if name == "overlays" {
+            ui.action(Action::CanvasSide(0), "");
             use capture_studio::studio::Feed;
             for position in &mut ui.doc.scene_mut().layers[0].positions {
                 position.y = 0.24;

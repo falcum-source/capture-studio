@@ -91,6 +91,21 @@ impl View<'_> {
             self.title_button(&mut right, r.y, icon, action);
         }
 
+        let mut list = r;
+        if panel == Sources && ui.doc.vertical {
+            self.segments(
+                rect(r.x + 3., r.y + 32., r.w - 6., 30.),
+                if r.w < 156. {
+                    &["16:9", "9:16"]
+                } else {
+                    &["Horizontal", "Vertical"]
+                },
+                ui.side,
+                Action::CanvasSide,
+            );
+            list.y += 32.;
+            list.h -= 32.;
+        }
         if panel.feed().is_some() && !floating {
             for (delta, label) in [(40, "+"), (-40, "−")] {
                 right -= 20.;
@@ -108,19 +123,24 @@ impl View<'_> {
         }
         if matches!(panel, Scenes | Sources) {
             let scenes = panel == Scenes;
-            let rows = (((r.h - LIST_TOP - 2.) / LIST_ROW).floor() as usize).max(1);
+            let rows = (((list.h - LIST_TOP - 2.) / LIST_ROW).floor() as usize).max(1);
             // Keep a visible selection in view when docking a tall list.
             let (old_rows, first, selected) = if scenes {
                 (ui.scene_rows, ui.scene_offset, Some(ui.doc.active))
             } else {
-                (ui.rows, ui.source_offset, ui.selected.map(|id| id.index()))
+                (
+                    ui.rows,
+                    ui.source_offset,
+                    ui.selected
+                        .and_then(|id| ui.doc.scene().order(ui.side).position(|i| i == id.index())),
+                )
             };
             let (total, offset) = if scenes {
                 ui.scene_rows = rows;
                 (ui.doc.scenes.len(), &mut ui.scene_offset)
             } else {
                 ui.rows = rows;
-                (ui.doc.scene().layers.len(), &mut ui.source_offset)
+                (ui.doc.scene().order(ui.side).len(), &mut ui.source_offset)
             };
             if let Some(selected) =
                 selected.filter(|i| (first + rows..first + old_rows).contains(i))
@@ -166,7 +186,7 @@ impl View<'_> {
         );
         self.hit(title, drag);
         match panel {
-            Scenes | Sources => self.list(ui, r, panel == Scenes),
+            Scenes | Sources => self.list(ui, list, panel == Scenes),
             Mixer => self.mixer(ui, r),
             Controls => self.controls(ui, r),
             Transitions => self.transitions(ui, r),

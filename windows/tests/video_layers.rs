@@ -37,10 +37,12 @@ fn press_row(ui: &mut Editor, index: usize) {
 }
 
 #[test]
-fn dragging_chat_below_cam_link_changes_preview_and_both_stream_layouts() {
+fn dragging_chat_below_cam_link_changes_only_the_active_canvas() {
     let mut ui = Editor::new(Studio::default());
     ui.action(Action::Layout(true), "");
     ui.select_target(camera());
+    ui.action(Action::CanvasSide(1), "");
+    ui.action(Action::LinkHorizontal(0), "");
     ui.doc.scene_mut().layers[0].positions = [Placement::FIT; 2];
     ui.doc.scene_mut().add_feed(Feed::Chat, 6);
     ui.doc.scene_mut().layers[0].positions[1].y = 0.36;
@@ -84,30 +86,38 @@ fn dragging_chat_below_cam_link_changes_preview_and_both_stream_layouts() {
     );
     let action = ui.finish_source_drag(cam.cx(), cam.b()).unwrap();
     assert_eq!(ui.action(action, ""), Effect::Persist);
-    assert_eq!(ui.selected, Some(SourceId::Layer(1)));
+    assert_eq!(ui.selected, Some(SourceId::Layer(0)));
     assert_eq!(ui.side, 1);
     assert!(ui.simulation.is_some());
-    assert_eq!(ui.doc.scene().layers[0], before[1]);
-    assert_eq!(ui.doc.scene().layers[1], before[0]);
-    assert_eq!(ui.doc.scene().layers[2], before[2]);
+    assert_eq!(ui.doc.scene().order(1).collect::<Vec<_>>(), [1, 0, 2]);
+    assert_eq!(ui.doc.scene().order(0).collect::<Vec<_>>(), [0, 1, 2]);
     assert_eq!(reload(&ui.doc).scene().layers, ui.doc.scene().layers);
     ui.render(&mut canvas);
     for (side, (w, h)) in [(1280, 720), (720, 1280)].into_iter().enumerate() {
         let r = chat[side];
-        assert!(!has_chat_pixels(&canvas, r));
-        assert_eq!(
-            ui.hit(r.cx(), r.cy()),
-            Some(Action::Select(SourceId::Video(0)))
-        );
-        assert!(matches!(ui.artwork(w, h, true).unwrap().as_slice(),
-            [Artwork::Video(2, _), Artwork::Live(Feed::Chat, p), Artwork::Video(0, _)]
-            if *p == before[0].positions[side]));
+        assert_eq!(has_chat_pixels(&canvas, r), side == 0);
+        let hit = if side == 0 {
+            SourceId::Layer(0)
+        } else {
+            SourceId::Video(1)
+        };
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(Action::Select(hit)));
+        let artwork = ui.artwork(w, h, true).unwrap();
+        if side == 0 {
+            assert!(matches!(artwork.as_slice(),
+                [Artwork::Video(2, ..), Artwork::Video(1, ..), Artwork::Live(Feed::Chat, p, _)]
+                if *p == before[0].positions[side]));
+        } else {
+            assert!(matches!(artwork.as_slice(),
+                [Artwork::Video(2, ..), Artwork::Live(Feed::Chat, p, _), Artwork::Video(1, ..)]
+                if *p == before[0].positions[side]));
+        }
     }
 
-    press_row(&mut ui, 1);
-    let action = ui.finish_source_drag(cam.cx(), row(&ui, 0).y + 3.).unwrap();
-    assert_eq!(ui.action(action, ""), Effect::Persist);
-    assert_eq!(ui.doc.scene().layers, before);
+    press_row(&mut ui, 0);
+    let action = ui.finish_source_drag(cam.cx(), row(&ui, 1).y + 3.).unwrap();
+    ui.action(action, "");
+    assert_eq!(ui.doc.scene().order(1).collect::<Vec<_>>(), [0, 1, 2]);
     ui.render(&mut canvas);
     assert!(chat.iter().all(|r| has_chat_pixels(&canvas, *r)));
 }
@@ -116,7 +126,8 @@ fn dragging_chat_below_cam_link_changes_preview_and_both_stream_layouts() {
 fn source_drag_scrolls_and_inserts_without_swapping_or_changing_visibility() {
     let mut ui = Editor::new(Studio::default());
     for i in 0..7 {
-        ui.doc.add_layer(Source::Text(format!("Layer {i}")));
+        ui.open(Page::AddText);
+        ui.action(Action::Apply, &format!("Layer {i}"));
     }
     ui.action(Action::Visible(0), "");
     let before = ui.doc.scene().layers.clone();
@@ -201,6 +212,9 @@ fn cam_link_and_display_remain_independent_on_both_canvases_and_outputs() {
     assert!(ui.select_target(camera()));
     assert_eq!(ui.doc.scene().layers[1], display);
     assert_eq!(ui.selected, Some(SourceId::Video(0)));
+    ui.action(Action::CanvasSide(1), "");
+    ui.action(Action::LinkHorizontal(0), "");
+    ui.action(Action::CanvasSide(0), "");
     ui.preview = Preview::Visible;
     ui.video_status[1] = VideoStatus::Ready(16. / 9.);
     ui.video_status[0] = VideoStatus::Failed(0x80070005u32 as i32);
@@ -234,7 +248,8 @@ fn cam_link_and_display_remain_independent_on_both_canvases_and_outputs() {
         );
         for stream in [false, true] {
             let scene = ui.artwork(w, h, stream).unwrap();
-            let [Artwork::Video(1, screen_pos), Artwork::Video(0, cam_pos)] = scene.as_slice()
+            let [Artwork::Video(1, screen_pos, _), Artwork::Video(0, cam_pos, _)] =
+                scene.as_slice()
             else {
                 panic!("missing video layer")
             };
@@ -253,7 +268,7 @@ fn cam_link_and_display_remain_independent_on_both_canvases_and_outputs() {
     ));
     ui.action(Action::Lock(0), "");
     ui.action(Action::Move(0, false), "");
-    assert_eq!(ui.doc.scene().layers[0], display);
+    assert_eq!(ui.doc.scene().layers[0].source, display.source);
     assert_eq!(ui.selected, Some(SourceId::Video(1)));
     assert_eq!(reload(&ui.doc).scene().layers, ui.doc.scene().layers);
     ui.live = Some(Live::new(Mode::Record, &ui.doc));
@@ -263,12 +278,15 @@ fn cam_link_and_display_remain_independent_on_both_canvases_and_outputs() {
     assert!(ui.doc.preview);
     assert!(matches!(
         ui.artwork(1280, 720, false).unwrap().as_slice(),
-        [Artwork::Video(1, _)]
+        [Artwork::Video(1, _, _)]
     ));
     ui.live = None;
     ui.open(Page::RemoveLayer(0));
     ui.action(Action::Delete, "");
-    assert_eq!(reload(&ui.doc).scene().layers[0].video(), Some(&camera()));
+    let saved = reload(&ui.doc);
+    assert_eq!(saved.scene().order(0).collect::<Vec<_>>(), [1]);
+    assert_eq!(saved.scene().layers[1].video(), Some(&camera()));
+    assert!(saved.scene().layers[0].shown(1));
 }
 
 #[test]
@@ -279,6 +297,12 @@ fn old_display_transforms_migrate_once_and_empty_scenes_stay_empty() {
     assert_eq!(ui.doc.scene().layers[0].positions[0].width, 0.6);
     assert_eq!(ui.doc.scene().layers[0].positions[1], Placement::FIT);
     ui.action(Action::Duplicate, "");
+    ui.open(Page::RemoveLayer(0));
+    ui.action(Action::Delete, "");
+    assert_eq!(ui.doc.scene().order(0).len(), 0);
+    assert_eq!(ui.doc.scene().order(1).len(), 1);
+    ui.action(Action::Layout(true), "");
+    ui.action(Action::CanvasSide(1), "");
     ui.open(Page::RemoveLayer(0));
     ui.action(Action::Delete, "");
     assert!(ui.doc.scene().layers.is_empty());
@@ -301,9 +325,9 @@ fn video_interleaves_with_titles_and_session_data_stays_private() {
     assert!(matches!(
         layers.as_slice(),
         [
-            Artwork::Video(3, _),
+            Artwork::Video(3, _, _),
             Artwork::Static(_),
-            Artwork::Video(1, _),
+            Artwork::Video(1, _, _),
             Artwork::Static(_)
         ]
     ));

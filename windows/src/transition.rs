@@ -3,7 +3,7 @@
 use crate::{
     draw::{rect, Rect},
     editor::Editor,
-    studio::{Placement, Source},
+    studio::{Effects, Placement, Source},
     transform::{Frame, Orientation},
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ impl Transition {
 pub struct Plane {
     pub index: usize,
     pub source: Source,
+    pub effects: Effects,
     // Uncropped, so a change of crop can reveal previously hidden pixels.
     pub art: Option<(Pixmap, f32)>,
     start: [Placement; 2],
@@ -87,13 +88,14 @@ impl Plane {
 pub struct Snapshot {
     pub scene: usize,
     pub planes: Vec<Plane>,
+    pub order: [Vec<usize>; 2],
 }
 
 impl Snapshot {
     pub fn new(ui: &Editor) -> Self {
         let mut planes = Vec::new();
         for (index, layer) in ui.doc.scene().layers.iter().enumerate() {
-            if !layer.visible {
+            if (!layer.shown(0) && !layer.shown(1)) || layer.effects.opacity == 0 {
                 continue;
             }
             let art = match layer.source {
@@ -104,13 +106,23 @@ impl Snapshot {
             planes.push(Plane {
                 index,
                 source: layer.source.clone(),
+                effects: layer.effects,
                 art,
                 start: layer.positions,
                 end: layer.positions,
             });
         }
+        let scene = ui.doc.scene();
+        let order = [0, 1].map(|side| {
+            scene
+                .order(side)
+                .filter(|&i| scene.layers[i].shown(side))
+                .filter_map(|i| planes.iter().position(|p| p.index == i))
+                .collect()
+        });
         Self {
             scene: ui.doc.active,
+            order,
             planes,
         }
     }
@@ -142,19 +154,24 @@ impl Switch {
             return;
         }
         let [before, after] = &mut self.scenes;
-        let mut used = [false; crate::studio::MAX_LAYERS];
-        for dst in &mut after.planes {
-            let Some(src) = before.planes.iter_mut().find(|src| {
-                !used[src.index]
-                    && match (&src.source, &dst.source) {
-                        (Source::Video(_), Source::Video(_)) => same_reader(src.index, dst.index),
-                        (a, b) => a == b,
-                    }
-            }) else {
-                continue;
-            };
-            used[src.index] = true;
-            for side in 0..2 {
+        for side in 0..2 {
+            let mut used = [false; crate::studio::MAX_LAYERS];
+            for &j in &after.order[side] {
+                let dst = &mut after.planes[j];
+                let Some(&k) = before.order[side].iter().find(|&&k| {
+                    let src = &before.planes[k];
+                    !used[src.index]
+                        && match (&src.source, &dst.source) {
+                            (Source::Video(_), Source::Video(_)) => {
+                                same_reader(src.index, dst.index)
+                            }
+                            (a, b) => a == b,
+                        }
+                }) else {
+                    continue;
+                };
+                let src = &mut before.planes[k];
+                used[src.index] = true;
                 // Different orientations crossfade in place. Never interpolate
                 // between crops that refer to different edges of the input.
                 if src.orientation(side) == dst.orientation(side) {

@@ -21,11 +21,7 @@ impl Plan {
     pub fn audio_pid(&self, doc: &capture_studio::studio::Studio) -> u32 {
         // Match the exact layer shown in Sound. If it's gone, don't start
         // capturing the next window in the scene in its place.
-        let Some((index, _)) = doc
-            .scene()
-            .visible_videos()
-            .find(|(_, v)| v.kind.app_audio())
-        else {
+        let Some((index, _)) = doc.visible_videos().find(|(_, v)| v.kind.app_audio()) else {
             return 0;
         };
         self.targets
@@ -882,6 +878,7 @@ mod tests {
             scenes: [0, 1].map(|scene| Snapshot {
                 scene,
                 planes: vec![],
+                order: Default::default(),
             }),
         };
         Plan {

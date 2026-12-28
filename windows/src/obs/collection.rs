@@ -239,6 +239,8 @@ impl<'a> Index<'a> {
                     ..Placement::FIT
                 };
                 layers.push(Layer {
+                    effects: Default::default(),
+                    layout: Default::default(),
                     group: None,
                     source,
                     positions: [pos, pos],
