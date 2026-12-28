@@ -198,6 +198,7 @@ struct Window {
     settings: Option<settings::Dialog>,
     sessions: std::collections::HashMap<usize, (Target, Option<browser::Browser>)>,
     preview_sources: Vec<(usize, VideoSource)>,
+    draft_target: Option<Target>,
     targets: Vec<Target>,
     browser_load: Option<std::rc::Rc<browser::Load>>,
     browser_queue: Option<windows::System::DispatcherQueueController>,
@@ -265,6 +266,7 @@ impl Window {
             settings: None,
             sessions: Default::default(),
             preview_sources: vec![],
+            draft_target: None,
             targets: vec![],
             browser_load: None,
             browser_queue: None,
@@ -1139,7 +1141,7 @@ impl Window {
             self.sync_fields();
         }
     }
-    unsafe fn persist(&mut self) {
+    fn prune_sessions(&mut self) {
         self.sessions.retain(|key, _| {
             self.ui.doc.scenes.iter().any(|scene| {
                 scene
@@ -1147,7 +1149,9 @@ impl Window {
                     .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key))
             })
         });
-
+    }
+    unsafe fn persist(&mut self) {
+        self.prune_sessions();
         if let Some(c) = &self.capture {
             c.audio(&self.ui.doc);
             if let Ok(mut options) = c.state.display.lock() {
@@ -1162,10 +1166,18 @@ impl Window {
         let Some(doc) = self.ui.draft.as_ref() else {
             return;
         };
+        if self.draft_target.as_ref().is_some_and(|t| !t.available()) {
+            self.ui.notice(
+                "The selected source closed. Choose a new one in Multistream.",
+                true,
+            );
+            return;
+        }
         if doc
             .outputs
-            .active()
-            .any(|(_, d)| d.site == 3 && !valid_server(&d.server))
+            .streams
+            .iter()
+            .any(|d| d.site == 3 && !valid_server(&d.server))
         {
             self.ui.notice(
                 "Enter the server with its app path, for example rtmps://example.com/live.",
@@ -1202,8 +1214,25 @@ impl Window {
             self.ui.notice("Could not save settings.", true);
             return;
         }
+        // Delete superseded credentials only after the new settings are durable.
+        for (i, old) in self.ui.doc.outputs.streams.iter().enumerate() {
+            if old.site != 0 && old.credential(i) != doc.outputs.streams[i].credential(i) {
+                crate::secrets::remove(&old.credential(i));
+            }
+        }
         let was_strong = self.ui.doc.strong;
         self.ui.doc = self.ui.draft.take().unwrap();
+        if let Some(target) = self.draft_target.take() {
+            if let Some((i, input)) = self.ui.doc.scene().stream_source() {
+                if let Some((id, _)) = &input.session {
+                    self.sessions.insert(*id, (target, None));
+                }
+                self.ui
+                    .select_source(capture_studio::transform::SourceId::Video(i));
+            }
+            self.prune_sessions();
+            self.preview_sources.clear();
+        }
         self.ui.open(Page::Studio);
         self.ui.notice("Settings saved", false);
         if !was_strong && self.ui.doc.strong {
@@ -1240,10 +1269,19 @@ impl Window {
 
     fn set_choices(&mut self, choices: Vec<Target>) {
         self.ui.finding_sources = false;
-        self.ui.current_target = self
-            .editing()
-            .and_then(|v| self.resolve(v))
-            .and_then(|current| choices.iter().position(|t| t.same_source(&current)));
+        let selected = if self.ui.draft.is_some() {
+            self.draft_target.clone().or_else(|| {
+                self.ui
+                    .doc
+                    .scene()
+                    .stream_source()
+                    .and_then(|(_, v)| self.resolve(v))
+            })
+        } else {
+            self.editing().and_then(|v| self.resolve(v))
+        };
+        self.ui.current_target =
+            selected.and_then(|current| choices.iter().position(|t| t.same_source(&current)));
         self.ui.targets = choices.iter().map(|t| t.name.clone()).collect();
         self.targets = choices;
     }
@@ -1254,6 +1292,17 @@ impl Window {
                 .notice("Source unavailable. Refresh and try again.", true);
             return;
         };
+        if self.ui.draft.is_some() {
+            if self.ui.stage_target(input) {
+                self.draft_target = Some(target);
+            } else {
+                self.ui.notice(
+                    "Could not change the shared source. Check the scene layers.",
+                    true,
+                );
+            }
+            return;
+        }
         let temporary = input.session.is_some();
         if self.ui.select_target(input) {
             if temporary {
@@ -1363,6 +1412,7 @@ impl Window {
             Action::Open(Page::Audience(_) | Page::Obs(_) | Page::Updates)
         ) && self.ui.draft.as_ref().is_some_and(|doc| {
             serde_json::to_string(doc).ok() != serde_json::to_string(&self.ui.doc).ok()
+                || self.draft_target.is_some()
                 || self.pending.iter().any(|key| !key.is_empty())
         }) {
             self.ui
@@ -1520,6 +1570,12 @@ impl Window {
             if let Err(e) = self.hotkeys.sync(self.h, &self.ui.doc) {
                 self.ui.notice(&e, true);
             }
+        }
+        if self.ui.draft.is_none() {
+            self.draft_target = None;
+        }
+        if let Action::RemoveOutput(i) = a {
+            self.pending[i].clear();
         }
         if self.ui.draft.is_none() || a == Action::Example {
             self.pending = Default::default();

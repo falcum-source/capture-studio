@@ -1,13 +1,11 @@
-# Capture Studio 0.1.19 for Windows
+# Capture Studio 0.1.20 for Windows
 
-Try chat and alert overlays without connecting accounts or going live.
+- Open **Settings → Multistream** and choose **Screen** or **Game or window**. Capture Studio uses one capture and audio mix for both canvases. No OBS setup is needed.
+- Select **Main canvas** (16:9) or **Vertical canvas** (9:16), then **Add output**. Send up to three broadcasts to Twitch, YouTube or custom RTMP servers. Each output has its own key and video settings. In the editor, move, resize or Alt-drag a handle to crop the shared capture separately on each canvas.
+- Switch an output off to keep it for later. Use the gear to change it or confirm removal to free a slot. Review the upload estimate and encoder count, then **Save settings**. Go live with **Start streaming** in Controls.
 
-1. Choose **Sources → +** and add a **Chat overlay**, an **Alert overlay** or both.
-2. Click **Simulate overlays** at the top right of the editor. Move, resize and crop the sources on either canvas while sample messages and alerts cycle.
-3. Choose **New message** or **Next alert** to advance immediately. To test a specific event, select it in **Alert designer** and click **Simulate on canvas**.
+This release also includes layered video sources and the display recovery fix. Use **Simulate overlays** in the editor to test chat and alerts before you go live. Starting a recording, stream or replay ends the simulation.
 
-The Chat and Events windows label sample feeds as **Simulation**. Samples are silent and separate from real chat. Press **Esc** or **Stop simulation** to finish. Starting a recording, stream or replay buffer ends the simulation automatically.
-
-To update now, choose **Settings → Updates → Get latest update** and then **Install and restart** while idle.
+Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch capture-studio.exe there.
 
 Windows x64, unsigned.

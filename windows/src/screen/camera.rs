@@ -188,10 +188,11 @@ unsafe fn configure(
         let subtype = ty.GetGUID(&MF_MT_SUBTYPE)?;
         // Native NV12 needs no transform. Some USB cameras and capture cards
         // offer YUY2 but reject the reader's colour converter.
-        if subtype == MFVideoFormat_NV12
-            || (compatibility && subtype == MFVideoFormat_YUY2)
-            || reader.SetCurrentMediaType(VIDEO, None, &output).is_ok()
-            || subtype == MFVideoFormat_YUY2
+        if subtype == MFVideoFormat_NV12 || (compatibility && subtype == MFVideoFormat_YUY2) {
+            return reader.GetCurrentMediaType(VIDEO);
+        }
+        // In normal mode try conversion first, falling back to native YUY2.
+        if reader.SetCurrentMediaType(VIDEO, None, &output).is_ok() || subtype == MFVideoFormat_YUY2
         {
             return reader.GetCurrentMediaType(VIDEO);
         }

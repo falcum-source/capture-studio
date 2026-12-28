@@ -83,7 +83,7 @@ pub fn check(
                 twitch[d.profile.vertical as usize] |= d.site == 1;
             }
             for d in &mut out.streams {
-                if d.site == 0 {
+                if !d.enabled() {
                     continue;
                 }
                 let vertical = d.profile.vertical;
