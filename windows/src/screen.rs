@@ -119,8 +119,14 @@ use windows::{
 enum Input {
     Display(isize),
     Window(isize),
-    Video { id: String, webcam: bool },
-    Browser(GraphicsCaptureItem),
+    Video {
+        id: String,
+        webcam: bool,
+    },
+    Browser {
+        item: GraphicsCaptureItem,
+        fps: Option<u32>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -188,11 +194,11 @@ impl Target {
         }
     }
 
-    pub fn browser(host: &str, pid: u32, item: GraphicsCaptureItem) -> Self {
+    pub fn browser(label: &str, pid: u32, item: GraphicsCaptureItem, fps: Option<u32>) -> Self {
         Self {
-            name: format!("Browser · {host}"),
+            name: format!("Browser · {label}"),
             pid,
-            input: Input::Browser(item),
+            input: Input::Browser { item, fps },
         }
     }
     pub fn kind(&self) -> SourceList {
@@ -201,7 +207,7 @@ impl Target {
             Input::Window(_) => SourceList::Windows,
             Input::Video { webcam: true, .. } => SourceList::Webcams,
             Input::Video { webcam: false, .. } => SourceList::Devices,
-            Input::Browser(_) => SourceList::Browser,
+            Input::Browser { .. } => SourceList::Browser,
         }
     }
     pub fn same_source(&self, other: &Self) -> bool {
@@ -209,7 +215,7 @@ impl Target {
             (Input::Display(_), Input::Display(_)) => self.display() == other.display(),
             (Input::Window(a), Input::Window(b)) => a == b && self.pid == other.pid,
             (Input::Video { id: a, .. }, Input::Video { id: b, .. }) => a == b,
-            (Input::Browser(a), Input::Browser(b)) => a == b,
+            (Input::Browser { item: a, .. }, Input::Browser { item: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -359,7 +365,7 @@ impl Target {
         })
     }
     unsafe fn item(&self) -> Result<GraphicsCaptureItem> {
-        if let Input::Browser(item) = &self.input {
+        if let Input::Browser { item, .. } = &self.input {
             return Ok(item.clone());
         }
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
@@ -383,6 +389,8 @@ struct CaptureItem {
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    browser_fps: Option<u32>,
+    browser_clock: Option<capture_studio::pacing::Clock>,
     requested: bool,
     pointer: Option<Pointer>,
     presented: bool,
@@ -423,11 +431,11 @@ impl CaptureItem {
             {
                 pointer = None;
             }
+            let browser = target.kind() == SourceList::Browser;
             if pointer.is_none() {
-                let _ = session.SetIsCursorCaptureEnabled(cursor != CursorMode::Hidden);
+                let _ = session.SetIsCursorCaptureEnabled(!browser && cursor != CursorMode::Hidden);
             }
-            let requested =
-                matches!(target.input, Input::Browser(_)) || request_borderless(&session);
+            let requested = browser || request_borderless(&session);
             let ready = Arc::new(AtomicBool::new(false));
             let flag = ready.clone();
             let arrived_token = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
@@ -440,11 +448,16 @@ impl CaptureItem {
                 flag.store(true, Relaxed);
                 Ok(())
             }))?;
-            let source = Self {
+            let mut source = Self {
                 device,
                 item,
                 pool,
                 session,
+                browser_clock: None,
+                browser_fps: match target.input {
+                    Input::Browser { fps, .. } => fps,
+                    _ => None,
+                },
                 requested,
                 pointer,
                 presented: false,
@@ -461,11 +474,15 @@ impl CaptureItem {
             Ok(source)
         }
     }
-    pub fn fps(&self, fps: u32) {
-        // Older Windows 10 releases use the application-side clock only.
-        let _ = self.session.SetMinUpdateInterval(TimeSpan {
-            Duration: 10_000_000 / fps as i64,
+    pub fn fps(&mut self, fps: u32) {
+        let rate = self.browser_fps.map_or(fps, |limit| limit.min(fps));
+        let applied = self.session.SetMinUpdateInterval(TimeSpan {
+            Duration: 10_000_000 / rate as i64,
         });
+        // Windows 10 can lack the session control. Limit just this input
+        // using the existing deadline clock without slowing the output.
+        self.browser_clock = (applied.is_err() && rate < fps)
+            .then(|| capture_studio::pacing::Clock::new(Instant::now(), rate));
     }
     pub fn closed(&self) -> bool {
         self.closed.load(Relaxed)
@@ -480,6 +497,13 @@ impl CaptureItem {
         if !self.requested && ALLOWED.load(Relaxed) {
             let _ = self.session.SetIsBorderRequired(false);
             self.requested = true;
+        }
+        if self
+            .browser_clock
+            .as_mut()
+            .is_some_and(|clock| clock.take(Instant::now()).is_none())
+        {
+            return Ok(false);
         }
         if !self.ready.swap(false, Relaxed) {
             return Ok(false);
@@ -623,6 +647,9 @@ impl Screen {
             texture: Some(texture),
         }
     }
+    pub fn browser(&self) -> bool {
+        self.target.kind() == SourceList::Browser
+    }
     pub fn video_device(&self) -> bool {
         matches!(self.source, Source::Camera(_))
     }
@@ -680,7 +707,7 @@ impl Screen {
         }
     }
     pub fn fps(&mut self, fps: u32) {
-        if let Source::Item(w) = &self.source {
+        if let Source::Item(w) = &mut self.source {
             w.fps(fps);
         }
         self.fps = fps;

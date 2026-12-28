@@ -108,6 +108,7 @@ struct Picture {
     device: IDCompositionDevice,
     context: ID3D11DeviceContext,
     screen: Option<Screen>,
+    browser: bool,
     lines: u32,
     scaler: Option<Scaler>,
     frame: Option<(IDCompositionSurface, SizeInt32)>,
@@ -229,6 +230,7 @@ impl Preview {
                 device: self.device.clone(),
                 context: self.context.clone(),
                 screen: None,
+                browser: target.kind() == capture_studio::editor::SourceList::Browser,
                 lines,
                 scaler: None,
                 frame: None,
@@ -460,7 +462,7 @@ impl Picture {
                         height.min(self.lines)
                     };
                     Some(Scaler::new(&self.context, size, lines)?)
-                } else if self.lines > 0 && self.lines < size.Height as u32 {
+                } else if !self.browser && self.lines > 0 && self.lines < size.Height as u32 {
                     Scaler::new(&self.context, size, self.lines).ok()
                 } else {
                     None
@@ -481,7 +483,13 @@ impl Picture {
                     output.Width as u32,
                     output.Height as u32,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_ALPHA_MODE_IGNORE,
+                    // Preserve the composition visual's alpha. The optional
+                    // video scaler above would replace it with opaque pixels.
+                    if self.browser {
+                        DXGI_ALPHA_MODE_PREMULTIPLIED
+                    } else {
+                        DXGI_ALPHA_MODE_IGNORE
+                    },
                 )?;
                 self.frame = Some((frame, size));
             }

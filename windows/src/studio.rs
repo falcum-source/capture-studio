@@ -17,7 +17,8 @@ pub const MAX_VIDEOS: usize = 8;
 pub const MAX_LAYERS: usize = MAX_OVERLAYS + MAX_VIDEOS;
 
 /// Monitor device names and camera symbolic links are stable across launches.
-/// Window handles, titles and browser addresses stay in the current session.
+/// Browser inputs can store a Windows-protected configuration in device.
+/// Plain addresses, window handles and titles stay in the current session.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VideoSource {
     pub kind: SourceList,

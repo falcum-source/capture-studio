@@ -45,6 +45,12 @@ impl ContextMenu {
             ));
             rows.push((if layer.locked { "Unlock" } else { "Lock" }, Lock(i), true));
             rows.push(("Remove", Open(Page::RemoveLayer(i)), !layer.locked));
+            if layer
+                .video()
+                .is_some_and(|v| v.kind == SourceList::Browser && v.session.is_some())
+            {
+                rows.push(("Refresh browser", RefreshBrowser(i), true));
+            }
             rows.push(("Properties", Open(Page::LayerOptions(i)), true));
         }
         if self.preview {

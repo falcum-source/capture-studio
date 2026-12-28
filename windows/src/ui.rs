@@ -1058,10 +1058,12 @@ impl View<'_> {
                 0x3e424e
             },
         );
-        self.hit(
-            rect(r.x + 12., r.cy() - 11., r.w - 24., 22.),
-            Action::Field(field),
-        );
+        let area = if field == Field::BrowserCss {
+            r.inset(8.)
+        } else {
+            rect(r.x + 12., r.cy() - 11., r.w - 24., 22.)
+        };
+        self.hit(area, Action::Field(field));
     }
     fn dialog(&mut self, ui: &Editor, b: Rect) {
         use Page::*;
@@ -1081,7 +1083,7 @@ impl View<'_> {
             ),
             LiveAudio => ("Live audio", 498.),
             AddSource => ("Add source", 534.),
-            Browser => ("Browser", 276.),
+            Browser => ("Browser", 526.),
             AddScene => ("New scene", 220.),
             Rename => ("Rename scene", 220.),
             SceneOptions => ("Scene options", 358.),
@@ -1089,10 +1091,14 @@ impl View<'_> {
             RemoveLayer(_) => ("Remove source?", 196.),
             LayerOptions(i) => {
                 let layer = &ui.doc.scene().layers[i];
-                let extra = matches!(layer.source, Source::Audience(_))
-                    || (layer.video().is_some()
-                        && matches!(ui.video_status[i], VideoStatus::Failed(_)));
-                ("Source options", if extra { 416. } else { 362. })
+                let refresh = layer
+                    .video()
+                    .is_some_and(|v| v.kind == SourceList::Browser && v.session.is_some());
+                let retry =
+                    layer.video().is_some() && matches!(ui.video_status[i], VideoStatus::Failed(_));
+                let extra = usize::from(matches!(layer.source, Source::Audience(_)) || refresh)
+                    + usize::from(retry);
+                ("Source options", 362. + 54. * extra as f32)
             }
             EditText(_) => ("Edit text", 220.),
             EditTransform => ("Edit Transform", 438.),
@@ -1105,6 +1111,8 @@ impl View<'_> {
         let rail = if settings.is_some() { 190. } else { 0. };
         let w = if ui.page == Output {
             (b.w - 56.).clamp(756., 920.)
+        } else if ui.page == Browser {
+            600.
         } else if settings.is_some() || ui.page == LiveAudio {
             566. + rail
         } else {
@@ -1895,28 +1903,113 @@ impl View<'_> {
                 };
             match ui.page {
                 Browser => {
-                    self.c.text(x, y + 13., "Web address", 14., true, WHITE);
+                    let b = &ui.browser;
                     if ui.finding_sources {
                         self.c
-                            .centre(mid(32., 42.), "Opening web page…", 14., false, MUTED);
-                    } else {
-                        self.field(mid(32., 42.), Field::Name);
+                            .centre(mid(145., 42.), "Opening browser source…", 14., true, MUTED);
                         self.button(
-                            rect(right - 135., bottom - 21., 135., 40.),
+                            rect(right - 100., bottom - 20., 100., 40.),
                             None,
-                            "Use web page",
+                            "Cancel",
+                            Action::Close,
+                            false,
+                        );
+                    } else {
+                        let command = Action::Browser;
+                        self.c.text(
+                            x,
+                            y + 15.,
+                            if b.local { "Local HTML file" } else { "URL" },
+                            14.,
+                            true,
+                            WHITE,
+                        );
+                        self.switch(
+                            rect(right - 132., y, 132., 30.),
+                            "Local file",
+                            b.local,
+                            command(BrowserAction::Local),
+                            true,
+                        );
+                        self.field(rect(x, y + 33., width - 122., 40.), Field::Name);
+                        self.button(
+                            rect(right - 112., y + 33., 112., 40.),
+                            Some(Icon::Folder),
+                            "Browse",
+                            command(BrowserAction::Browse),
+                            false,
+                        );
+                        self.c.text(
+                            x,
+                            y + 89.,
+                            if b.local {
+                                "Choose an HTML file or paste its full path."
+                            } else {
+                                "Paste an http://, https:// or file:/// address."
+                            },
+                            13.,
+                            false,
+                            MUTED,
+                        );
+                        let col = (width - 24.) / 3.;
+                        for (i, label, field) in [
+                            (0., "Width", Field::BrowserWidth),
+                            (1., "Height", Field::BrowserHeight),
+                            (2., "FPS (blank for auto)", Field::BrowserFps),
+                        ] {
+                            let left = x + i * (col + 12.);
+                            self.c.text(left, y + 119., label, 13., true, WHITE);
+                            self.field(rect(left, y + 135., col, 38.), field);
+                        }
+                        self.c.text(x, y + 195., "Custom CSS", 13., true, WHITE);
+                        self.field(mid(211., 72.), Field::BrowserCss);
+                        self.switch(
+                            rect(x, y + 289., width / 2., 32.),
+                            "Pause when hidden",
+                            b.pause_hidden,
+                            command(BrowserAction::PauseHidden),
+                            true,
+                        );
+                        self.switch(
+                            rect(x + width / 2., y + 289., width / 2., 32.),
+                            "Refresh when shown",
+                            b.refresh_visible,
+                            command(BrowserAction::RefreshVisible),
+                            true,
+                        );
+                        self.switch(
+                            rect(x, y + 323., width / 2., 32.),
+                            "Mute page audio",
+                            b.mute,
+                            command(BrowserAction::Mute),
+                            true,
+                        );
+                        self.switch(
+                            rect(x + width / 2., y + 323., width / 2., 32.),
+                            "Reopen on startup",
+                            b.remember,
+                            command(BrowserAction::Remember),
+                            true,
+                        );
+                        self.button(
+                            rect(right - 246., bottom - 21., 100., 40.),
+                            None,
+                            "Cancel",
+                            Action::Close,
+                            false,
+                        );
+                        self.button(
+                            rect(right - 136., bottom - 21., 136., 40.),
+                            None,
+                            if ui.editing_video.is_some() {
+                                "Apply"
+                            } else {
+                                "Add browser"
+                            },
                             Action::Apply,
                             true,
                         );
                     }
-                    self.c.text(
-                        x,
-                        y + 95.,
-                        "Loads a live web page into this layer.",
-                        13.,
-                        false,
-                        MUTED,
-                    );
                 }
                 Targets => {
                     let page = ui.target_page();
@@ -2033,7 +2126,7 @@ impl View<'_> {
                             SourceList::Webcams,
                             "Choose a built-in, USB or virtual camera",
                         ),
-                        (SourceList::Browser, "Load a web page from a URL"),
+                        (SourceList::Browser, "Show a web page or local HTML overlay"),
                     ]
                     .into_iter()
                     .map(|(list, desc)| (list.icon(), list.label(), desc, Action::Browse(list)));
@@ -2152,11 +2245,14 @@ impl View<'_> {
                 LayerOptions(i) => {
                     let layer = &ui.doc.scene().layers[i];
                     use crate::audience::Tab;
+                    let refresh = layer
+                        .video()
+                        .is_some_and(|v| v.kind == SourceList::Browser && v.session.is_some());
                     if layer.video().is_some() {
                         if let VideoStatus::Failed(code) = ui.video_status[i] {
                             option(
                                 self,
-                                4.,
+                                if refresh { 5. } else { 4. },
                                 Icon::Display,
                                 &format!("Retry preview  ·  0x{code:08X}"),
                                 Action::RetryPreview,
@@ -2188,7 +2284,17 @@ impl View<'_> {
                         action,
                         !matches!(layer.source, Source::Picture(_)) && !layer.locked,
                     );
-                    let extra = if matches!(layer.source, Source::Audience(_)) {
+                    let extra = if refresh {
+                        option(
+                            self,
+                            1.,
+                            Icon::Replay,
+                            "Refresh browser",
+                            Action::RefreshBrowser(i),
+                            true,
+                        );
+                        1.
+                    } else if matches!(layer.source, Source::Audience(_)) {
                         let running = ui.simulation.is_some();
                         option(
                             self,

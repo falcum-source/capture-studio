@@ -1,3 +1,5 @@
+mod browser;
+pub use browser::*;
 mod history;
 mod selection;
 mod transforms;
@@ -79,24 +81,15 @@ impl SourceList {
     }
 }
 
-pub const URL_LIMIT: usize = 2048;
-pub fn browser_url(input: &str) -> Option<url::Url> {
-    let input = input.trim();
-    if input.encode_utf16().count() > URL_LIMIT || input.chars().any(char::is_control) {
-        return None;
-    }
-    let url = url::Url::parse(input).ok()?;
-    (matches!(url.scheme(), "https" | "http")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Name,
     Server,
     Key,
+    BrowserWidth,
+    BrowserHeight,
+    BrowserFps,
+    BrowserCss,
     X,
     Y,
     Width,
@@ -159,6 +152,8 @@ pub enum Action {
     Update(crate::updates::Command),
     Audience(crate::audience::Command),
     ChangeSource(usize),
+    Browser(BrowserAction),
+    RefreshBrowser(usize),
     Browse(SourceList),
     Target(usize),
     MoreTargets(bool),
@@ -243,6 +238,8 @@ pub enum Effect {
     Targets(SourceList),
     Target(usize),
     OpenBrowser,
+    PickBrowserFile,
+    RefreshBrowser(usize),
     None,
     Redraw,
     Persist,
@@ -382,6 +379,7 @@ pub struct Editor {
     pub pressed: Option<Action>,
     pub marker_started: Option<std::time::Instant>,
     pub editing_video: Option<usize>,
+    pub browser: BrowserDraft,
     pub video_status: [VideoStatus; MAX_LAYERS],
     pub targets: Vec<String>,
     pub finding_sources: bool,
@@ -475,6 +473,7 @@ impl Editor {
             pressed: None,
             marker_started: None,
             editing_video: None,
+            browser: BrowserDraft::default(),
             video_status: [VideoStatus::Opening; MAX_LAYERS],
             targets: vec![],
             finding_sources: false,
@@ -702,6 +701,9 @@ impl Editor {
         true
     }
     pub fn open(&mut self, page: Page) {
+        if self.page == Page::Browser && page != Page::Browser {
+            self.browser = BrowserDraft::default();
+        }
         if !matches!(page, Page::Targets | Page::Browser) {
             self.editing_video = None;
         }
@@ -800,6 +802,10 @@ impl Editor {
                 })
                 .unwrap_or_default(),
             Field::Key => String::new(),
+            Field::BrowserWidth => self.browser.width.clone(),
+            Field::BrowserHeight => self.browser.height.clone(),
+            Field::BrowserFps => self.browser.fps.clone(),
+            Field::BrowserCss => self.browser.css.clone(),
             Field::Name => match self.page {
                 Page::Audience(crate::audience::Tab::Accounts) => self
                     .doc
@@ -1074,6 +1080,39 @@ impl Editor {
             TestLevels | Suppression(_) | DesktopForWindow(_) | AudioList(_) | AudioPick(_) => {
                 return Effect::None
             }
+            Browser(command) => {
+                if self.page != Page::Browser || self.finding_sources {
+                    return Effect::None;
+                }
+                let b = &mut self.browser;
+                match command {
+                    BrowserAction::Local => b.local = !b.local,
+                    BrowserAction::Browse => return Effect::PickBrowserFile,
+                    BrowserAction::Mute => b.mute = !b.mute,
+                    BrowserAction::PauseHidden => b.pause_hidden = !b.pause_hidden,
+                    BrowserAction::RefreshVisible => b.refresh_visible = !b.refresh_visible,
+                    BrowserAction::Remember => b.remember = !b.remember,
+                }
+                return Effect::Redraw;
+            }
+            RefreshBrowser(i) => {
+                if self.page != Page::LayerOptions(i) && self.page != Page::Studio {
+                    return Effect::None;
+                }
+                let Some((id, _)) = doc
+                    .scene()
+                    .layers
+                    .get(i)
+                    .and_then(Layer::video)
+                    .filter(|v| v.kind == SourceList::Browser)
+                    .and_then(|v| v.session.as_ref())
+                else {
+                    return Effect::None;
+                };
+                let effect = Effect::RefreshBrowser(*id);
+                self.open(Page::Studio);
+                return effect;
+            }
             ChangeSource(_) | Browse(_) if draft => return Effect::None,
             ChangeSource(_) | Browse(_) => {
                 let list = if let Browse(list) = action {
@@ -1138,11 +1177,8 @@ impl Editor {
                     if self.finding_sources {
                         return Effect::None;
                     }
-                    if browser_url(input).is_none() {
-                        self.notice(
-                            "Enter an http:// or https:// address without credentials.",
-                            true,
-                        );
+                    if let Err(message) = self.browser.validate(input) {
+                        self.notice(message, true);
                         return Effect::Redraw;
                     }
                     self.finding_sources = true;
