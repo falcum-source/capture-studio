@@ -1,4 +1,5 @@
 use super::*;
+use crate::sound::routing::{app_name, Input, MAX_APPS, TRACKS};
 
 // The mixer multiplies PCM amplitudes by the slider percentage.
 pub(super) fn gain_label(percent: u8) -> String {
@@ -39,6 +40,7 @@ impl View<'_> {
     fn choices(&mut self, ui: &Editor, doc: &Studio, x: f32, y: f32, w: f32, kind: AudioEndpoint) {
         let items = ui.endpoints(kind);
         let label = match kind {
+            AudioEndpoint::Apps => return self.app_choices(ui, doc, x, y, w),
             AudioEndpoint::Microphone => "Microphone input",
             AudioEndpoint::Desktop => "Desktop capture device",
             AudioEndpoint::Listen => "Mic listening output",
@@ -128,6 +130,351 @@ impl View<'_> {
         }
     }
 
+    fn app_choices(&mut self, ui: &Editor, doc: &Studio, x: f32, y: f32, w: f32) {
+        let saved = &doc.routing.apps;
+        self.c.text(
+            x,
+            y + 17.,
+            &format!("Choose apps   ·   {} of {MAX_APPS}", saved.len()),
+            16.,
+            true,
+            WHITE,
+        );
+        self.button(
+            rect(x + w - 208., y, 106., 34.),
+            None,
+            "Refresh",
+            Action::AudioList(AudioEndpoint::Apps),
+            false,
+        );
+        self.button(
+            rect(x + w - 94., y, 94., 34.),
+            None,
+            "Done",
+            Action::AudioBack,
+            true,
+        );
+        self.c.fit_text(
+            rect(x, y + 38., w, 26.),
+            "Includes child processes. Each app starts on track 1.",
+            13.,
+            false,
+            MUTED,
+        );
+        for (row, (i, (path, label))) in ui
+            .audio_apps
+            .iter()
+            .enumerate()
+            .skip(ui.audio_offset)
+            .take(6)
+            .enumerate()
+        {
+            let on = saved.iter().any(|a| a.path == *path);
+            let enabled = on || saved.len() < MAX_APPS;
+            let action = Action::AudioPick(i);
+            let r = rect(x, y + 68. + row as f32 * 44., w, 41.);
+            if on || self.over(action) {
+                self.c.round(r, if on { SELECTED } else { LIGHT }, 6.);
+            }
+            let check = rect(x + 10., r.cy() - 8., 16., 16.);
+            self.c.fill(check, if on { ACCENT } else { DIM });
+            if on {
+                self.c.icon(Icon::Check, check.cx(), check.cy(), 15., RAIL);
+            } else {
+                self.c.fill(check.inset(1.), RAIL);
+            }
+            self.c.fit_text(
+                rect(x + 36., r.y + 2., w - 44., 19.),
+                label,
+                14.,
+                true,
+                if on {
+                    ACCENT
+                } else if enabled {
+                    WHITE
+                } else {
+                    DIM
+                },
+            );
+            self.c.fit_text(
+                rect(x + 36., r.y + 21., w - 44., 17.),
+                path,
+                12.,
+                false,
+                MUTED,
+            );
+            if enabled {
+                self.hit(r, action);
+            }
+        }
+        let count = ui.audio_apps.len();
+        if count == 0 {
+            self.c.centre(
+                rect(x, y + 154., w, 36.),
+                "Open an app or play sound, then click Refresh.",
+                14.,
+                false,
+                MUTED,
+            );
+            return;
+        }
+        if ui.audio_offset > 0 {
+            self.button(
+                rect(x, y + 340., 100., 34.),
+                None,
+                "Previous",
+                Action::AudioMore(false),
+                false,
+            );
+        }
+        if ui.audio_offset + 6 < count {
+            self.button(
+                rect(x + w - 100., y + 340., 100., 34.),
+                None,
+                "Next",
+                Action::AudioMore(true),
+                false,
+            );
+        }
+        self.c.centre(
+            rect(x + 110., y + 340., w - 220., 34.),
+            &format!(
+                "{}–{} of {} apps",
+                ui.audio_offset + 1,
+                (ui.audio_offset + 6).min(count),
+                count
+            ),
+            13.,
+            false,
+            MUTED,
+        );
+    }
+
+    fn track_grid(&mut self, doc: &Studio, r: Rect) {
+        let routing = &doc.routing;
+        self.c.fit_text(
+            rect(r.x, r.y + 42., r.w, 27.),
+            "Choose which tracks include each source. Assign tracks in Outputs.",
+            13.5,
+            false,
+            MUTED,
+        );
+        let width = 48.;
+        let left = r.r() - width * TRACKS as f32;
+        self.c
+            .text(r.x + 8., r.y + 87., "Audio source", 13., true, MUTED);
+        for t in 0..TRACKS {
+            self.c.centre(
+                rect(left + t as f32 * width, r.y + 73., width, 28.),
+                &(t + 1).to_string(),
+                14.,
+                true,
+                WHITE,
+            );
+        }
+        let mut y = r.y + 102.;
+        let mut input = |source, name: &str, mask: u8, enabled| {
+            self.c.fill(rect(r.x, y, r.w, 1.), BORDER);
+            self.c.fit_text(
+                rect(r.x + 8., y, left - r.x - 12., 31.),
+                name,
+                13.5,
+                true,
+                if enabled { WHITE } else { MUTED },
+            );
+            for t in 0..TRACKS {
+                let area = rect(left + t as f32 * width, y + 1., width, 30.);
+                let action = Action::InputTrack(source, t);
+                let on = mask & (1 << t) != 0;
+                let check = rect(area.cx() - 10., area.cy() - 10., 20., 20.);
+                self.c.round(
+                    check,
+                    if on {
+                        ACCENT
+                    } else if self.over(action) {
+                        WHITE
+                    } else {
+                        DIM
+                    },
+                    5.,
+                );
+                if on {
+                    self.c.icon(Icon::Check, check.cx(), check.cy(), 17., RAIL);
+                } else {
+                    self.c.round(check.inset(1.5), RAIL, 4.);
+                }
+                self.hit(area, action);
+            }
+            y += 31.;
+        };
+        input(
+            Input::Microphone,
+            if doc.mic {
+                "Microphone"
+            } else {
+                "Microphone  ·  Off"
+            },
+            routing.microphone,
+            doc.mic,
+        );
+        if routing.apps_only {
+            for (i, app) in routing.apps.iter().enumerate() {
+                input(Input::App(i), app_name(&app.path), app.tracks, doc.device);
+            }
+        } else {
+            let selected = !doc.desktop_for_window && doc.scene().app_audio().is_some();
+            input(
+                Input::Device,
+                if selected {
+                    "Selected app"
+                } else {
+                    "Desktop audio"
+                },
+                routing.device,
+                doc.device,
+            );
+        }
+        input(Input::Alerts, "Alert sounds", routing.alerts, true);
+        let hint = if !doc.device {
+            "Sound is off. Enable capture in Sound to include apps or desktop audio."
+        } else if !routing.apps_only {
+            "To separate music from game audio, choose Apps under Sound."
+        } else if routing.apps.is_empty() {
+            "No apps selected. Choose apps under Sound to add them here."
+        } else {
+            "For Twitch, put music on track 1 and game + mic on both 1 and 2."
+        };
+        self.c
+            .fit_text(rect(r.x, r.y + 354., r.w, 29.), hint, 13., false, ACCENT);
+    }
+
+    fn track_outputs(&mut self, doc: &Studio, r: Rect) {
+        self.c.fit_text(
+            rect(r.x, r.y + 42., r.w, 28.),
+            "Pick one track per output. With VOD off, Twitch saves the live mix.",
+            13.5,
+            false,
+            MUTED,
+        );
+        let mut y = r.y + 78.;
+        let mut empty = None;
+        let mut row = |slot, label: &str, selected: Option<usize>, live: Option<usize>| {
+            let vod = live.is_some();
+            self.c.fill(rect(r.x, y, r.w, 1.), BORDER);
+            self.c.fit_text(
+                rect(r.x + if vod { 24. } else { 6. }, y, 190., 39.),
+                label,
+                13.5,
+                !vod,
+                if vod { MUTED } else { WHITE },
+            );
+            for i in usize::from(!vod)..=TRACKS {
+                let t = i.checked_sub(1);
+                let action = if vod {
+                    Action::VodTrack(slot, t)
+                } else {
+                    Action::OutputTrack(slot, i - 1)
+                };
+                let area = rect(r.r() - (TRACKS + 1 - i) as f32 * 41., y + 5., 37., 29.);
+                let on = t == selected;
+                let disabled = if vod {
+                    t == live
+                } else {
+                    doc.outputs
+                        .streams
+                        .get(slot)
+                        .is_some_and(|d| d.vod_track() == t)
+                };
+                let label = if i == 0 {
+                    "Off".to_owned()
+                } else {
+                    i.to_string()
+                };
+                self.c.round(
+                    area,
+                    if on {
+                        ACCENT
+                    } else if self.over(action) {
+                        LIGHT
+                    } else {
+                        RAIL
+                    },
+                    6.,
+                );
+                self.c.centre(
+                    area,
+                    &label,
+                    13.,
+                    on,
+                    if on {
+                        RAIL
+                    } else if disabled {
+                        DIM
+                    } else {
+                        WHITE
+                    },
+                );
+                if !disabled {
+                    self.hit(area, action);
+                }
+            }
+            if let Some(t) = selected.filter(|&t| doc.routing.assigned() & (1 << t) == 0) {
+                empty = Some(t + 1);
+            }
+            y += 39.;
+        };
+        for (i, d) in doc
+            .outputs
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.site != 0)
+        {
+            let state = if d.paused { "Paused" } else { "Live" };
+            row(
+                i,
+                &format!("{}  ·  {}  ·  {state}", i + 1, SITES[d.site]),
+                Some(d.track),
+                None,
+            );
+            if d.site == 1 {
+                row(i, "Twitch VOD", d.vod_track(), Some(d.track));
+            }
+        }
+        row(
+            crate::outputs::RECORDING,
+            "Recording & replay",
+            Some(doc.outputs.record_track),
+            None,
+        );
+        if doc.outputs.streams.iter().all(|d| d.site == 0) {
+            self.c.fit_text(
+                rect(r.x, y + 10., r.w, 30.),
+                "Add a destination in Multistream to choose its live track here.",
+                14.,
+                false,
+                WHITE,
+            );
+        }
+        if let Some(track) = empty {
+            self.c.fit_text(
+                rect(r.x, r.y + 354., r.w, 29.),
+                &format!("Track {track} has no sources. Add some in Tracks or it will be silent."),
+                13.,
+                true,
+                RED,
+            );
+        } else if doc.outputs.streams.iter().any(|d| d.site == 1) {
+            self.c.fit_text(
+                rect(r.x, r.y + 354., r.w, 29.),
+                "For live-only music, choose live 1 and VOD 2. Keep music off track 2.",
+                13.,
+                false,
+                ACCENT,
+            );
+        }
+    }
+
     pub(super) fn audio_properties(&mut self, ui: &Editor, doc: &Studio, x: f32, y: f32, w: f32) {
         if let Some(kind) = ui.audio_list {
             self.choices(ui, doc, x, y, w, kind);
@@ -142,10 +489,15 @@ impl View<'_> {
         let window = doc.scene().app_audio().is_some();
         self.segments(
             row(0.),
-            &["Desktop / app", "Microphone"],
+            &["Sound", "Microphone", "Tracks", "Outputs"][..if live { 2 } else { 4 }],
             i,
             Action::AudioTab,
         );
+        match i {
+            2 => return self.track_grid(doc, row(0.)),
+            3 => return self.track_outputs(doc, row(0.)),
+            _ => {}
+        }
         self.switch(
             row(44.),
             if mic {
@@ -165,6 +517,7 @@ impl View<'_> {
                 .text(x + 8., y + 153., "Listen through", 14., false, WHITE);
             self.dropdown(ui, doc, field(135.), AudioEndpoint::Listen);
             let conflict = doc.device
+                && !doc.routing.apps_only
                 && (!window || doc.desktop_for_window)
                 && doc.listen_output.as_ref() == Some(&doc.desktop_output);
             self.c.fit_text(
@@ -199,65 +552,105 @@ impl View<'_> {
                 MUTED,
             );
         } else {
-            let app = window && !doc.desktop_for_window;
+            let apps = doc.routing.apps_only;
+            let app = !apps && window && !doc.desktop_for_window;
+            let labels = ["Selected app", "Desktop", "Apps"];
+            let mode = if apps {
+                2
+            } else if app {
+                0
+            } else {
+                1
+            };
             self.c
                 .text(x + 8., y + 108., "Capture from", 14., false, WHITE);
-            if window && !live {
-                self.segments(
-                    field(90.),
-                    &["Selected app", "Desktop"],
-                    doc.desktop_for_window as usize,
-                    |v| Action::DesktopForWindow(v == 1),
-                );
+            if !live {
+                let start = usize::from(!window);
+                self.segments(field(90.), &labels[start..], mode - start, |v| {
+                    match v + start {
+                        2 => Action::AudioList(AudioEndpoint::Apps),
+                        n => Action::DesktopForWindow(n == 1),
+                    }
+                });
             } else {
+                self.c.fit_text(field(90.), labels[mode], 14., true, WHITE);
+            }
+            if apps {
+                let count = doc.routing.apps.len();
+                self.c.text(
+                    x + 8.,
+                    y + 153.,
+                    &format!(
+                        "{count} {} selected",
+                        if count == 1 { "app" } else { "apps" }
+                    ),
+                    14.,
+                    false,
+                    WHITE,
+                );
+                let names = doc
+                    .routing
+                    .apps
+                    .iter()
+                    .map(|a| app_name(&a.path))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 self.c.fit_text(
-                    field(90.),
-                    if app {
-                        "Selected app only"
+                    rect(x + 8., y + 172., w - 16., 36.),
+                    if names.is_empty() {
+                        "No apps selected. Desktop audio stays off."
                     } else {
-                        "Desktop audio"
+                        &names
+                    },
+                    13.,
+                    false,
+                    if count == 0 { RED } else { MUTED },
+                );
+                if !live {
+                    self.button(
+                        field(135.),
+                        Some(Icon::Plus),
+                        "Choose apps",
+                        Action::AudioList(AudioEndpoint::Apps),
+                        false,
+                    );
+                }
+            } else {
+                self.c.text(
+                    x + 8.,
+                    y + 153.,
+                    if app {
+                        "Application"
+                    } else {
+                        "Playback device"
                     },
                     14.,
-                    true,
+                    false,
                     WHITE,
                 );
-            }
-            self.c.text(
-                x + 8.,
-                y + 153.,
                 if app {
-                    "Application"
+                    self.c.fit_text(
+                        field(135.),
+                        doc.scene().app_audio().map_or("", |v| v.label()),
+                        14.,
+                        true,
+                        WHITE,
+                    );
                 } else {
-                    "Playback device"
-                },
-                14.,
-                false,
-                WHITE,
-            );
-            if app {
+                    self.dropdown(ui, doc, field(135.), AudioEndpoint::Desktop);
+                }
                 self.c.fit_text(
-                    field(135.),
-                    doc.scene().app_audio().map_or("", |v| v.label()),
-                    14.,
-                    true,
-                    WHITE,
+                    row(172.),
+                    if app {
+                        "Follows the first visible window. Use Apps to capture more than one."
+                    } else {
+                        "Includes notifications and music. Use Apps to separate sources."
+                    },
+                    13.,
+                    false,
+                    MUTED,
                 );
-            } else {
-                self.dropdown(ui, doc, field(135.), AudioEndpoint::Desktop);
             }
-            self.c.fit_text(
-                row(172.),
-                if app {
-                    "Only this app and its child processes. Other apps stay private."
-                } else if window {
-                    "All audio on this output, including other apps and notifications."
-                } else {
-                    "Captures this output. Choose a window for app-only audio."
-                },
-                13.,
-                false,
-                MUTED,
-            );
             self.switch(
                 row(211.),
                 "Device audio noise suppression",

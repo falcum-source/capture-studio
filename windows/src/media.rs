@@ -15,6 +15,7 @@ pub enum Kind {
 }
 pub struct Packet {
     pub kind: Kind,
+    pub(crate) vod: bool,
     pub us: u64,
     pub duration: u32,
     pub(crate) data: Arc<Vec<u8>>,
@@ -68,6 +69,8 @@ impl Pool {
 }
 
 struct Sink {
+    track: usize,
+    vod: Option<usize>,
     tx: Sender<Packet>,
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
@@ -106,8 +109,18 @@ impl Fanout {
         }
     }
     pub fn add(&mut self, stats: Arc<Counters>) -> Receiver<Packet> {
+        self.add_routed(stats, 0, None)
+    }
+    pub fn add_routed(
+        &mut self,
+        stats: Arc<Counters>,
+        track: usize,
+        vod: Option<usize>,
+    ) -> Receiver<Packet> {
         let (tx, rx) = bounded(36);
         self.sinks.push(Sink {
+            track,
+            vod,
             tx,
             stats,
             outstanding: Default::default(),
@@ -143,6 +156,19 @@ impl Fanout {
         (busy, key)
     }
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
+        self.distribute(kind, us, duration, bytes, 0)
+    }
+    pub fn audio(&mut self, track: usize, us: u64, bytes: &[u8]) -> usize {
+        self.distribute(Kind::Audio, us, 21_333, bytes, track)
+    }
+    fn distribute(
+        &mut self,
+        kind: Kind,
+        us: u64,
+        duration: u32,
+        bytes: &[u8],
+        track: usize,
+    ) -> usize {
         let sync = matches!(kind, Kind::Config | Kind::Key);
         let class = if matches!(kind, Kind::Audio | Kind::Config) {
             0
@@ -155,6 +181,12 @@ impl Fanout {
         let mut sent = 0;
         for s in &mut self.sinks {
             if !s.stats.live.load(Relaxed) || s.stats.failed.load(Relaxed) {
+                continue;
+            }
+            // The very same AAC packet may be live on one connection,
+            // VOD on another and entirely absent from the MP4.
+            let vod = kind == Kind::Audio && s.track != track;
+            if vod && s.vod != Some(track) {
                 continue;
             }
             if s.waiting && !sync {
@@ -176,6 +208,7 @@ impl Fanout {
                     let data = shared.get_or_insert_with(|| self.pools[class].copy(bytes));
                     count.fetch_add(1, Relaxed);
                     s.tx.try_send(Packet {
+                        vod,
                         kind,
                         us,
                         duration,

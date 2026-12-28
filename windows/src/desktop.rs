@@ -677,7 +677,7 @@ impl Window {
         self.meter = path()
             .and_then(|dest| {
                 crate::audio::Meter::start(
-                    capture_studio::sound::Routes::from_studio(doc, self.plan().pid()),
+                    capture_studio::sound::Routes::from_studio(doc, self.plan().audio_pid(doc)),
                     settings,
                     self.ui.testing_audio,
                     dest.with_file_name("noise.bin"),
@@ -1553,7 +1553,9 @@ impl Window {
         if self.ui.testing_audio && a != Action::TestLevels {
             self.stop_meter();
         }
-        if matches!(a, Action::AudioList(_)) {
+        if a == Action::AudioList(capture_studio::editor::AudioEndpoint::Apps) {
+            self.ui.set_audio_apps(crate::audio::apps::choices());
+        } else if matches!(a, Action::AudioList(_)) {
             self.devices();
         }
         if matches!(self.ui.page, Page::Menu(_)) && !matches!(a, Action::Open(Page::Menu(_))) {
