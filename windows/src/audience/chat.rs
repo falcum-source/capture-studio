@@ -367,119 +367,46 @@ impl Motion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameSetting {
-    Effect,
-    Speed,
-    Glow,
-}
-
-impl NameSetting {
-    pub fn choices(self) -> &'static [&'static str] {
-        match self {
-            Self::Effect => &EFFECTS,
-            Self::Speed => &["Slow", "Normal", "Fast", "Fastest"],
-            Self::Glow => &GLOWS,
-        }
-    }
-
-    pub fn selected(self, style: &ChatStyle) -> usize {
-        match self {
-            Self::Effect => style.effect,
-            Self::Speed => usize::from(style.speed - 1),
-            Self::Glow => style.glow,
-        }
-    }
-
-    pub(super) fn select(self, style: &mut ChatStyle, index: usize) -> bool {
-        if index >= self.choices().len() || index == self.selected(style) {
-            return false;
-        }
-        match self {
-            Self::Effect => style.effect = index,
-            Self::Speed => style.speed = index as u8 + 1,
-            Self::Glow => style.glow = index,
-        }
-        true
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
-    Size,
-    Weight,
-    Font,
-    Scale,
-    EmoteScale,
-    Spacing,
-    Shadow,
-    Stroke,
-    Indicator,
     Readable,
     Uniform,
-    Opacity,
     Badges,
     Names,
     Colon,
     Animate,
     Glass,
-    GlassOpacity,
     Entrance(MessageEffect),
     Exit(MessageEffect),
     From(Direction),
     To(Direction),
     Centre,
     Reverse,
-    Messages,
-    Lifetime,
     Emotes,
     Commands,
     Bots,
     Supporters,
-    Platform,
 }
 impl ChatStyle {
-    pub fn adjust(&mut self, field: Control, delta: i8) {
+    pub fn adjust(&mut self, field: Control) {
         use Control::*;
-        let cycle =
-            |i: usize, n: usize| (i as isize + delta as isize).rem_euclid(n as isize) as usize;
         match field {
-            Size => self.size = cycle(self.size, SIZES.len()),
-            Weight => self.weight = cycle(self.weight, WEIGHTS.len()),
-            Font => self.font = cycle(self.font, if self.custom_font.is_some() { 4 } else { 3 }),
-            Scale => self.scale = self.scale.saturating_add_signed(delta * 10),
-            EmoteScale => {
-                self.emote_scale = self
-                    .emote_scale
-                    .saturating_add_signed(i16::from(delta) * 25)
-            }
-            Spacing => self.spacing = cycle(self.spacing, SPACING.len()),
-            Shadow => self.shadow = cycle(self.shadow, SHADOWS.len()),
-            Stroke => self.stroke = cycle(self.stroke, STROKES.len()),
-            Indicator => self.indicator = cycle(self.indicator, INDICATORS.len()),
             Readable => self.readable = !self.readable,
             Uniform => self.uniform = !self.uniform,
-            Opacity => self.opacity = self.opacity.saturating_add_signed(delta * 10),
             Badges => self.badges = !self.badges,
             Names => self.names = !self.names,
             Colon => self.colon = !self.colon,
             Animate => self.animate = !self.animate,
             Glass => self.glass = !self.glass,
-            GlassOpacity => {
-                self.glass_opacity = self.glass_opacity.saturating_add_signed(delta * 10)
-            }
             Entrance(effect) => self.entrance = effect,
             Exit(effect) => self.exit = effect,
             From(direction) => self.from = direction,
             To(direction) => self.to = direction,
             Centre => self.centre = !self.centre,
             Reverse => self.reverse = !self.reverse,
-            Messages => self.messages = self.messages.saturating_add_signed(delta as isize),
-            Lifetime => self.lifetime = cycle(self.lifetime, LIFETIMES.len()),
             Emotes => self.emotes = !self.emotes,
             Commands => self.commands = !self.commands,
             Bots => self.bots = !self.bots,
             Supporters => self.supporters_only = !self.supporters_only,
-            Platform => self.platform = cycle(self.platform, PLATFORMS.len()),
         }
         self.clean();
     }
