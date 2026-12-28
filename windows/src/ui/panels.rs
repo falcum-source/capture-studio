@@ -74,7 +74,7 @@ impl View<'_> {
         };
         self.title_button(&mut right, r.y, icon, PanelCommand(command));
         let primary = match panel {
-            Scenes if ui.live.is_none() => Some((Icon::Plus, Open(Page::AddScene))),
+            Scenes if ui.can_edit_sources() => Some((Icon::Plus, Open(Page::AddScene))),
             Sources if ui.can_edit_sources() => Some((Icon::Plus, Open(Page::AddSource))),
             Mixer if ui.doc.routing.apps_only => {
                 Some((Icon::Sliders, Action::Mixer(crate::editor::APP_MIXER)))

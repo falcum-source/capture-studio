@@ -200,7 +200,7 @@ impl View<'_> {
                     self.c.fill(rect(x, a + 46., w, 1.), BORDER);
                 }
                 let opts = ui.doc.audience_options();
-                let visible = opts.permitted(audience::simulcast(&ui.doc))
+                let visible = opts.permitted(ui.simulcast())
                     && (if alerts { opts.alerts } else { opts.chat });
                 let hint = if ui.live.is_some() && !desk.protected {
                     "Screen capture may include this window. Keep it off the captured display."
@@ -477,7 +477,7 @@ impl View<'_> {
                 }
                 let hint = if !ui.message.is_empty() {
                     ui.message.as_str()
-                } else if audience::simulcast(&ui.doc) && !opts.simulcast {
+                } else if ui.simulcast() && !opts.simulcast {
                     "Combined overlays are private during simulcasts."
                 } else {
                     "The example stays in the editor. Outputs sharing video get the same overlays."
@@ -1176,7 +1176,7 @@ impl View<'_> {
             "Auto follows the message order. Exit applies when a message times out or leaves a full overlay."
         } else if !ui.doc.audience_options().chat {
             "Add or show a Chat overlay under Sources to use this style."
-        } else if audience::simulcast(&ui.doc) && !ui.doc.audience.overlay.simulcast {
+        } else if ui.simulcast() && !ui.doc.audience.overlay.simulcast {
             "Combined overlays are private. See Filtering for simulcasts."
         } else {
             "Style changes apply to all chat overlays and save automatically."

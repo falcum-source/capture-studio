@@ -40,6 +40,7 @@ struct Change {
     scene: Arc<SceneSnapshot>,
     done: Sender<Result<(), Arc<SceneSnapshot>>>,
     plan: Plan,
+    cursor: bool,
     layers: Layers,
     switch: Option<Switch>,
 }
@@ -80,7 +81,6 @@ pub struct State {
     end: OnceLock<Instant>,
     pub temperature: AtomicI32,
     pub stats: Arc<Counters>,
-    replay: Arc<Counters>,
     meters: Mutex<Vec<Meter>>,
     audio_failed: AtomicBool,
     notes: Sender<String>,
@@ -94,6 +94,7 @@ pub struct Capture {
     pub notes: Receiver<String>,
     submitted: Arc<SceneSnapshot>,
     scene_result: Option<Receiver<Result<(), Arc<SceneSnapshot>>>>,
+    deferred_settings: bool,
     layers: Sender<Change>,
     pending: Receiver<Change>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -138,7 +139,6 @@ impl Capture {
             end: OnceLock::new(),
             temperature: AtomicI32::new(-1),
             stats: Arc::default(),
-            replay: Arc::default(),
             meters: Mutex::default(),
             audio_failed: AtomicBool::new(false),
             notes,
@@ -179,6 +179,7 @@ impl Capture {
                 notes: rx,
                 submitted,
                 scene_result: None,
+                deferred_settings: false,
                 layers,
                 pending,
                 worker: Some(worker),
@@ -207,6 +208,29 @@ impl Capture {
         }
         let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
         let doc = live.change(&editor.doc, mode, enabled)?;
+        self.request_change(editor, doc)
+    }
+
+    pub fn update_settings(&mut self, editor: &mut Editor) -> Result<(), String> {
+        let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
+        let plan = live.settings(&editor.doc)?;
+        if !live.subscriptions_changed(&plan) {
+            return Ok(());
+        }
+        if live.changing || live.stopping {
+            return Err("Settings saved. Output change in progress.".into());
+        }
+        // A single Save can change both cursor visibility and the replay
+        // encoder. Wait for the scene before replacing its output groups.
+        self.deferred_settings = self.scene_result.is_some();
+        if self.deferred_settings {
+            return Ok(());
+        }
+        self.request_change(editor, plan)
+    }
+
+    fn request_change(&mut self, editor: &mut Editor, doc: Studio) -> Result<(), String> {
+        let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
         let next = doc.groups();
         let layers = if Group::same_video_outputs(&live.groups, &next) {
             None
@@ -244,6 +268,7 @@ impl Capture {
         };
         self.scene_result = None;
         if let Err(previous) = result {
+            self.deferred_settings = false;
             self.submitted = previous;
             self.submitted.restore(ui);
             ui.notice(
@@ -251,6 +276,11 @@ impl Capture {
                 true,
             );
             return true;
+        }
+        if std::mem::take(&mut self.deferred_settings) {
+            if let Err(message) = self.update_settings(ui) {
+                ui.notice(&message, true);
+            }
         }
         false
     }
@@ -278,6 +308,7 @@ impl Capture {
                     scene: scene.clone(),
                     done,
                     plan,
+                    cursor: ui.doc.cursor,
                     layers: next,
                     switch,
                 })
@@ -310,7 +341,7 @@ impl Capture {
         }
     }
     pub fn save(&self) -> Result<(), &'static str> {
-        let s = &self.state.replay;
+        let s = self.active.replay.as_ref().ok_or("Replay is off.")?;
         if s.failed.load(Relaxed) {
             return Err("Check space in the recording folder.");
         }
@@ -364,7 +395,8 @@ impl Capture {
                 .filter(|s| s.failed.load(Relaxed))
                 .count()
         });
-        let replay = &self.state.replay;
+        let empty = Counters::default();
+        let replay = self.active.replay.as_deref().unwrap_or(&empty);
         live.replay_failed = replay.failed.load(Relaxed) || replay.replay_failed.load(Relaxed);
         live.audio_failed = self.state.audio_failed.load(Relaxed);
         live.buffered = replay.buffered.load(Relaxed);
@@ -470,7 +502,6 @@ impl Drop for Capture {
 }
 
 struct Workers {
-    dir: PathBuf,
     active: Active,
     banners: Option<Banners>,
     state: Arc<State>,
@@ -579,7 +610,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         .ok_or("Choose a recording or stream output.")?;
     // Drop video senders before joining sinks, including on early returns.
     let mut workers = Workers {
-        dir,
         active: Active::default(),
         banners: None,
         state: state.clone(),
@@ -602,31 +632,37 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     )?;
     drop(initial);
     let _ = state.encoder.set(card.name.clone());
-    let cursor = if doc.cursor {
-        crate::screen::CursorMode::Record
-    } else {
-        crate::screen::CursorMode::Hidden
+    let cursor_mode = |visible: bool| {
+        if visible {
+            crate::screen::CursorMode::Record
+        } else {
+            crate::screen::CursorMode::Hidden
+        }
     };
+    let mut cursor = cursor_mode(doc.cursor);
     let audio_pid = plan.audio_pid(doc);
     let mut tracks: Vec<Track<Option<Screen>>> = vec![];
-    let sync =
-        |plan: Plan, tracks: &mut Vec<Track<Option<Screen>>>, pace, switch: Option<&mut Switch>| {
-            if !plan.missing.is_empty() {
+    let sync = |plan: Plan,
+                tracks: &mut Vec<Track<Option<Screen>>>,
+                pace,
+                cursor,
+                switch: Option<&mut Switch>| {
+        if !plan.missing.is_empty() {
+            let _ = state
+                .notes
+                .try_send("A source needs reconnecting. Its layer is blank.".into());
+        }
+        plan.reconcile(tracks, switch, |target| {
+            let input = Screen::open(&card.device, target, pace, cursor, None);
+            if input.is_err() {
                 let _ = state
                     .notes
-                    .try_send("A source needs reconnecting. Its layer is blank.".into());
+                    .try_send(format!("Cannot open {}. Its layer is blank.", target.name));
             }
-            plan.reconcile(tracks, switch, |target| {
-                let input = Screen::open(&card.device, target, pace, cursor, None);
-                if input.is_err() {
-                    let _ = state
-                        .notes
-                        .try_send(format!("Cannot open {}. Its layer is blank.", target.name));
-                }
-                input.ok()
-            });
-        };
-    sync(plan, &mut tracks, fps, None);
+            input.ok()
+        });
+    };
+    sync(plan, &mut tracks, fps, cursor, None);
     // Let devices warm up together before the first encoded frame. A slow
     // input may still join an otherwise ready scene after the grace period.
     let recovering = |tracks: &[Track<Option<Screen>>]| {
@@ -661,7 +697,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         thread::sleep(Duration::from_millis(10));
     }
     let _ = state.preview.device.set(card.device.clone());
-    workers.replay(doc, &groups, &mut videos)?;
     let queues = workers.stage(doc, &active, &groups, prepared)?;
     workers.connect(doc, active, &mut videos, queues);
     let clock = Instant::now();
@@ -708,6 +743,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         if let Ok(Change {
             scene: next,
             done,
+            cursor: visible,
             plan,
             layers,
             mut switch,
@@ -727,7 +763,15 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             // Reopen disconnected readers on the next scene edit, retaining
             // every healthy reader (including shared cameras).
             tracks.retain(|t| t.value.is_some());
-            sync(plan, &mut tracks, last_pace, switch.as_mut());
+            if cursor != cursor_mode(visible) {
+                cursor = cursor_mode(visible);
+                // Only display and window capture readers use this setting.
+                tracks.retain(|t| {
+                    t.target.kind().video_device()
+                        || t.target.kind() == capture_studio::editor::SourceList::Browser
+                });
+            }
+            sync(plan, &mut tracks, last_pace, cursor, switch.as_mut());
             for ((video, layer), views) in videos.iter_mut().zip(layers).zip(prepared) {
                 video.apply_scene(layer, views);
             }

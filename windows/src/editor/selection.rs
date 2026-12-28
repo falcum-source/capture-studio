@@ -110,6 +110,13 @@ impl Editor {
 
     pub(super) fn canvas_quality(&self) -> crate::studio::Quality {
         let side = self.side;
+        if let Some(group) = self.live.as_ref().and_then(|live| {
+            live.groups
+                .iter()
+                .find(|g| (g.quality.width < g.quality.height) == (side == 1))
+        }) {
+            return group.quality;
+        }
         let mut profile = self
             .doc
             .outputs

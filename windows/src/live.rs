@@ -1,6 +1,6 @@
 //! Explicit local actions can never publish, even with saved stream keys.
 use crate::{
-    outputs::{Group, SLOTS},
+    outputs::{Group, Outputs, SLOTS},
     performance::Performance,
     rtmp::PublishError,
     studio::{Studio, SECONDS, SITES},
@@ -60,6 +60,12 @@ pub struct Live {
     pub buffer_only_start: bool,
     pub changing: bool,
     pub groups: Vec<Group>,
+    pub tier: usize,
+    pub simulcast: bool,
+    pub replay: usize,
+    // These are the connected endpoints and open file formats. Never
+    // reconstruct them from settings edited since this capture started.
+    current: Outputs,
 }
 impl Live {
     pub fn new(mode: Mode, plan: &Studio) -> Self {
@@ -87,6 +93,10 @@ impl Live {
             buffer_only_start: mode == Mode::Buffer,
             changing: false,
             groups: plan.groups(),
+            tier: plan.tier,
+            simulcast: crate::audience::simulcast(plan),
+            replay: plan.replay,
+            current: plan.outputs.clone(),
         }
     }
     pub fn active(&self, mode: Mode) -> bool {
@@ -126,10 +136,69 @@ impl Live {
         if !stream && !record && !self.buffer_only_start {
             return Err("Stop capture to finish the last output.");
         }
-        Mode::outputs(source, stream, record)
+        self.plan(source, stream, record, self.replay)
     }
+
+    fn plan(
+        &self,
+        source: &Studio,
+        stream: bool,
+        record: bool,
+        replay: usize,
+    ) -> Result<Studio, &'static str> {
+        let mut next = source.clone();
+        next.tier = self.tier;
+        next.replay = replay;
+        if self.full || self.replay != 0 {
+            next.outputs.pin_local(&self.current, self.full && record);
+        }
+        if self.active(Mode::Stream) {
+            next.outputs.streams.clone_from(&self.current.streams);
+        }
+        Mode::outputs(&next, stream, record)
+    }
+
+    /// Reconfigure subscriptions without reconnecting publishers or reopening
+    /// files. A separate replay-only session always needs its last consumer.
+    pub fn settings(&self, source: &Studio) -> Result<Studio, &'static str> {
+        let replay = if self.mode == Mode::Buffer && source.replay == 0 {
+            self.replay
+        } else {
+            source.replay
+        };
+        let mut next = self.plan(source, self.active(Mode::Stream), self.full, replay)?;
+        next.outputs.record_track = source.outputs.record_track;
+        for (active, saved) in next.outputs.streams.iter_mut().zip(&source.outputs.streams) {
+            if active.enabled()
+                && active.site == saved.site
+                && active.key_id == saved.key_id
+                && active.server == saved.server
+                && active.vod_track().is_some() == saved.vod_track().is_some()
+            {
+                active.track = saved.track;
+                active.vod = saved.vod;
+            }
+        }
+        Ok(next)
+    }
+
+    pub fn subscriptions_changed(&self, plan: &Studio) -> bool {
+        self.replay != plan.replay
+            || self.current.record_track != plan.outputs.record_track
+            || self
+                .current
+                .streams
+                .iter()
+                .zip(&plan.outputs.streams)
+                .any(|(a, b)| (a.track, a.vod) != (b.track, b.vod))
+    }
+
     pub fn reconfigure(&mut self, plan: &Studio) {
         self.groups = plan.groups();
+        self.simulcast = crate::audience::simulcast(plan);
+        self.buffer_only_start &= plan.replay != 0;
+        self.current.clone_from(&plan.outputs);
+        self.replay = plan.replay;
         self.full = plan.full;
         self.outputs = plan.outputs.active().count();
         self.services = plan.outputs.streams.each_ref().map(|d| SITES[d.site]);

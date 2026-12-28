@@ -486,3 +486,69 @@ fn buffered_destinations_are_not_counted_as_live_until_connected() {
     live.update_outputs(&report);
     assert_eq!((live.connected, live.kbps, live.delay_left), (2, 18000, 0));
 }
+
+#[test]
+fn saving_settings_never_retargets_or_reformats_an_open_output() {
+    let mut doc = youtube();
+    doc.replay = 2;
+    let start = Mode::Stream.plan(&doc).unwrap();
+    let mut live = Live::new(Mode::Stream, &start);
+    live.started = true;
+    live.reconfigure(&live.change(&doc, Mode::Record, true).unwrap());
+    let groups = live.groups.clone();
+    doc.outputs.streams[0].site = 1;
+    doc.outputs.streams[0].delay_seconds = 30;
+    doc.outputs.streams[0].track = 3;
+    doc.outputs.streams[0].profile.lines = 720;
+    doc.outputs.record_track = 1;
+    doc.tier = 0;
+    doc.replay = 1;
+    let edit = live.settings(&doc).unwrap();
+    assert!(live.subscriptions_changed(&edit));
+    assert_eq!(edit.groups(), groups);
+    assert_eq!(edit.outputs.streams, start.outputs.streams);
+    assert_eq!(edit.outputs.record_track, 1);
+    live.reconfigure(&edit);
+    assert_eq!(live.replay, 1);
+    let local = live.change(&doc, Mode::Stream, false).unwrap();
+    assert_eq!(local.outputs.active().count(), 0);
+    assert_eq!(local.outputs.local(), start.outputs.local());
+    assert_eq!(local.groups()[0].quality, groups[0].quality);
+    live.reconfigure(&local);
+    let both = live.change(&doc, Mode::Stream, true).unwrap();
+    assert_eq!(both.outputs.streams, doc.outputs.streams);
+    assert_eq!(both.outputs.local(), start.outputs.local());
+    assert_eq!(both.groups().len(), 2);
+}
+
+#[test]
+fn changing_replay_and_audio_does_not_start_a_saved_destination() {
+    let mut doc = youtube();
+    let mut live = Live::new(Mode::Record, &Mode::Record.plan(&doc).unwrap());
+    live.started = true;
+    let q = live.groups[0].quality;
+    for replay in [1, 3, 0] {
+        doc.replay = replay;
+        doc.outputs.record_track = 2;
+        let next = live.settings(&doc).unwrap();
+        assert_eq!(next.outputs.active().count(), 0);
+        assert_eq!(next.audio_track_mask(), 4);
+        live.reconfigure(&next);
+        assert_eq!(live.replay, replay);
+        assert!(live.full);
+        assert_eq!(live.groups[0].quality, q);
+    }
+    doc.replay = 2;
+    let mut buffer = Live::new(Mode::Buffer, &Mode::Buffer.plan(&doc).unwrap());
+    doc.replay = 0;
+    assert_eq!(buffer.settings(&doc).unwrap().replay, 2);
+    buffer.started = true;
+    doc.outputs.files = RecordingSet::BothCanvases;
+    let both = buffer.change(&doc, Mode::Record, true).unwrap();
+    assert_eq!(both.groups().len(), 2);
+    buffer.reconfigure(&both);
+    buffer.reconfigure(&buffer.settings(&doc).unwrap());
+    assert_eq!(buffer.replay, 0);
+    assert!(!buffer.active(Mode::Buffer));
+    assert!(buffer.full);
+}

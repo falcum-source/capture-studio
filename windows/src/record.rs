@@ -379,6 +379,9 @@ impl Recorder {
     ) -> io::Result<Self> {
         Self::open_codec(dir, full, seconds, q, Codec::H264, stats, notes)
     }
+    pub fn check_replay_space(dir: &Path, q: Quality, seconds: u32) -> io::Result<()> {
+        check_space(dir, reserve(q, seconds))
+    }
     /// The caller supplies the encoder's codec. Both the temporary fragment
     /// header and final file index must describe those exact packets.
     pub fn open_codec(
@@ -410,6 +413,7 @@ impl Recorder {
         } else {
             None
         };
+        stats.replay_seconds.store(seconds.into(), Relaxed);
         let ring = (seconds > 0).then(|| Ring {
             open: None,
             span: seconds as u64 * 1_000_000,
@@ -504,6 +508,13 @@ impl Recorder {
         Ok(())
     }
     fn buffer(&mut self, key: bool, ts: u64, h: &[u8; mp4::HEADER], data: &[u8]) -> io::Result<()> {
+        if let Some(r) = &mut self.ring {
+            let span = self.stats.replay_seconds.load(Relaxed) * 1_000_000;
+            if span != r.span {
+                r.span = span;
+                r.trim(ts);
+            }
+        }
         if key {
             let save = self.stats.save.swap(false, Relaxed);
             if self

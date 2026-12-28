@@ -164,7 +164,7 @@ impl View<'_> {
         }
     }
     fn capture_bar(&mut self, ui: &Editor, live: &crate::live::Live, b: Rect) {
-        let bar = rect(b.x, b.y, b.w, MENU_HEIGHT);
+        let bar = rect(b.x, b.y + MENU_HEIGHT, b.w, MENU_HEIGHT);
         self.c.fill(bar, RAIL);
         let y = bar.cy();
         let recording = live.active(Mode::Record);
@@ -175,9 +175,9 @@ impl View<'_> {
         } else {
             Icon::Replay
         };
-        self.c.icon(icon, 99., y, 14., RED);
+        self.c.icon(icon, 17., y, 14., RED);
         let state = format!("{}   {}", live.label(), live.elapsed());
-        self.c.text(114., y, &state, 13., true, WHITE);
+        self.c.text(32., y, &state, 13., true, WHITE);
         let rate = if live.outputs > 0 { "Upload" } else { "Video" };
         let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
         if live.outputs > 0 {
@@ -201,16 +201,16 @@ impl View<'_> {
                 info.push_str("    ·    Recording");
             }
         }
-        if ui.doc.replay > 0 && !live.replay_failed {
+        if live.replay > 0 && !live.replay_failed {
             info.push_str(&format!("    ·    Replay  {} s", live.buffered));
         }
-        let x = 140. + self.c.measure(&state, 13., true);
+        let x = 58. + self.c.measure(&state, 13., true);
         let mut right = bar.r() - 12.;
         if live.active(Mode::Stream) {
             // Keep the private feed reachable even if the user closed Controls.
             let private = ui.doc.audience_options().chat
                 && !ui.doc.audience.overlay.simulcast
-                && crate::audience::simulcast(&ui.doc);
+                && ui.simulcast();
             right -= 76.;
             self.button(
                 rect(right, bar.y + 2., 76., bar.h - 4.),
@@ -535,11 +535,7 @@ impl View<'_> {
                 17.,
                 if selected { ACCENT } else { MUTED },
             );
-            let editable = if scenes {
-                ui.live.is_none()
-            } else {
-                ui.can_edit_sources()
-            };
+            let editable = ui.can_edit_sources();
             let reserve = if scenes || !editable { 35. } else { 95. };
             let mut start = row.x + 37.;
             if !scenes && doc.vertical && layers[i].linked() {
@@ -630,11 +626,7 @@ impl View<'_> {
                 );
             }
         }
-        if ui.can_edit_sources()
-            && (!scenes || ui.live.is_none())
-            && n < rows
-            && n < if scenes { MAX_SCENES } else { MAX_LAYERS }
-        {
+        if ui.can_edit_sources() && n < rows && n < if scenes { MAX_SCENES } else { MAX_LAYERS } {
             let area = row_at(n);
             let a = Action::Open(if scenes {
                 Page::AddScene
@@ -785,7 +777,7 @@ impl View<'_> {
                     stream,
                     false,
                 );
-            } else if live.is_none() {
+            } else if ui.can_edit_sources() {
                 self.button(
                     row(1.),
                     Some(Icon::Stream),
@@ -799,10 +791,10 @@ impl View<'_> {
             }
         }
         if let Some(live) = live {
-            if doc.replay == 0 || live.replay_failed || live.saving || live.buffered == 0 {
+            if live.replay == 0 || live.replay_failed || live.saving || live.buffered == 0 {
                 self.c.centre(
                     row(2.),
-                    if doc.replay == 0 {
+                    if live.replay == 0 {
                         "Replay off"
                     } else if live.replay_failed {
                         "Replay unavailable"
@@ -851,6 +843,8 @@ impl View<'_> {
             ("Stop all", Action::Stop)
         } else if live.is_some_and(|l| l.active(Mode::Buffer)) {
             ("Stop replay", Action::Stop)
+        } else if ui.can_edit_sources() {
+            ("Settings", Action::Open(Page::View))
         } else {
             ("Audio", Action::Open(Page::LiveAudio))
         };
@@ -879,7 +873,14 @@ impl View<'_> {
             MUTED,
         );
         self.c.fill(rect(273., y - 7., 1., 14.), BORDER);
-        self.c.text(289., y, TIERS[ui.doc.tier], 12.5, true, ACCENT);
+        self.c.text(
+            289.,
+            y,
+            TIERS[ui.live.as_ref().map_or(ui.doc.tier, |l| l.tier)],
+            12.5,
+            true,
+            ACCENT,
+        );
         self.button(
             rect(b.r() - 148., y - 14., 136., 28.),
             Some(Icon::Chart),
@@ -1102,12 +1103,10 @@ impl Editor {
             pressed: self.pressed.filter(|_| !editing),
         };
 
-        let bar = MENU_HEIGHT;
+        let mut bar = MENU_HEIGHT;
         if let Some(live) = &self.live {
             v.capture_bar(self, live, b);
-            if self.page == Page::Studio {
-                v.menu(self, b, None);
-            }
+            bar += MENU_HEIGHT;
         }
         self.panel_row = self.doc.panels.row(b);
         v.stage(
@@ -1156,9 +1155,7 @@ impl Editor {
             return;
         }
         if let Page::PreviewMenu(menu) = self.page {
-            if self.live.is_none() {
-                v.menu(self, b, None);
-            }
+            v.menu(self, b, None);
             v.hits.clear();
             v.hit(b, Action::Close);
             v.context_menu(self, menu, b);
@@ -1181,7 +1178,7 @@ impl Editor {
                 v.dialog(self, b);
             }
         }
-        if self.page == Page::Studio && self.live.is_none() {
+        if self.page == Page::Studio {
             v.menu(self, b, None);
         }
         v.choice_list(self);
@@ -1339,6 +1336,9 @@ impl View<'_> {
                 BORDER,
             );
             for (i, (label, page, icon)) in SETTINGS.into_iter().enumerate() {
+                if ui.live.is_some() && matches!(page, Updates | Obs(_)) {
+                    continue;
+                }
                 let r = rect(
                     dialog.x + 10.,
                     y + i as f32 * 36. + if i >= 8 { 10. } else { 0. },
@@ -1797,7 +1797,15 @@ impl View<'_> {
                             doc.tier,
                             Action::Tier,
                         );
-                        if ui.checking {
+                        if ui.live.is_some() {
+                            self.c.centre(
+                                mid(143., 32.),
+                                "Run the PC check after capture ends.",
+                                14.,
+                                false,
+                                MUTED,
+                            );
+                        } else if ui.checking {
                             self.c.centre(
                                 mid(105., 42.),
                                 "Checking your graphics card and video encoder…",
@@ -1965,7 +1973,7 @@ impl View<'_> {
                                 Action::Repair,
                                 false,
                             );
-                        } else {
+                        } else if ui.live.is_none() {
                             self.button(
                                 fix,
                                 Some(Icon::Clock),
@@ -2021,6 +2029,17 @@ impl View<'_> {
             }
             if ui.multistream() {
                 self.c.fill(rect(x, bottom - 5., width, 1.), BORDER);
+            }
+            if let Some(live) = &ui.live {
+                let info = match ui.page {
+                    Profile(_) | Output => "Formats and destinations apply next start.",
+                    Hardware => "PC mode applies next capture.",
+                    Replay if live.mode == Mode::Buffer => "Use Stop replay to end this buffer.",
+                    Audio if ui.audio_tab == 3 => "VOD on or off applies next stream.",
+                    _ => "",
+                };
+                self.c
+                    .fit_text(rect(x, bottom, width - 266., 42.), info, 12., false, MUTED);
             }
             self.button(
                 rect(right - 146., bottom, 146., 42.),

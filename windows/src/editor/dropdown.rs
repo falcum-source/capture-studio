@@ -113,7 +113,7 @@ impl Dropdown {
             return false;
         }
         match self {
-            Self::Scene => matches!(ui.page, Page::SceneKeys(_)) && ui.live.is_none(),
+            Self::Scene => matches!(ui.page, Page::SceneKeys(_)),
             Self::Duration | Self::Volume => ui.page == Page::Audience(Tab::Overlay),
             _ => ui.page == Page::Audience(Tab::ChatDesign),
         }

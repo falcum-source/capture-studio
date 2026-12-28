@@ -40,6 +40,7 @@ pub struct Counters {
     pub request_key: AtomicBool,
     pub save: AtomicBool,
     pub buffered: AtomicU64,
+    pub replay_seconds: AtomicU64,
     pub replay_failed: AtomicBool,
     pub exporting: AtomicBool,
     pub live: AtomicBool,
@@ -158,6 +159,13 @@ impl Fanout {
     pub fn remove(&mut self, stats: &Arc<Counters>) {
         self.sinks.retain(|s| !Arc::ptr_eq(&s.stats, stats));
     }
+    pub fn route(&mut self, stats: &Arc<Counters>, track: usize, vod: Option<usize>) {
+        if let Some(sink) = self.sinks.iter_mut().find(|s| Arc::ptr_eq(&s.stats, stats)) {
+            sink.track = track;
+            sink.vod = vod;
+        }
+    }
+
     pub fn all_failed(&self) -> bool {
         self.sinks.iter().all(|s| s.stats.failed.load(Relaxed))
     }

@@ -1123,3 +1123,33 @@ fn main_movie_preserves_1440p60_without_a_second_replay_ring() {
     assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "120");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn resizing_a_live_replay_keeps_buffered_video_and_trims_old_pieces() {
+    let dir = scratch("resize");
+    let (notes, _) = bounded(1);
+    let stats = Arc::<Counters>::default();
+    let mut r = Recorder::open(dir.clone(), false, 15, quality(), stats.clone(), notes).unwrap();
+    r.accept(Kind::Config, 0, 0, &[1, 2, 3]).unwrap();
+    for second in 0..45 {
+        if second == 12 || second == 42 {
+            stats.replay_seconds.store(30, Relaxed);
+        } else if second == 40 {
+            stats.replay_seconds.store(15, Relaxed);
+        }
+        r.accept(Kind::Key, second * 1_000_000, 1_000_000, &[1])
+            .unwrap();
+        let buffered = stats.buffered.load(Relaxed);
+        if second == 32 {
+            assert_eq!(buffered, 30);
+        }
+        if second == 41 {
+            assert_eq!(buffered, 15);
+        }
+        if second == 44 {
+            assert!((19..=22).contains(&buffered));
+        }
+    }
+    r.finish().unwrap();
+    fs::remove_dir(dir).unwrap();
+}

@@ -43,7 +43,7 @@ impl Application {
 }
 
 /// One lock-free snapshot per PCM block, shared by every process tree of an
-/// app. The order of the app list is fixed for the duration of a capture.
+/// app. Input changes replace the list on the sound thread.
 #[derive(Default)]
 pub struct AppLevels(std::sync::atomic::AtomicU64);
 

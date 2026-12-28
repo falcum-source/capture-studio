@@ -41,8 +41,8 @@ use windows::{
             HiDpi::*,
             Input::KeyboardAndMouse::*,
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-                NOTIFYICONDATAW,
+                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
             },
             WindowsAndMessaging::*,
         },
@@ -379,7 +379,7 @@ impl Window {
         }
         Ok(window)
     }
-    unsafe fn tray(&self, on: bool) {
+    unsafe fn tray(&self, action: NOTIFY_ICON_MESSAGE) {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.h,
@@ -389,7 +389,7 @@ impl Window {
             hIcon: HICON(GetClassLongPtrW(self.h, GCLP_HICON) as _),
             ..Default::default()
         };
-        let text = if self.ui.doc.replay > 0 {
+        let text = if self.ui.live.as_ref().is_some_and(|live| live.replay > 0) {
             "Capture Studio · Click to open · Right-click to save replay"
         } else {
             "Capture Studio · Click to open"
@@ -397,7 +397,7 @@ impl Window {
         for (c, v) in data.szTip.iter_mut().zip(text.encode_utf16()) {
             *c = v;
         }
-        let _ = Shell_NotifyIconW(if on { NIM_ADD } else { NIM_DELETE }, &data);
+        let _ = Shell_NotifyIconW(action, &data);
     }
     unsafe fn model(&mut self) {
         if !self.ui.doc.strong || self.downloading {
@@ -676,7 +676,7 @@ impl Window {
                 self.ui.live = Some(live);
                 self.sync_audience();
                 self.ui.open(Page::Studio);
-                self.tray(true);
+                self.tray(NIM_ADD);
                 self.timer(self.focused());
                 if self.ui.doc.strong {
                     self.model();
@@ -919,7 +919,9 @@ impl Window {
         }
         if let (Some(c), Some(live)) = (&mut self.capture, &mut self.ui.live) {
             let streaming = live.active(Mode::Stream);
+            let replay = live.replay != 0;
             c.update(live, &mut self.ui.performance);
+            let replay_changed = replay != (live.replay != 0);
             let audience_changed = streaming != live.active(Mode::Stream);
             if audience_changed {
                 self.ui.audience.use_board(c.board());
@@ -927,6 +929,9 @@ impl Window {
             self.monitor.sample(&mut self.ui.performance);
             if let Some(note) = c.notes.try_iter().last() {
                 self.ui.notice(&note, false);
+            }
+            if replay_changed {
+                self.tray(NIM_MODIFY);
             }
             if audience_changed {
                 self.sync_audience();
@@ -962,7 +967,7 @@ impl Window {
         self.close_preview();
         self.stop_meter();
         self.timer(false);
-        self.tray(false);
+        self.tray(NIM_DELETE);
         let result = c.join();
         if let Some(live) = &mut self.ui.live {
             c.update(live, &mut self.ui.performance);
@@ -971,7 +976,11 @@ impl Window {
         self.ui.performance.cpu = None;
         self.monitor = Default::default();
         let live = self.ui.live.take();
-        self.ui.open(Page::Studio);
+        // A remote disconnect can end capture while Settings owns input.
+        // Leave the draft and its window together until Save or Cancel.
+        if self.ui.draft.is_none() {
+            self.ui.open(Page::Studio);
+        }
         self.sync_audience();
         self.view_audience();
         match result {
@@ -993,7 +1002,7 @@ impl Window {
         self.redraw();
     }
     unsafe fn replay(&mut self) {
-        if self.ui.doc.replay == 0 || self.capture.is_none() {
+        if self.ui.live.as_ref().is_none_or(|live| live.replay == 0) || self.capture.is_none() {
             self.ui.notice(
                 "Start a capture with the replay buffer enabled first.",
                 true,
@@ -1262,7 +1271,7 @@ impl Window {
         let changed = !self
             .ui
             .doc
-            .visible_videos()
+            .videos_for_layout(self.ui.capture_vertical())
             .eq(self.preview_sources.iter().map(|(i, v)| (*i, v)));
         let feed = self.capture.as_ref().map(|c| &c.state.preview);
         if feed.is_some_and(|f| f.device.get().is_none()) {
@@ -1284,7 +1293,7 @@ impl Window {
             self.preview_sources = self
                 .ui
                 .doc
-                .visible_videos()
+                .videos_for_layout(self.ui.capture_vertical())
                 .map(|(i, v)| (i, v.clone()))
                 .collect();
         } else if self.preview.is_some() || self.ui.preview == Preview::Failed {
@@ -1440,7 +1449,7 @@ impl Window {
                 let visible = self
                     .ui
                     .doc
-                    .visible_videos()
+                    .videos_for_layout(self.ui.capture_vertical())
                     .any(|(_, v)| v.session.as_ref().is_some_and(|(id, _)| id == key));
                 view.sync(active, visible);
             }
@@ -1457,6 +1466,7 @@ impl Window {
                 preview.select(None);
             }
             self.preview_sources.clear();
+            self.sync_settings();
             self.persist();
             self.redraw();
             return true;
@@ -1501,7 +1511,7 @@ impl Window {
         if let Some(c) = &self.capture {
             c.audio(&self.ui.doc);
             if let Ok(mut options) = c.state.display.lock() {
-                *options = self.ui.doc.audience_settings();
+                *options = self.ui.doc.audience_for_layout(self.ui.capture_vertical());
             }
         }
         if write(&self.ui.doc).is_err() {
@@ -1559,11 +1569,50 @@ impl Window {
                 crate::secrets::remove(&old.credential(i));
             }
         }
-        let was_strong = self.ui.doc.strong;
-        self.ui.doc = self.ui.draft.take().unwrap();
+        let old = std::mem::replace(&mut self.ui.doc, self.ui.draft.take().unwrap());
         self.ui.open(Page::Studio);
         self.ui.notice("Settings saved", false);
-        if !was_strong && self.ui.doc.strong {
+        if self.capture.is_some() {
+            use capture_studio::sound::Routes;
+            let doc = &self.ui.doc;
+            let routes = Routes::inputs_changed(&old, doc)
+                .then(|| Routes::from_studio(doc, self.plan().audio_pid(doc)));
+            let refresh = old.cursor != doc.cursor || old.vertical != doc.vertical;
+            let outputs_edited = old.outputs != doc.outputs
+                || old.tier != doc.tier
+                || self.pending.iter().any(|key| !key.is_empty());
+            let c = self.capture.as_mut().unwrap();
+            if let Some(routes) = routes {
+                let mut slot = c
+                    .state
+                    .control
+                    .routes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *slot = Some(routes);
+                c.audio(doc);
+            } else {
+                c.audio(doc);
+            }
+            if let Ok(mut options) = c.state.display.lock() {
+                *options = doc.audience_for_layout(self.ui.capture_vertical());
+            }
+            if outputs_edited {
+                self.ui.notice(
+                    "Saved. Open files and streams keep their current format and destination.",
+                    false,
+                );
+            }
+            if refresh {
+                self.persist_scene(None, true);
+            }
+            if let Err(message) = self.capture.as_mut().unwrap().update_settings(&mut self.ui) {
+                self.ui.notice(&message, true);
+            }
+
+            self.timer(self.focused());
+        }
+        if !old.strong && self.ui.doc.strong {
             self.model();
         }
     }
@@ -1576,7 +1625,7 @@ impl Window {
 
     fn plan(&self) -> Plan {
         let mut plan = Plan::default();
-        for (index, input) in self.ui.doc.visible_videos() {
+        for (index, input) in self.ui.doc.videos_for_layout(self.ui.capture_vertical()) {
             if let Some(target) = self.resolve(input) {
                 plan.targets.push((index, target));
             } else {
@@ -2722,7 +2771,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_DESTROY=>{with_window(|window|{
             window.finish_nudge();
-            events::close();window.stop_meter();window.close_preview();window.stop();window.tray(false);window.hotkeys.clear(h);
+            events::close();window.stop_meter();window.close_preview();window.stop();window.tray(NIM_DELETE);window.hotkeys.clear(h);
         });PostQuitMessage(0)},
         _=>return default_proc(h,msg,w,l),
     }

@@ -358,3 +358,48 @@ fn app_rows_edit_draft_then_work_live_without_changing_routing() {
     ui.render(&mut c);
     assert!(c.repaint_meter(7, 12000).is_none());
 }
+
+#[test]
+fn live_audio_edits_preserve_the_selected_app_and_only_reopen_changed_inputs() {
+    let mut doc = Studio::default();
+    doc.desktop_for_window = false;
+    let original = Routes::from_studio(&doc, 123);
+    doc.routing.microphone = 2;
+    let mut mix = Routes::from_studio(&doc, 456);
+    assert!(!mix.needs_new_readers(&original));
+    assert_eq!(mix.pid, 123);
+    doc.microphone = "new mic".into();
+    let mut mic = Routes::from_studio(&doc, 0);
+    assert!(mic.needs_new_readers(&original));
+    assert!(mic.selected_app);
+    assert_eq!(mic.pid, 123);
+    doc.desktop_for_window = true;
+    let mut desktop = Routes::from_studio(&doc, 456);
+    assert!(desktop.needs_new_readers(&mic));
+    assert!(!desktop.selected_app);
+    assert_eq!(desktop.pid, 0);
+}
+
+#[test]
+fn rerouting_a_running_subscription_keeps_the_video_and_other_consumers() {
+    use capture_studio::media::{Counters, Fanout, Kind};
+    use std::sync::{atomic::Ordering::Relaxed, Arc};
+    let mut queue = Fanout::new(4_000_000);
+    let movie = Arc::<Counters>::default();
+    let network = Arc::<Counters>::default();
+    movie.live.store(true, Relaxed);
+    network.live.store(true, Relaxed);
+    let disk = queue.add(movie.clone());
+    let stream = queue.add_routed(network, 0, None);
+    assert_eq!(queue.send(Kind::Key, 0, 33333, &[1]), 2);
+    assert_eq!(queue.audio(0, 0, &[2]), 2);
+    queue.route(&movie, 1, None);
+    assert_eq!(queue.audio(0, 21333, &[3]), 1);
+    assert_eq!(queue.audio(1, 21333, &[4]), 1);
+    assert_eq!(queue.send(Kind::Video, 33333, 33333, &[5]), 2);
+    assert_eq!(
+        disk.try_iter().map(|p| p.us).collect::<Vec<_>>(),
+        [0, 0, 21333, 33333]
+    );
+    assert_eq!(stream.try_iter().count(), 4);
+}
