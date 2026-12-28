@@ -167,6 +167,7 @@ fn main() {
         }
         if name == "simulation" {
             ui.action(Action::Simulate, "");
+            ui.simulation_tick(std::time::Instant::now() + std::time::Duration::from_millis(500));
             ui.preview = capture_studio::editor::Preview::Visible;
         }
         if matches!(name, "mic" | "devices") {

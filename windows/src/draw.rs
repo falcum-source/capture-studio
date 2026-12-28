@@ -196,7 +196,7 @@ impl Canvas {
             self.pixels.fill_rect(area, &paint, self.transform(), None);
         }
     }
-    fn shape(&self, r: Rect, radius: f32) -> Option<tiny_skia::Path> {
+    pub(crate) fn shape(&self, r: Rect, radius: f32) -> Option<tiny_skia::Path> {
         if r.w <= 0. || r.h <= 0. {
             return None;
         }

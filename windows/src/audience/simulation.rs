@@ -49,6 +49,7 @@ pub struct Simulation {
     settings: Settings,
     pub(crate) tiles: Tiles,
     renderer: super::chat::ChatRenderer,
+    alerts: super::AlertRenderer,
     last: Option<super::Display>,
     revision: u64,
     message: usize,
@@ -66,6 +67,7 @@ impl Simulation {
             settings,
             tiles: Tiles::default(),
             renderer: super::chat::ChatRenderer::samples(),
+            alerts: Default::default(),
             last: None,
             revision: 0,
             message: 0,
@@ -121,7 +123,9 @@ impl Simulation {
             return false;
         }
         self.tiles = match &display {
-            Some(d) => Tiles::render(d, self.art.as_ref(), &mut self.renderer),
+            Some(d) => {
+                Tiles::render_cached(d, self.art.as_ref(), &mut self.renderer, &mut self.alerts)
+            }
             None => Tiles::default(),
         };
         self.last = display;
@@ -228,6 +232,17 @@ mod tests {
         assert_eq!(event.kind, 9);
         let mut expected = ui.doc.audience.preview(9);
         expected.alert = Some(event.clone());
+        assert!(sim
+            .tiles
+            .alerts
+            .as_ref()
+            .unwrap()
+            .bitmap
+            .data()
+            .iter()
+            .all(|&b| b == 0));
+        assert!(ui.simulation_tick(now + Duration::from_millis(500)));
+        let sim = ui.simulation.as_ref().unwrap();
         assert_eq!(
             sim.tiles.alerts.as_ref().unwrap().bitmap.data(),
             super::super::paint(&expected).bitmap.data()

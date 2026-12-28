@@ -1,4 +1,4 @@
-# Capture Studio 0.1.43 for Windows
+# Capture Studio 0.1.44 for Windows
 
 - **Start streaming** leaves full recording off, including after an upgrade. Start and stop recording separately while live, or start a stream during a recording. **Stop all** ends both.
 - **Settings → Multistream** shows wide and vertical destinations together. Turn each channel on or off, click **Edit** to change video settings, or type the bitrate in kbps. The window expands when there’s room.
