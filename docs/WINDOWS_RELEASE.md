@@ -1,15 +1,13 @@
-# Capture Studio 0.1.18 for Windows
+# Capture Studio 0.1.19 for Windows
 
-Update checks now use the stable release download link so they can work even when GitHub limits API requests. The editor and **Add source** show the running version. The menu bar identifies backup copies.
+Try chat and alert overlays without connecting accounts or going live.
 
-**Add source** includes Display capture, Window capture, Device capture, Webcam, Browser, Picture, Text, Chat overlay and Alert overlay. You can move and resize sources or hold **Alt** while dragging a handle to crop them. This build also includes the recent mixer, preview, recording, transparency, Settings and display recovery fixes.
+1. Choose **Sources → +** and add a **Chat overlay**, an **Alert overlay** or both.
+2. Click **Simulate overlays** at the top right of the editor. Move, resize and crop the sources on either canvas while sample messages and alerts cycle.
+3. Choose **New message** or **Next alert** to advance immediately. To test a specific event, select it in **Alert designer** and click **Simulate on canvas**.
 
-**Add source** now keeps the other inputs in your scene. Add a Cam Link or webcam over a display, combine windows and browser pages, or remove the display entirely. Move, crop, resize, reorder and hide each layer independently. Both canvases, recordings, streams and replays use the scene layout.
+The Chat and Events windows label sample feeds as **Simulation**. Samples are silent and separate from real chat. Press **Esc** or **Stop simulation** to finish. Starting a recording, stream or replay buffer ends the simulation automatically.
 
-- Cameras now support native YUY2 and a second startup attempt for drivers that reject accelerated video processing. An unavailable camera leaves the other sources running. Use **⋯ → Retry preview** on the affected row.
-- Display and camera choices are saved. A visible webcam can turn on when you reopen its scene. Reconnect windows and browser pages with **⋯ → Change source** after restarting.
-- New scenes start empty. Existing scenes keep their display placement.
-
-Open **Settings → Updates → Get latest update** and choose **Install and restart** while idle. If an older version cannot check for updates, finish recording, close all copies, extract the Windows ZIP into a new folder and launch `capture-studio.exe` there. Update your shortcut to point to that copy.
+To update now, choose **Settings → Updates → Get latest update** and then **Install and restart** while idle.
 
 Windows x64, unsigned.

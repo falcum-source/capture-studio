@@ -181,6 +181,9 @@ pub enum Action {
     Move(usize, bool),
     Picture,
     AddFeed(Feed),
+    Simulate,
+    Sample(Feed),
+    StopSimulation,
     Duplicate,
     Delete,
     Scroll(bool, i32),
@@ -314,6 +317,7 @@ pub struct Editor {
     pub visibility: WindowVisibility,
     pub obs: crate::obs::Workspace,
     pub audience: crate::audience::Desk,
+    pub simulation: Option<crate::audience::Simulation>,
     pub updates: crate::updates::State,
     pub auto_updates: bool,
     pub microphones: Vec<(String, String)>,
@@ -405,6 +409,7 @@ impl Editor {
             peaks: [0, 0],
             testing_audio: false,
             audience: Default::default(),
+            simulation: None,
             pressed: None,
             marker_started: None,
             editing_video: None,
@@ -586,6 +591,9 @@ impl Editor {
         if !matches!(page, Page::Targets | Page::Browser) {
             self.editing_video = None;
         }
+        if !matches!(page, Page::Studio | Page::Menu(_) | Page::LayerOptions(_)) {
+            self.simulation = None;
+        }
         if page != Page::Targets {
             self.finding_sources = false;
             self.targets.clear();
@@ -686,6 +694,7 @@ impl Editor {
     }
     fn select_scene(&mut self, i: usize) {
         self.drag = None;
+        self.simulation = None;
         self.doc.active = i;
         self.selected = None;
         self.source_offset = 0;
@@ -778,7 +787,17 @@ impl Editor {
                     Effect::Redraw
                 })
             }
-            Start(mode) => return Effect::Start(mode),
+            Start(mode) => {
+                self.simulation = None;
+                return Effect::Start(mode);
+            }
+            Simulate => return self.simulate(std::time::Instant::now()),
+            Sample(feed) => return self.sample(feed, std::time::Instant::now()),
+            StopSimulation => {
+                self.simulation = None;
+                self.open(Page::Studio);
+                return Effect::Redraw;
+            }
             Stop => return Effect::Stop,
             SaveReplay => return Effect::SaveReplay,
             SaveReport => return Effect::SaveReport,
@@ -1019,6 +1038,7 @@ impl Editor {
             HideOnPrimary => doc.hide_on_primary = !doc.hide_on_primary,
             ToggleCursor => doc.cursor = !doc.cursor,
             TogglePreview => {
+                self.simulation = None;
                 if !draft {
                     self.preview = Preview::Paused;
                 }
@@ -1156,6 +1176,9 @@ impl Editor {
             }
             Visible(i) => {
                 let item = &mut doc.scene_mut().layers[i];
+                if matches!(item.source, Source::Audience(_)) {
+                    self.simulation = None;
+                }
                 item.visible = !item.visible;
             }
             Lock(i) => {
@@ -1405,6 +1428,14 @@ impl Editor {
             let frame = layer.positions[side].frame(stage, feed.aspect(), false);
             let area = frame.visible;
             if layer.visible {
+                if let Some(sim) = &self.simulation {
+                    if let Some(tile) = sim.tiles.get(feed) {
+                        let content = tile.content_frame(frame);
+                        c.image_region(&tile.bitmap, content.full, content.visible);
+                    }
+                    c.style = style;
+                    return frame;
+                }
                 let icon = if feed == Feed::Chat {
                     Icon::Chat
                 } else {

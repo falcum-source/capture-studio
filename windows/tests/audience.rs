@@ -328,3 +328,113 @@ fn live_chat_and_alerts_use_different_textures_and_canvas_positions() {
     let display = b.display(private, false, Instant::now()).unwrap();
     assert!(Tiles::new(&display, None).alerts.is_none());
 }
+
+#[test]
+fn simulation_controls_change_both_canvases_without_publishing_samples() {
+    use capture_studio::{
+        draw::{rect, Canvas},
+        editor::{Action, Artwork, Editor, Effect, Page as Screen},
+        live::{Live, Mode},
+        studio::{Feed, Studio},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    ui.doc.scene_mut().add_feed(Feed::Chat, 6);
+    ui.doc.scene_mut().add_feed(Feed::Alerts, 1);
+    let doc = serde_json::to_string(&ui.doc).unwrap();
+    let mut c = Canvas::new(920, 560, 1.);
+    let reachable = |ui: &Editor, a: Action| {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+        assert!(r.x >= 0. && r.r() <= 920.);
+    };
+    let draw = |ui: &Editor, side| {
+        let mut c = Canvas::new(520, 360, 1.);
+        for i in 0..2 {
+            ui.draw_layer(&mut c, rect(0., 0., 520., 360.), i, side);
+        }
+        c.pixels
+    };
+    let original = [draw(&ui, 0), draw(&ui, 1)];
+    ui.render(&mut c);
+    reachable(&ui, Action::Simulate);
+    ui.open(Screen::LayerOptions(0));
+    ui.render(&mut c);
+    reachable(&ui, Action::Simulate);
+    assert_eq!(ui.action(Action::Simulate, ""), Effect::Redraw);
+    assert_eq!(ui.page, Screen::Studio);
+    ui.render(&mut c);
+    reachable(&ui, Action::StopSimulation);
+    // Keep backup/version information visible even at minimum window width.
+    ui.auto_updates = false;
+    ui.render(&mut c);
+    assert!(ui.area(Action::StopSimulation).unwrap().r() < 790.);
+    assert!(ui.area(Action::Sample(Feed::Chat)).unwrap().x > 310.);
+    for feed in [Feed::Chat, Feed::Alerts] {
+        let a = Action::Sample(feed);
+        reachable(&ui, a);
+        let frame = ui.simulation_frame();
+        let before = [draw(&ui, 0), draw(&ui, 1)];
+        assert_eq!(ui.action(a, ""), Effect::Redraw);
+        assert_ne!(frame, ui.simulation_frame());
+        for side in 0..2 {
+            assert_ne!(original[side].data(), before[side].data());
+            assert_ne!(before[side].data(), draw(&ui, side).data());
+        }
+    }
+    for (w, h) in [(640, 360), (360, 640)] {
+        assert!(ui.overlay_at(w, h).unwrap().is_none());
+        let streaming = ui.artwork(w, h, true).unwrap();
+        assert!(matches!(
+            streaming.as_slice(),
+            [Artwork::Video(2, _), Artwork::Live(..), Artwork::Live(..)]
+        ));
+    }
+    assert_eq!(ui.audience.board.lock().unwrap().chat.len(), 0);
+    assert_eq!(ui.audience.board.lock().unwrap().alerts.len(), 0);
+    assert_eq!(serde_json::to_string(&ui.doc).unwrap(), doc);
+    ui.action(Action::StopSimulation, "");
+    assert_eq!(ui.simulation_frame(), 0);
+    assert_eq!(draw(&ui, 0).data(), original[0].data());
+    for mode in [Mode::Record, Mode::Buffer, Mode::Stream] {
+        ui.action(Action::Simulate, "");
+        assert!(ui.simulation.is_some());
+        assert_eq!(ui.action(Action::Start(mode), ""), Effect::Start(mode));
+        assert!(ui.simulation.is_none());
+        ui.live = Some(Live::new(mode, &ui.doc));
+        assert_eq!(ui.action(Action::Simulate, ""), Effect::None);
+        ui.live = None;
+    }
+}
+
+#[test]
+fn simulation_respects_hidden_layers_preview_and_disabled_rules() {
+    use capture_studio::{
+        editor::{Action, Editor, Page as Screen},
+        studio::{Feed, Studio},
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.action(Action::Simulate, "");
+    assert!(ui.simulation.is_none());
+    ui.doc.scene_mut().add_feed(Feed::Alerts, 1);
+    for rule in &mut ui.doc.audience.rules[1..] {
+        rule.disabled = true;
+    }
+    ui.action(Action::Simulate, "");
+    assert!(ui.simulation.is_none());
+    ui.doc.audience.rules[5].disabled = false;
+    ui.doc.preview = false;
+    ui.action(Action::Simulate, "");
+    assert!(ui.simulation.is_none());
+    ui.doc.preview = true;
+    ui.action(Action::Simulate, "");
+    assert!(ui.simulation.is_some());
+    ui.action(Action::Visible(0), "");
+    assert!(ui.simulation.is_none());
+    ui.action(Action::Simulate, "");
+    assert!(ui.simulation.is_none());
+    ui.action(Action::Visible(0), "");
+    ui.action(Action::Simulate, "");
+    ui.open(Screen::View);
+    assert!(ui.simulation.is_none());
+}
