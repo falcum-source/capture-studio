@@ -494,7 +494,18 @@ fn chat_role_data_drives_shine_without_colour_changes_to_the_message() {
         let eligible = matches!(badge, "subscriber" | "founder");
         assert_eq!(style.animated_name(&l), eligible);
         let lines = [std::sync::Arc::new(l)];
-        let mut frame = |phase| renderer.paint(&style, &lines, chat::Motion { phase, entry: 4 });
+        let mut frame = |phase: u64| {
+            renderer.paint(
+                &style,
+                &lines,
+                chat::Motion::at(
+                    &style,
+                    &lines,
+                    Duration::from_millis(phase * 25),
+                    Duration::from_secs(1),
+                ),
+            )
+        };
         let first = frame(0);
         let later = frame(40);
         assert_eq!(first.data() != later.data(), eligible);
@@ -753,7 +764,18 @@ fn every_effect_animates_without_an_outline_or_changes_to_badge_and_message_pixe
             ..Default::default()
         };
         assert_eq!(style.name_paint(&lines[0]), Some(paint));
-        let mut frame = |phase| renderer.paint(&style, &lines, Motion { phase, entry: 4 });
+        let mut frame = |phase: u64| {
+            renderer.paint(
+                &style,
+                &lines,
+                Motion::at(
+                    &style,
+                    &lines,
+                    Duration::from_millis(phase * 25),
+                    Duration::from_secs(1),
+                ),
+            )
+        };
         let first = frame(0);
         let second = frame(37);
         assert_ne!(first.data(), second.data(), "{label}");
@@ -802,12 +824,21 @@ fn glow_modes_add_soft_colour_behind_names_without_affecting_layout_or_regular_v
         shadow: 0,
         ..Default::default()
     };
-    let mut frame = |glow, phase, lines: &[std::sync::Arc<Line>]| {
+    let mut frame = |glow, phase: u64, lines: &[std::sync::Arc<Line>]| {
         let style = ChatStyle {
             glow,
             ..base.clone()
         };
-        renderer.paint(&style, lines, Motion { phase, entry: 4 })
+        renderer.paint(
+            &style,
+            lines,
+            Motion::at(
+                &style,
+                lines,
+                Duration::from_millis(phase * 25),
+                Duration::from_secs(1),
+            ),
+        )
     };
     let off = frame(0, 0, &lines);
     let alpha = |im: &tiny_skia::Pixmap| {
@@ -875,4 +906,142 @@ fn full_gallery_expands_on_upgrade_and_custom_selections_survive() {
         serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
     reload.clean();
     assert_eq!(custom, reload);
+}
+
+#[test]
+fn names_follow_sixty_hz_without_speed_changes_or_backlog() {
+    let Event::Message(l) = viewer("subscriber", "Hello") else {
+        panic!()
+    };
+    let lines = [std::sync::Arc::new(l)];
+    for speed in 1..=4 {
+        let s = chat::ChatStyle {
+            speed,
+            ..Default::default()
+        };
+        let sample = |elapsed| chat::Motion::at(&s, &lines, elapsed, Duration::from_secs(1));
+        for fps in [30, 60] {
+            let mut last = None;
+            for step in 0..fps {
+                let elapsed = Duration::from_secs_f64(step as f64 / fps as f64);
+                let motion = sample(elapsed);
+                assert_ne!(last, Some(motion));
+                assert_eq!(motion.phase, elapsed.as_micros() as u32 * speed as u32);
+                last = Some(motion);
+            }
+        }
+        let after_stall = Duration::from_micros(1_234_567);
+        assert_eq!(
+            sample(after_stall),
+            sample(after_stall + Duration::from_secs(5))
+        );
+    }
+}
+
+#[test]
+fn arrivals_are_smooth_in_both_directions_and_settle_in_two_hundred_ms() {
+    let Event::Message(l) = viewer("moderator", "Testing entry") else {
+        panic!()
+    };
+    let lines = [std::sync::Arc::new(l)];
+    let mut renderer = chat::ChatRenderer::default();
+    for reverse in [false, true] {
+        let style = chat::ChatStyle {
+            reverse,
+            ..Default::default()
+        };
+        let mut last = None;
+        for frame in 0..=13 {
+            let t = Duration::from_secs_f64(frame as f64 / 60.);
+            let motion = chat::Motion::at(&style, &lines, t, t);
+            assert_eq!(motion.active(&style, &lines), frame < 12);
+            let image = renderer.paint(&style, &lines, motion);
+            if let Some(previous) = last {
+                assert_eq!(previous == image, frame > 12);
+            }
+            last = Some(image);
+        }
+    }
+}
+
+#[test]
+fn cached_messages_match_fresh_render_after_new_lines_and_removals() {
+    let mut renderer = chat::ChatRenderer::default();
+    let mut lines = vec![];
+    for i in 0..6 {
+        let Event::Message(mut l) = viewer("subscriber", &"Test the wrap ".repeat(i + 1)) else {
+            panic!()
+        };
+        l.name = format!("Viewer{i}");
+        lines.push(std::sync::Arc::new(l));
+    }
+    for (reverse, scale) in [(true, 100), (false, 150), (false, 10)] {
+        let style = chat::ChatStyle {
+            reverse,
+            scale,
+            shadow: 0,
+            ..Default::default()
+        };
+        for subset in [
+            &lines[1..3],
+            &lines[0..4],
+            &lines[2..6],
+            &lines[1..],
+            &lines[4..5],
+        ] {
+            let motion = chat::Motion::at(
+                &style,
+                subset,
+                Duration::from_millis(327),
+                Duration::from_secs(1),
+            );
+            let warm = renderer.paint(&style, subset, motion);
+            let fresh = chat::ChatRenderer::default().paint(&style, subset, motion);
+            assert!(warm.data() == fresh.data());
+            assert!(warm.height() <= chat::HEIGHT);
+            assert!(warm
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[..3].iter().all(|&c| c <= px[3])));
+        }
+    }
+}
+
+#[test]
+fn designer_animation_is_confined_to_its_dirty_rectangle_and_sleeps_for_static_names() {
+    use capture_studio::{
+        draw::Canvas,
+        editor::{Editor, Page},
+        studio::Studio,
+    };
+    let mut ui = Editor::new(Studio::default());
+    ui.open(Page::Audience(Tab::ChatDesign));
+    let mut canvas = Canvas::new(1211, 769, 1.25);
+    for section in [2, 3] {
+        ui.audience.chat_section = section;
+        ui.render(&mut canvas);
+        let mut preview = ui.audience.chat_preview.borrow_mut();
+        assert!(preview.animated());
+        // Simulate a desktop backing store after the full paint.
+        canvas.pixels.data_mut().fill(0);
+        let [l, t, r, b] = preview
+            .refresh(&mut canvas, &ui.doc.audience.chat_style)
+            .unwrap();
+        assert!(r - l < canvas.pixels.width() && b - t < canvas.pixels.height());
+        let w = canvas.pixels.width();
+        for (i, p) in canvas.pixels.data().as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            if (l..r).contains(&x) && (t..b).contains(&y) {
+                assert_ne!(p[3], 0);
+            } else {
+                assert_eq!(*p, [0; 4]);
+            }
+        }
+    }
+    ui.audience.chat_section = 2;
+    ui.doc.audience.chat_style.effect = 0;
+    ui.render(&mut canvas);
+    assert!(!ui.audience.chat_preview.borrow().animated());
 }

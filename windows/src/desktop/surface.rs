@@ -91,8 +91,55 @@ pub(super) unsafe fn configure(h: HWND, mode: Backdrop) -> Backdrop {
     }
 }
 
-/// Draw only changed strips. Reuse the window's rasterized background and a
-/// single packed upload buffer for both channels, without touching video.
+// Update the window from just the dirty part of its backing pixels. Other
+// regions may already be in BGRA or punched out for DirectComposition.
+pub(super) fn bgra(canvas: &mut Canvas, [l, t, r, b]: [u32; 4]) {
+    let stride = canvas.pixels.width() as usize * 4;
+    for y in t..b {
+        let start = y as usize * stride + l as usize * 4;
+        for pixel in canvas.pixels.data_mut()[start..start + (r - l) as usize * 4]
+            .as_chunks_mut::<4>()
+            .0
+        {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
+pub(super) unsafe fn region(
+    hwnd: HWND,
+    canvas: &Canvas,
+    [l, t, r, b]: [u32; 4],
+    pixels: &mut Vec<u8>,
+    composed: bool,
+) -> bool {
+    let bounds = RECT {
+        left: l as i32,
+        top: t as i32,
+        right: r as i32,
+        bottom: b as i32,
+    };
+    let stride = canvas.pixels.width() as usize * 4;
+    let width = (r - l) as usize * 4;
+    pixels.clear();
+    pixels.reserve(width * (b - t) as usize);
+    for y in t..b {
+        let pos = y as usize * stride + l as usize * 4;
+        pixels.extend_from_slice(&canvas.pixels.data()[pos..pos + width]);
+    }
+    let dc = GetDC(hwnd);
+    if dc.is_invalid() {
+        return false;
+    }
+    let ok = if composed {
+        present(dc, &bounds, pixels)
+    } else {
+        opaque(dc, &bounds, pixels)
+    };
+    ReleaseDC(hwnd, dc);
+    ok
+}
+
 pub(super) unsafe fn meters(
     hwnd: HWND,
     canvas: &mut Canvas,
@@ -100,40 +147,15 @@ pub(super) unsafe fn meters(
     pixels: &mut Vec<u8>,
     composed: bool,
 ) -> bool {
-    let dc = GetDC(hwnd);
-    if dc.is_invalid() {
-        return false;
-    }
-    let mut ok = true;
     for (i, peak) in peaks.into_iter().enumerate() {
-        let Some([l, t, r, b]) = canvas.repaint_meter(i, peak) else {
-            continue;
-        };
-        let bounds = RECT {
-            left: l as i32,
-            top: t as i32,
-            right: r as i32,
-            bottom: b as i32,
-        };
-        let stride = canvas.pixels.width() as usize * 4;
-        let width = (r - l) as usize * 4;
-        pixels.clear();
-        pixels.reserve(width * (b - t) as usize);
-        for y in t..b {
-            let pos = y as usize * stride + l as usize * 4;
-            pixels.extend_from_slice(&canvas.pixels.data()[pos..pos + width]);
+        if let Some(bounds) = canvas.repaint_meter(i, peak) {
+            bgra(canvas, bounds);
+            if !region(hwnd, canvas, bounds, pixels, composed) {
+                return false;
+            }
         }
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        ok &= if composed {
-            present(dc, &bounds, pixels)
-        } else {
-            opaque(dc, &bounds, pixels)
-        };
     }
-    ReleaseDC(hwnd, dc);
-    ok
+    true
 }
 
 pub(super) unsafe fn opaque(dc: HDC, bounds: &RECT, pixels: &[u8]) -> bool {

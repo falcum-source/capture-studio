@@ -166,7 +166,6 @@ unsafe fn choose_obs(h: HWND, pick: Pick) -> Option<PathBuf> {
 
 thread_local! {static WINDOW:RefCell<Option<Window>>=const{RefCell::new(None)};}
 const CHAT_FILE: u32 = WM_APP + 17;
-const CHAT_TIMER: usize = 30;
 const SOURCE_SCROLL_TIMER: usize = 31;
 const MODAL_FRAME_TIMER: usize = 32;
 const BROWSER_READY: u32 = WM_APP + 16;
@@ -189,7 +188,6 @@ const REOPEN: usize = 24;
 const UPDATE_TIMER: usize = 25;
 const NAV_TIMER: usize = 26;
 const BROWSER_TIMER: usize = 28;
-const SIMULATION_TIMER: usize = 29;
 const PICK: u32 = WM_APP + 1;
 const FIELDS: [Field; 3] = [Field::Name, Field::Server, Field::Key];
 
@@ -218,7 +216,7 @@ struct Window {
     meter: Option<crate::audio::Meter>,
     meters_active: bool,
     previous_peaks: [u16; 2],
-    meter_pixels: Vec<u8>,
+    patch_pixels: Vec<u8>,
     ui: Editor,
     guests: audience::Guests,
     canvas: Option<Canvas>,
@@ -294,7 +292,7 @@ impl Window {
             meter: None,
             meters_active: false,
             previous_peaks: [0; 2],
-            meter_pixels: Vec::new(),
+            patch_pixels: Vec::new(),
             pending: Default::default(),
             hotkeys: Default::default(),
             probe: None,
@@ -550,7 +548,6 @@ impl Window {
     }
     unsafe fn end_simulation(&mut self) {
         self.ui.simulation = None;
-        let _ = KillTimer(self.h, SIMULATION_TIMER);
         events::clear_samples();
         self.redraw();
     }
@@ -654,6 +651,44 @@ impl Window {
             self.ui.notice("Could not start the audio meters.", true);
         }
     }
+    unsafe fn animate_designer(&mut self) {
+        if GetUpdateRect(self.h, None, false).as_bool() {
+            return;
+        }
+        let Some(c) = self.canvas.as_mut() else {
+            return;
+        };
+        let area = self
+            .ui
+            .audience
+            .chat_preview
+            .borrow_mut()
+            .refresh(c, &self.ui.doc.audience.chat_style);
+        let Some(bounds) = area else {
+            self.redraw();
+            return;
+        };
+        surface::bgra(c, bounds);
+        if self.ui.preview == Preview::Visible
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.chat_patch(c, bounds).is_err())
+        {
+            self.redraw();
+            return;
+        }
+        if !surface::region(
+            self.h,
+            c,
+            bounds,
+            &mut self.patch_pixels,
+            self.backdrop != Backdrop::Opaque,
+        ) {
+            self.redraw();
+        }
+    }
+
     unsafe fn meters(&mut self, missed: u64) {
         let peaks = if let Some(meter) = &mut self.meter {
             if let Some(ok) = meter.result() {
@@ -702,7 +737,7 @@ impl Window {
         };
         let Some(c) = canvas else { return };
         let composed = hwnd == self.h && self.backdrop != Backdrop::Opaque;
-        if !surface::meters(hwnd, c, self.ui.peaks, &mut self.meter_pixels, composed) {
+        if !surface::meters(hwnd, c, self.ui.peaks, &mut self.patch_pixels, composed) {
             self.redraw();
         }
     }
@@ -986,11 +1021,19 @@ impl Window {
         }
     }
     unsafe fn editor_frame(&mut self, nested: bool) {
+        let now = std::time::Instant::now();
+        let chat = events::animated_chat();
+        let designer = self.ui.page == Page::Audience(Tab::ChatDesign)
+            && !IsIconic(self.h).as_bool()
+            && self.ui.audience.chat_preview.borrow().animated();
+        let simulation =
+            self.ui.simulation.is_some() && self.capture.is_none() && !IsIconic(self.h).as_bool();
         let preview = self.preview.is_some() || self.ui.preview == Preview::Starting;
+        let visual = preview || designer || simulation || chat.is_some();
         // Windows pumps messages inside moves, resizes, menus and common dialogs.
         // A window timer wakes that loop even when the pointer stops. Retire it
         // as soon as our high-resolution loop takes over, including on cancel.
-        if nested && (preview || self.meters_active) {
+        if nested && (visual || self.meters_active) {
             if !self.modal_timer {
                 self.modal_timer =
                     SetTimer(self.h, MODAL_FRAME_TIMER, USER_TIMER_MINIMUM, None) != 0;
@@ -999,15 +1042,22 @@ impl Window {
             let _ = KillTimer(self.h, MODAL_FRAME_TIMER);
         }
         // Both loops and continuous drag messages share the same deadline.
-        if let Some(missed) =
-            self.frames
-                .take(std::time::Instant::now(), preview, self.meters_active)
-        {
+        if let Some(missed) = self.frames.take(now, visual, self.meters_active) {
+            // Submit the bars before polling potentially slow video sources.
             if self.meters_active {
                 self.meters(missed);
             }
             if preview {
                 self.preview_tick(missed);
+            }
+            if simulation && self.ui.simulation_tick(now) {
+                self.redraw();
+            }
+            if designer {
+                self.animate_designer();
+            }
+            if let Some(h) = chat {
+                let _ = InvalidateRect(h, None, false);
             }
         }
     }
@@ -1462,13 +1512,6 @@ impl Window {
         let effect = self.ui.action(a, &input);
         if simulating && self.ui.simulation.is_none() {
             self.end_simulation();
-        } else if !simulating
-            && self.ui.simulation.is_some()
-            && SetTimer(self.h, SIMULATION_TIMER, 50, None) == 0
-        {
-            self.end_simulation();
-            self.ui
-                .notice("Could not start the simulation timer.", true);
         }
         match effect {
             Effect::TestLevels => {
@@ -1647,7 +1690,6 @@ impl Window {
             }
         }
         if old_page == Page::Audience(Tab::ChatDesign) && old_page != self.ui.page {
-            let _ = KillTimer(self.h, CHAT_TIMER);
             self.ui.audience.chat_preview.take();
             self.set(Field::Server, &self.ui.edit_value(Field::Server));
         }
@@ -1699,9 +1741,6 @@ impl Window {
         }
         if self.ui.page == Page::Audience(Tab::ChatDesign) {
             use capture_studio::audience::Command;
-            if old_page != self.ui.page {
-                SetTimer(self.h, CHAT_TIMER, 70, None);
-            }
             if old_page != self.ui.page
                 || matches!(
                     a,
@@ -2094,24 +2133,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 window.redraw();
             }
         }),
-        WM_TIMER if w.0==CHAT_TIMER=>with_window(|window|{
-            if window.ui.page!=Page::Audience(Tab::ChatDesign) {
-                let _=KillTimer(h,CHAT_TIMER);
-            } else if GetForegroundWindow()==h {
-                let style = &window.ui.doc.audience.chat_style;
-                if window.ui.audience.chat_section == 3 || (style.names && style.effect != 0 && style.paints != 0) {
-                    window.redraw();
-                }
-            }
-        }),
         WM_TIMER if w.0==BROWSER_TIMER=>with_window(|window|window.browser_timeout()),
-        WM_TIMER if w.0==SIMULATION_TIMER=>with_window(|window|{
-            if window.ui.simulation.is_none() || window.capture.is_some() {
-                window.end_simulation();
-            } else if !IsIconic(h).as_bool() && window.ui.simulation_tick(std::time::Instant::now()) {
-                window.redraw();
-            }
-        }),
         WM_TIMER if w.0==NAV_TIMER=>with_window(|window|{
             if window.ui.draft.is_none() || window.ui.marker_started.is_none_or(|t|t.elapsed().as_millis()>=120) {
                 let _=KillTimer(h,NAV_TIMER);
