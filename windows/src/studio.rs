@@ -1,0 +1,536 @@
+use crate::outputs::Outputs;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const SITES: [&str; 4] = ["Record only", "Twitch", "YouTube", "Custom"];
+pub const TIERS: [&str; 3] = ["Potato", "Normal", "Strong"];
+pub const SECONDS: [u32; 8] = [0, 15, 30, 60, 120, 180, 300, 600];
+pub const TIMES: [&str; 8] = [
+    "Off", "15 s", "30 s", "60 s", "2 min", "3 min", "5 min", "10 min",
+];
+pub const LIMIT: [usize; 3] = [3, 5, 7];
+pub const MAX_SCENES: usize = 48;
+pub const MAX_OVERLAYS: usize = 8;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Source {
+    Text(String),
+    Picture(PathBuf),
+    Audience(Feed),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Feed {
+    Chat,
+    Alerts,
+}
+impl Feed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat overlay",
+            Self::Alerts => "Alert overlay",
+        }
+    }
+    pub fn aspect(self) -> f32 {
+        // Reserve three lines of chat so messages grow inside a stable frame.
+        match self {
+            Self::Chat => 600. / 120.,
+            Self::Alerts => 600. / 80.,
+        }
+    }
+    pub fn layer(self, anchor: usize) -> Layer {
+        let positions = [(0.41, 16. / 9.), (0.9, 9. / 16.)].map(|(width, ratio)| {
+            let x = match anchor % 3 {
+                0 => 0.025,
+                2 => 0.975 - width,
+                _ => (1. - width) / 2.,
+            };
+            let h = width * ratio / self.aspect();
+            let y = match anchor / 3 {
+                0 => 0.04,
+                1 => (1. - h) / 2.,
+                _ => 0.96 - h,
+            };
+            Placement {
+                x,
+                y,
+                width,
+                crop: Crop::default(),
+            }
+        });
+        Layer {
+            source: Source::Audience(self),
+            visible: true,
+            locked: false,
+            positions,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Layer {
+    pub source: Source,
+    pub visible: bool,
+    pub locked: bool,
+    // Separate normalised positions, one shared source. The wide layout is always present.
+    pub positions: [Placement; 2],
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Placement {
+    // Position of the visible top left and width of the uncropped source.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    #[serde(default)]
+    pub crop: Crop,
+}
+
+/// Fractions of the original source, independent of preview and output resolution.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+impl Layer {
+    pub fn name(&self) -> &str {
+        match &self.source {
+            Source::Text(text) => text,
+            Source::Audience(feed) => feed.label(),
+            Source::Picture(path) => path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Picture"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scene {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs: Option<crate::obs::Link>,
+    #[serde(default)]
+    pub shortcut: Option<crate::keys::Binding>,
+    #[serde(default)]
+    pub icon: usize,
+    pub name: String,
+    /// None keeps the original centred fit as the captured window changes size.
+    #[serde(default)]
+    pub capture: [Option<Placement>; 2],
+    /// Frontmost first. The selected video source is always the base layer.
+    pub layers: Vec<Layer>,
+}
+impl Scene {
+    pub fn has_feed(&self, feed: Feed) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source == Source::Audience(feed))
+    }
+    pub fn add_feed(&mut self, feed: Feed, anchor: usize) -> bool {
+        if self.layers.len() >= MAX_OVERLAYS || self.has_feed(feed) {
+            return false;
+        }
+        self.layers.insert(0, feed.layer(anchor));
+        true
+    }
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            obs: None,
+            shortcut: None,
+            icon: 0,
+            capture: [None; 2],
+            layers: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quality {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate: u32,
+    pub audio: u32,
+}
+impl Quality {
+    pub fn rate(&self) -> String {
+        format!("{} Mbps", self.bitrate as f32 / 1e6)
+    }
+}
+
+pub const ACCENTS: [u32; 6] = [0xc9f569, 0x70e2c2, 0x88d7ff, 0xc3acff, 0xff9fbb, 0xffc478];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub accent: usize,
+    pub font: usize,
+    pub scale: u8,
+    pub darkness: u8,
+    #[serde(alias = "glass")]
+    pub transparency: u8,
+    pub frosted: bool,
+    // Legacy "rounded" was on even for untouched profiles. Start the new
+    // desktop controls square on upgrade, including those profiles.
+    pub rounded_controls: bool,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            accent: 0,
+            font: 0,
+            scale: 100,
+            darkness: 0,
+            transparency: 0,
+            frosted: false,
+            rounded_controls: false,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Backdrop {
+    #[default]
+    Opaque,
+    Clear,
+    Acrylic,
+}
+impl Backdrop {
+    pub fn for_window(self, active: bool) -> Self {
+        // Windows can replace inactive Desktop Acrylic with a solid colour.
+        // Keep the editor's per-pixel transparency until it regains focus.
+        match (self, active) {
+            (Self::Acrylic, false) => Self::Clear,
+            _ => self,
+        }
+    }
+}
+impl Appearance {
+    pub fn backdrop(&self) -> Backdrop {
+        match (self.transparency, self.frosted) {
+            (0, _) => Backdrop::Opaque,
+            (_, false) => Backdrop::Clear,
+            (_, true) => Backdrop::Acrylic,
+        }
+    }
+    pub fn normalise(&mut self) {
+        self.accent = self.accent.min(ACCENTS.len() - 1);
+        self.font = self.font.min(2);
+        self.scale = self.scale.clamp(80, 140);
+        self.darkness = self.darkness.min(100);
+        self.transparency = self.transparency.min(100);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Studio {
+    pub appearance: Appearance,
+    pub plugins: crate::obs::Plugins,
+    pub outputs: Outputs,
+    pub audience: crate::audience::Settings,
+    pub shortcuts: crate::keys::Shortcuts,
+    #[serde(skip_serializing)]
+    site: usize,
+    pub tier: usize,
+    pub replay: usize,
+    pub full: bool,
+    pub device: bool,
+    pub mic: bool,
+    pub clean: bool,
+    pub game: bool,
+    pub strong: bool,
+    pub gains: [u8; 2],
+    pub vertical: bool,
+    pub preview: bool,
+    pub preview_fps: u32,
+    pub preview_lines: u32,
+    pub microphone: String,
+    pub desktop_output: String,
+    pub desktop_for_window: bool,
+    pub listen_output: Option<String>,
+    pub hide_on_primary: bool,
+    pub cursor: bool,
+    #[serde(skip_serializing)]
+    server: String,
+    pub scenes: Vec<Scene>,
+    pub active: usize,
+}
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            plugins: Default::default(),
+            outputs: Default::default(),
+            audience: Default::default(),
+            shortcuts: Default::default(),
+            site: 0,
+            tier: 0,
+            replay: 0,
+            full: true,
+            device: true,
+            mic: false,
+            clean: false,
+            game: false,
+            strong: false,
+            gains: [100, 100],
+            vertical: false,
+            preview: true,
+            preview_fps: 0,
+            preview_lines: 0,
+            microphone: String::new(),
+            desktop_output: String::new(),
+            desktop_for_window: false,
+            listen_output: None,
+            hide_on_primary: false,
+            cursor: true,
+            server: String::new(),
+            scenes: vec![Scene::new("Scene 1".into())],
+            active: 0,
+        }
+    }
+}
+impl Studio {
+    pub fn read(data: &str, suggest: impl FnOnce() -> usize) -> Self {
+        let mut s = if let Ok(saved) = serde_json::from_str::<Self>(data) {
+            saved
+        } else {
+            // Migrate the first Win32 build. Keys remain in Credential Manager.
+            let mut lines = data.lines();
+            let mut fields = lines
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|s| s.parse::<usize>().ok());
+            let site = fields.next().flatten().unwrap_or(0);
+            let tier = fields.next().flatten().unwrap_or_else(suggest);
+            let replay = fields.next().flatten().unwrap_or(0);
+            let flags = fields
+                .next()
+                .flatten()
+                .unwrap_or(if tier == 0 { 3 } else { 19 });
+            Self {
+                site,
+                tier,
+                replay,
+                full: flags & 1 != 0,
+                device: flags & 2 != 0,
+                game: flags & 4 != 0,
+                mic: flags & 8 != 0,
+                clean: flags & 16 != 0,
+                strong: flags & 32 != 0,
+                server: lines.next().unwrap_or("").into(),
+                ..Self::default()
+            }
+        };
+        if s.site != 0 {
+            s.outputs.streams[0].site = s.site;
+            s.outputs.streams[0].server = std::mem::take(&mut s.server);
+            s.site = 0;
+        }
+        s.normalise();
+        // Earlier versions enabled overlays for every scene. Convert once, never
+        // displacing an existing layer or reviving a removed source on restart.
+        let chat = std::mem::take(&mut s.audience.overlay.chat);
+        let alerts = std::mem::take(&mut s.audience.overlay.alerts);
+        let anchor = s.audience.overlay.anchor;
+        for scene in &mut s.scenes {
+            if alerts {
+                scene.add_feed(Feed::Alerts, anchor);
+            }
+            if chat {
+                scene.add_feed(Feed::Chat, if alerts { (anchor + 6) % 9 } else { anchor });
+            }
+        }
+        s
+    }
+    pub fn audience_options(&self) -> crate::audience::Options {
+        let mut options = self.audience.overlay;
+        let visible = |feed| {
+            self.scene()
+                .layers
+                .iter()
+                .any(|layer| layer.visible && layer.source == Source::Audience(feed))
+        };
+        options.chat = visible(Feed::Chat);
+        options.alerts = visible(Feed::Alerts);
+        options
+    }
+    pub fn audience_settings(&self) -> crate::audience::Settings {
+        let mut settings = self.audience.clone();
+        settings.overlay = self.audience_options();
+        settings
+    }
+    pub fn editor_fps(&self) -> u32 {
+        match self.preview_fps {
+            15 | 30 | 60 => self.preview_fps,
+            _ if self.tier == 0 => 15,
+            _ => 30,
+        }
+    }
+    pub fn normalise(&mut self) {
+        self.appearance.normalise();
+        if !matches!(self.preview_lines, 0 | 540 | 720 | 1080) {
+            self.preview_lines = 0;
+        }
+        if !matches!(self.preview_fps, 0 | 15 | 30 | 60) {
+            self.preview_fps = 0;
+        }
+        if self.microphone.len() > 2048 || self.microphone.contains('\0') {
+            self.microphone.clear();
+        }
+        if self.desktop_output.len() > 2048 || self.desktop_output.contains('\0') {
+            self.desktop_output.clear();
+            self.device = false;
+        }
+        if self
+            .listen_output
+            .as_ref()
+            .is_some_and(|id| id.len() > 2048 || id.contains('\0'))
+        {
+            self.listen_output = None;
+        }
+        self.audience.clean();
+        self.tier = self.tier.min(TIERS.len() - 1);
+        self.replay = self.replay.min(LIMIT[self.tier]);
+        if self.tier == 0 || !self.clean {
+            self.strong = false;
+        }
+        self.outputs.normalise(self.tier);
+        self.vertical |= self.outputs.has_vertical();
+        if self.outputs.active().next().is_none() && self.replay == 0 {
+            self.full = true;
+        }
+        for gain in &mut self.gains {
+            *gain = (*gain).min(100);
+        }
+        if self.scenes.is_empty() {
+            self.scenes = Self::default().scenes;
+        }
+        self.scenes.truncate(MAX_SCENES);
+        self.plugins.modules.truncate(crate::obs::MAX_MODULES);
+        self.active = self.active.min(self.scenes.len() - 1);
+        for scene in &mut self.scenes {
+            scene.icon = scene.icon.min(crate::keys::ICONS.len() - 1);
+            scene.layers.truncate(MAX_OVERLAYS);
+            for item in scene.layers.iter_mut().flat_map(|l| &mut l.positions) {
+                item.normalise(false);
+            }
+            for item in scene.capture.iter_mut().flatten() {
+                item.normalise(true);
+            }
+        }
+    }
+    pub fn scene(&self) -> &Scene {
+        &self.scenes[self.active]
+    }
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scenes[self.active]
+    }
+    pub fn add_layer(&mut self, source: Source) {
+        let scene = self.scene_mut();
+        if scene.layers.len() >= MAX_OVERLAYS {
+            return;
+        }
+        let y = 0.07 + scene.layers.len() as f32 * 0.06;
+        scene.layers.insert(
+            0,
+            Layer {
+                source,
+                visible: true,
+                locked: false,
+                positions: [
+                    Placement {
+                        x: 0.05,
+                        y,
+                        width: 0.32,
+                        crop: Crop::default(),
+                    },
+                    Placement {
+                        x: 0.1,
+                        y,
+                        width: 0.80,
+                        crop: Crop::default(),
+                    },
+                ],
+            },
+        );
+    }
+}
+pub fn valid_server(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("rtmp://")
+        .or_else(|| url.strip_prefix("rtmps://"))
+    else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (domain, port) = if host.starts_with('[') {
+        let Some((address, port)) = host.split_once(']') else {
+            return false;
+        };
+        if address[1..].parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if port.is_empty() {
+            (address, None)
+        } else if let Some(p) = port.strip_prefix(':') {
+            (address, Some(p))
+        } else {
+            return false;
+        }
+    } else {
+        let mut parts = host.splitn(2, ':');
+        let domain = parts.next().unwrap_or("");
+        if !domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        {
+            return false;
+        }
+        (domain, parts.next())
+    };
+    !domain.is_empty()
+        && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|v| v > 0))
+        && !path.trim_matches('/').is_empty()
+        && !url.contains(['?', '#', '@', '\\'])
+        && !url.contains(char::is_whitespace)
+        && !url.contains(char::is_control)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn upgrades_prefs_and_caps_twitch() {
+        let mut s = Studio::read("1 2 7 59\nrtmps://studio.test/live", || panic!());
+        assert_eq!(s.quality().bitrate, 6_000_000);
+        assert!(s.strong && s.full && s.mic && s.device);
+        s.tier = 0;
+        s.normalise();
+        assert_eq!(SECONDS[s.replay], 60);
+        assert!(!s.strong);
+        s.vertical = true;
+        assert_eq!(s.quality().height, 720);
+    }
+    #[test]
+    fn validates_servers() {
+        for u in [
+            "rtmp://127.0.0.1:1935/live",
+            "rtmps://[::1]:443/live",
+            "rtmps://example.com/app",
+        ] {
+            assert!(valid_server(u))
+        }
+        for u in [
+            "http://studio/live",
+            "rtmp://:1234/app",
+            "rtmp://a:0/app",
+            "rtmps://a/live?token=key",
+            "rtmp://user:pass@studio/live",
+            "rtmp://bad host/live",
+        ] {
+            assert!(!valid_server(u))
+        }
+    }
+}

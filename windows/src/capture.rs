@@ -1,0 +1,657 @@
+//! Session lifetime and thread boundaries. No desktop painting or UI timers
+//! here. Only compressed media crosses from capture to disk or sockets.
+use crate::{
+    audio::{self, Control},
+    hardware::{Card, Media},
+    screen::{Screen, Target},
+    thermal::Thermal,
+    video::{Composition, Video},
+};
+use capture_studio::{
+    editor::{Artwork, Editor},
+    live::{Live, Mode},
+    media::Counters,
+    outputs::{Group, MAX_FILES, SLOTS},
+    performance::{kbps, Performance},
+    record::Recorder,
+    rtmp::{routes, Endpoint},
+    sound::Settings,
+    studio::Studio,
+};
+use crossbeam_channel::{bounded, Receiver, Sender};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering::Relaxed},
+        Arc, OnceLock,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::PostMessageW};
+
+type Layers = Vec<Composition>;
+fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
+    let mut layers: Layers = Vec::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        let q = g.quality;
+        // Resolution and orientation determine artwork. Different encode
+        // rates can reuse one raster and keep it for a source resize.
+        if let Some(j) = groups[..i].iter().position(|other| {
+            other.quality.width == q.width
+                && other.quality.height == q.height
+                && other.slots.is_empty() == g.slots.is_empty()
+        }) {
+            layers.push(layers[j].clone());
+            continue;
+        }
+        let mut artwork = editor.artwork(q.width, q.height, !g.slots.is_empty())?;
+        for layer in &mut artwork {
+            if let Artwork::Static(bitmap) = layer {
+                capture_studio::audience::to_bgra(bitmap);
+            }
+        }
+        layers.push(Composition {
+            capture: editor.doc.scene().capture[(q.width < q.height) as usize],
+            artwork: artwork.into(),
+            nv12: editor.target_kind.video_device(),
+        });
+    }
+    Ok(layers)
+}
+pub struct State {
+    pub board: capture_studio::audience::network::Shared,
+    pub display: std::sync::Mutex<capture_studio::audience::Settings>,
+    pub control: Arc<Control>,
+    pub encoder: OnceLock<String>,
+    clock: OnceLock<Instant>,
+    pub temperature: AtomicI32,
+    pub stats: Arc<Counters>,
+    files: [Arc<Counters>; MAX_FILES],
+    saved: [OnceLock<String>; MAX_FILES],
+    audio_failed: AtomicBool,
+    pub streams: [Arc<Counters>; SLOTS],
+    notes: Sender<String>,
+}
+pub struct Capture {
+    pub state: Arc<State>,
+    pub mode: Mode,
+    pub notes: Receiver<String>,
+    layers: Sender<Layers>,
+    pending: Receiver<Layers>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+    last_bytes: u64,
+    last_sent: [u64; SLOTS],
+    last_time: Instant,
+}
+impl Capture {
+    pub fn start(
+        hwnd: usize,
+        msg: u32,
+        editor: &Editor,
+        mode: Mode,
+        target: Target,
+        dir: PathBuf,
+        model: PathBuf,
+    ) -> Result<(Self, Live), String> {
+        let doc = mode.plan(&editor.doc)?;
+        let live = Live::new(mode, &doc);
+        let initial = overlays(editor, &live.groups)?;
+        let (notes, rx) = bounded(16);
+        let (layers, commands) = bounded(1);
+        let pending = commands.clone();
+        let state = Arc::new(State {
+            board: Default::default(),
+            display: std::sync::Mutex::new(doc.audience_settings()),
+            control: Arc::default(),
+            encoder: OnceLock::new(),
+            clock: OnceLock::new(),
+            temperature: AtomicI32::new(-1),
+            stats: Arc::default(),
+            files: Default::default(),
+            saved: Default::default(),
+            audio_failed: AtomicBool::new(false),
+            streams: Default::default(),
+            notes,
+        });
+        Settings::from_studio(&doc).store(&state.control.settings);
+        let shared = state.clone();
+        let worker = thread::Builder::new()
+            .name("video".into())
+            .spawn(move || {
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                }
+                let result = run(&doc, target, dir, model, initial, commands, shared);
+                unsafe {
+                    let _ = PostMessageW(HWND(hwnd as _), msg, WPARAM(0), LPARAM(0));
+                }
+                result
+            })
+            .map_err(|_| "Could not create the video thread.")?;
+        Ok((
+            Self {
+                state,
+                mode,
+                notes: rx,
+                layers,
+                pending,
+                worker: Some(worker),
+                last_bytes: 0,
+                last_sent: [0; SLOTS],
+                last_time: Instant::now(),
+            },
+            live,
+        ))
+    }
+    pub fn scene(&self, ui: &Editor) -> Result<(), String> {
+        if let Some(live) = &ui.live {
+            let next = overlays(ui, &live.groups)?;
+            let _ = self.pending.try_recv();
+            let _ = self.layers.try_send(next);
+        }
+        Ok(())
+    }
+    pub fn audio(&self, doc: &Studio) {
+        Settings::from_studio(doc).store(&self.state.control.settings);
+    }
+    pub fn saved(&self) -> Option<String> {
+        let names = self
+            .state
+            .saved
+            .iter()
+            .filter_map(OnceLock::get)
+            .collect::<Vec<_>>();
+        match names.as_slice() {
+            [] => None,
+            [name] => Some((*name).clone()),
+            _ => Some(format!(
+                "{} MP4 files in Videos → Capture Studio",
+                names.len()
+            )),
+        }
+    }
+    pub fn save(&self) -> Result<(), &'static str> {
+        let s = &self.state.files[0];
+        if s.failed.load(Relaxed) {
+            return Err("Check space in the recording folder.");
+        }
+        if s.replay_failed.load(Relaxed) {
+            return Err("Replay is unavailable for this capture.");
+        }
+        if s.buffered.load(Relaxed) == 0 {
+            return Err("The replay needs a second of video first.");
+        }
+        if s.exporting.load(Relaxed) || s.save.swap(true, Relaxed) {
+            return Err("A replay is already being saved.");
+        }
+        s.request_key.store(true, Relaxed);
+        Ok(())
+    }
+    pub fn update(&mut self, live: &mut Live, report: &mut Performance) {
+        if let Some(t) = self.state.clock.get() {
+            live.seconds = t.elapsed().as_secs();
+        }
+        live.started = self.state.stats.live.load(Relaxed);
+        live.hot = self.state.control.hot.load(Relaxed);
+        live.disk_failed = self.state.files[0].failed.load(Relaxed);
+        live.other_disk_failures = self.state.files[1..]
+            .iter()
+            .filter(|f| f.failed.load(Relaxed))
+            .count();
+        live.replay_failed = self.state.files[0].replay_failed.load(Relaxed);
+        live.audio_failed = self.state.audio_failed.load(Relaxed);
+        live.failed = self
+            .state
+            .streams
+            .iter()
+            .filter(|s| s.failed.load(Relaxed))
+            .count();
+        live.buffered = self.state.files[0].buffered.load(Relaxed);
+        live.saving =
+            self.state.files[0].exporting.load(Relaxed) || self.state.files[0].save.load(Relaxed);
+        live.connected = self
+            .state
+            .streams
+            .iter()
+            .filter(|s| s.live.load(Relaxed))
+            .count();
+        let bytes = self.state.stats.sent.load(Relaxed);
+        let delta = self.last_time.elapsed().as_millis() as u64;
+        let refresh = delta >= 250;
+        if refresh {
+            live.kbps = kbps(bytes.saturating_sub(self.last_bytes), delta);
+            self.last_bytes = bytes;
+            self.last_time = Instant::now();
+        }
+        if report.encoder.is_empty() {
+            if let Some(name) = self.state.encoder.get() {
+                report.encoder.clone_from(name);
+            }
+        }
+        report.formats = live.groups.len();
+        report.seconds = live.seconds;
+        report.rate = live.kbps;
+        if let Some(start) = self.state.clock.get() {
+            report.average = kbps(bytes, start.elapsed().as_millis() as u64);
+        }
+        report.dropped = self.state.stats.dropped.load(Relaxed);
+        report.disk_drops = self
+            .state
+            .files
+            .iter()
+            .map(|s| s.dropped.load(Relaxed))
+            .sum();
+        report.rate_refusals = self.state.stats.rate_refusals.load(Relaxed);
+        report.heat = Some(self.state.temperature.load(Relaxed)).filter(|n| *n >= 0);
+        report.hot = live.hot;
+        report.buffered = live.buffered;
+        for g in &live.groups {
+            for &slot in &g.slots {
+                let t = &mut report.targets[slot];
+                let stats = &self.state.streams[slot];
+                t.active = true;
+                t.connected = stats.live.load(Relaxed);
+                t.failed = stats.failed.load(Relaxed);
+                t.dropped = stats.dropped.load(Relaxed);
+                if refresh {
+                    let sent = stats.sent.load(Relaxed);
+                    t.kbps = kbps(sent.saturating_sub(self.last_sent[slot]), delta);
+                    self.last_sent[slot] = sent;
+                }
+            }
+        }
+    }
+    pub fn stop(&self) {
+        self.state.control.stop.store(true, Relaxed);
+    }
+    pub fn join(&mut self) -> Result<(), String> {
+        self.stop();
+        if let Some(h) = self.worker.take() {
+            h.join().map_err(|_| "Capture stopped unexpectedly.")??;
+        }
+        Ok(())
+    }
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+struct Workers {
+    state: Arc<State>,
+    threads: Vec<JoinHandle<()>>,
+}
+impl Workers {
+    fn start(&mut self, name: &str, task: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        self.threads.push(
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(task)
+                .map_err(|_| format!("Could not start {name}."))?,
+        );
+        Ok(())
+    }
+}
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.state.control.stop.store(true, Relaxed);
+        for h in self.threads.drain(..) {
+            h.thread().unpark();
+            let _ = h.join();
+        }
+    }
+}
+
+fn temperature(state: Arc<State>) {
+    let Some(t) = Thermal::open() else {
+        return;
+    };
+    while !state.control.stop.load(Relaxed) {
+        let reading = t.hottest();
+        state.temperature.store(reading.unwrap_or(-1), Relaxed);
+        if let Some(c) = reading {
+            let was = state.control.hot.load(Relaxed);
+            let hot = if was { c > 75 } else { c >= 85 };
+            if was != hot {
+                state.control.hot.store(hot, Relaxed);
+                let _ = state.notes.try_send(
+                    if hot {
+                        "Cooling down · 30 fps, lower bitrate and filters paused"
+                    } else {
+                        "Temperature recovered · settings restored"
+                    }
+                    .into(),
+                );
+            }
+        }
+        thread::park_timeout(Duration::from_secs(5));
+    }
+}
+
+fn run(
+    doc: &Studio,
+    target: Target,
+    dir: PathBuf,
+    model: PathBuf,
+    initial: Layers,
+    commands: Receiver<Layers>,
+    state: Arc<State>,
+) -> Result<(), String> {
+    let mut targets = routes(doc, crate::secrets::read)?;
+    let _media =
+        Media::start().map_err(|_| "Install the Windows Media Feature Pack to capture video.")?;
+    let groups = doc.groups();
+    let fps = groups
+        .iter()
+        .map(|g| g.quality.fps)
+        .max()
+        .ok_or("Choose a recording or stream output.")?;
+    let (card, encoders) = Card::available()
+        .map_err(|_| "Could not read the graphics adapters.")?
+        .into_iter()
+        .find_map(|card| card.start(&groups).ok().map(|e| (card, e)))
+        .ok_or("No compatible hardware H.264 encoder. Try PC check or use fewer output formats.")?;
+    let _ = state.encoder.set(card.name.clone());
+    let cursor = if doc.cursor {
+        crate::screen::CursorMode::Record
+    } else {
+        crate::screen::CursorMode::Hidden
+    };
+    let mut screen = Screen::open(&card.device, &target, fps, cursor)
+        .map_err(|_| "Can’t open this source. Check the selection and try again.")?;
+    // Negotiate the actual input size before starting any file or stream.
+    if screen.video_device() {
+        let unavailable = "Can’t open the video device. Check camera access in Windows and close other camera apps.";
+        while !screen.acquire().map_err(|_| unavailable)? {
+            if state.control.stop.load(Relaxed) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // Declared before videos so all media senders close before joining sinks.
+    let mut workers = Workers {
+        state: state.clone(),
+        threads: Vec::new(),
+    };
+    let writers = Recorder::prepare(&dir, doc, &groups, &state.files, &state.notes)
+        .map_err(|e| format!("Can’t record. {e}"))?;
+    let mut videos = Vec::with_capacity(groups.len());
+    for (((g, enc), layer), writer) in groups.iter().zip(encoders).zip(initial).zip(writers) {
+        let mut video = Video::new(
+            &card.device,
+            screen.size,
+            enc,
+            g,
+            layer,
+            state.stats.clone(),
+        )
+        .map_err(|_| {
+            "The GPU could not prepare this layout. Try a smaller format or remove an overlay."
+        })?;
+        if let (Some(i), Some(recorder)) = (g.recording, writer) {
+            let stats = state.files[i].clone();
+            stats.live.store(true, Relaxed);
+            let rx = video.sinks.add(stats.clone());
+            let shared = state.clone();
+            let full = doc.full;
+            workers.start("disk", move || match recorder.run(rx) {
+                Ok(Some(name)) => {
+                    let _ = shared.saved[i].set(name);
+                }
+                Ok(None) => {
+                    if full {
+                        stats.failed.store(true, Relaxed);
+                    }
+                }
+                Err(_) => {
+                    stats.failed.store(true, Relaxed);
+                    let _ = shared.notes.try_send(format!(
+                        "File {} stopped. Check disk space and folder permissions.",
+                        i + 1
+                    ));
+                }
+            })?;
+        }
+        videos.push(video);
+    }
+    for (g, v) in groups.iter().zip(&mut videos) {
+        for &slot in &g.slots {
+            let target = targets[slot].take().ok_or("Stream target is missing.")?;
+            let rx = v.sinks.add(state.streams[slot].clone());
+            let shared = state.clone();
+            let q = g.quality;
+            workers.start("stream", move || stream(target, slot, q, rx, shared))?;
+        }
+    }
+    let clock = Instant::now();
+    let _ = state.clock.set(clock);
+    let (audio_tx, audio_rx) = bounded(16);
+    let ctrl = state.control.clone();
+    let notes = state.notes.clone();
+    let audio_rate = groups[0].quality.audio;
+    let source = capture_studio::sound::Routes::from_studio(doc, target.pid);
+    let sound = state.clone();
+    workers.start("sound", move || {
+        if audio::run(
+            source,
+            clock,
+            audio_rate,
+            &model,
+            ctrl,
+            notes.clone(),
+            audio_tx,
+        )
+        .is_err()
+        {
+            sound.audio_failed.store(true, Relaxed);
+            let _ = notes.try_send("Audio encoder unavailable. Capturing silent video.".into());
+        }
+    })?;
+    let monitor = state.clone();
+    workers.start("heat", move || temperature(monitor))?;
+    let mut banners = None;
+    if doc.outputs.active().next().is_some() && doc.audience.configured() {
+        let shared = state.clone();
+        let (tx, rx) = bounded(1);
+        let pending = rx.clone();
+        let settings = doc.audience.clone();
+        let simulcast = capture_studio::audience::simulcast(doc);
+        if workers
+            .start("audience", move || {
+                crate::watch::produce(shared, settings, simulcast, tx, pending)
+            })
+            .is_ok()
+        {
+            banners = Some(rx);
+        } else {
+            let _ = state
+                .notes
+                .try_send("Couldn’t open chat and alerts.".into());
+        }
+    }
+    let mut audience_warning = false;
+    let mut next = 0;
+    let mut last_hot = false;
+    let mut changed = false;
+    let mut error = None;
+    'capture: while !state.control.stop.load(Relaxed) {
+        if screen.closed() {
+            break;
+        }
+        if videos.iter().all(|v| v.sinks.all_failed()) {
+            error = Some("All outputs closed. Check the connection, keys and recording folder.");
+            break;
+        }
+        if let Ok(layers) = commands.try_recv() {
+            for (video, layer) in videos.iter_mut().zip(layers) {
+                if video.scene(layer).is_err() {
+                    error = Some("The GPU can’t apply this overlay.");
+                    break 'capture;
+                }
+            }
+            changed = true;
+        }
+        if let Some(tile) = banners.as_ref().and_then(|r| r.try_recv().ok()) {
+            for video in &mut videos {
+                if video.audience(tile.clone()).is_err() && !audience_warning {
+                    audience_warning = true;
+                    let _=state.notes.try_send("This GPU can’t add chat on every output. The private feed stays available.".into());
+                }
+            }
+            changed = true;
+        }
+        let hot = state.control.hot.load(Relaxed);
+        let pace = if hot { 30 } else { fps };
+        if hot != last_hot {
+            screen.fps(pace);
+            last_hot = hot;
+        }
+        let now = clock.elapsed().as_micros() as u64;
+        let step = 1_000_000 / pace as u64;
+        next = if now > next + step {
+            now + step
+        } else {
+            next + step
+        };
+        for video in &mut videos {
+            if video.pump().is_err() {
+                error = Some("Hardware encoding stopped. Check the graphics driver.");
+                break 'capture;
+            }
+        }
+        for a in audio_rx.try_iter().take(16) {
+            for video in &mut videos {
+                video.audio(a.us, a.bytes());
+            }
+        }
+        match screen.acquire() {
+            Ok(new) => changed |= new,
+            Err(_) => {
+                error = Some("Windows stopped sharing the selected video source.");
+                break;
+            }
+        }
+        if let Some(texture) = &screen.texture {
+            for video in &mut videos {
+                if video
+                    .frame(now, texture, screen.size, screen.pointer(), changed, hot)
+                    .is_err()
+                {
+                    error = Some("The GPU could not encode this source.");
+                    break 'capture;
+                }
+            }
+            changed = false;
+        }
+        if videos.iter().all(Video::started) {
+            state.stats.live.store(true, Relaxed);
+        } else if now > 8_000_000 {
+            error = Some("No video frames. Check the selected source and try again.");
+            break;
+        }
+        let remaining = next.saturating_sub(clock.elapsed().as_micros() as u64);
+        if remaining > 0 {
+            thread::sleep(Duration::from_micros(remaining));
+        }
+    }
+    state.control.stop.store(true, Relaxed);
+    drop(screen);
+    for v in &mut videos {
+        if v.end().is_err() {
+            error.get_or_insert("The video encoder could not finish. Check the end of the video.");
+        }
+    }
+    let until = Instant::now() + Duration::from_millis(600);
+    let mut drained = false;
+    while Instant::now() < until {
+        for audio in audio_rx.try_iter() {
+            for v in &mut videos {
+                v.audio(audio.us, audio.bytes());
+            }
+        }
+        for v in videos.iter_mut().filter(|v| !v.drained) {
+            if v.pump().is_err() {
+                error.get_or_insert(
+                    "The video encoder could not finish. Check the end of the video.",
+                );
+                v.drained = true;
+            }
+        }
+        if videos.iter().all(|v| v.drained)
+            && workers
+                .threads
+                .iter()
+                .all(|t| t.thread().name() != Some("sound") || t.is_finished())
+            && audio_rx.is_empty()
+        {
+            drained = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    if !drained {
+        error.get_or_insert("Finishing timed out. Check the end of the video.");
+    }
+    drop(videos);
+    drop(workers);
+    if let Some(msg) = error {
+        return Err(msg.to_owned());
+    }
+    Ok(())
+}
+
+fn stream(
+    target: Endpoint,
+    slot: usize,
+    q: capture_studio::studio::Quality,
+    rx: Receiver<capture_studio::media::Packet>,
+    state: Arc<State>,
+) {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+    let stats = &state.streams[slot];
+    let stop = &state.control.stop;
+    let n = slot + 1;
+    let mut attempts = 0u32;
+    while !stop.load(Relaxed) {
+        let t = Instant::now();
+        let result = target.publish(q, &rx, stats, stop);
+        let connected = stats.live.swap(false, Relaxed);
+        if result.is_ok() || stop.load(Relaxed) {
+            return;
+        }
+        if result.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+            let _ = state
+                .notes
+                .try_send(format!("Output {n} was rejected. Check its stream key."));
+            break;
+        }
+        if connected && t.elapsed() > Duration::from_secs(30) {
+            attempts = 0;
+        }
+        attempts += 1;
+        if attempts > 4 {
+            let _ = state.notes.try_send(format!(
+                "Output {n} disconnected. Check the server and connection."
+            ));
+            break;
+        }
+        let _ = state
+            .notes
+            .try_send(format!("Reconnecting output {n} · attempt {attempts} of 4"));
+        // Clear encoded data while disconnected. A fresh keyframe is
+        // requested after each successful publish.
+        while rx.try_recv().is_ok() {}
+        for _ in 0..(10 << (attempts - 1)) {
+            if stop.load(Relaxed) {
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(100));
+        }
+    }
+    stats.failed.store(true, Relaxed);
+}
