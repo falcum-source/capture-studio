@@ -11,7 +11,7 @@ use capture_studio::{
     codec::Bitstream,
     media::{Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
-    pacing::{Cadence, CaptureTick},
+    pacing::{Cadence, CaptureTick, Keyframes},
     studio::Quality,
     transition::Switch,
 };
@@ -39,13 +39,10 @@ pub struct Video {
     tile: crate::watch::Banner,
     streaming: bool,
     q: Quality,
-    interval: u64,
     cadence: Cadence,
     last_input: u64,
-    last_idr: Option<u64>,
-    requested: bool,
+    keys: Keyframes,
     dirty: bool,
-    force_after: u64,
     last_pts: Option<u64>,
     bitstream: Bitstream,
     cap: RateCap,
@@ -100,18 +97,11 @@ impl Video {
             layer,
             tile: None,
             streaming: !group.slots.is_empty(),
-            interval: if group.slots.is_empty() {
-                4_000_000
-            } else {
-                2_000_000
-            },
             q,
             cadence: Cadence::default(),
             last_input: 0,
-            last_idr: None,
-            requested: true,
+            keys: Keyframes::default(),
             dirty: true,
-            force_after: 0,
             last_pts: None,
             bitstream: Bitstream::new(group.codec),
             cap: RateCap::new(!group.slots.is_empty()),
@@ -135,7 +125,6 @@ impl Video {
         }
         self.streaming = streaming;
         let seconds = if streaming { 2 } else { 4 };
-        self.interval = u64::from(seconds) * 1_000_000;
         // Some drivers accept a runtime GOP change, others only permit
         // per-frame key requests. Keep the time-based request path below.
         unsafe {
@@ -154,7 +143,7 @@ impl Video {
             let _ = self.gpu.audience(&self.layer, None);
         }
         self.dirty = true;
-        self.requested = true;
+        self.keys.request();
     }
 
     pub fn begin_switch(&mut self, switch: &Switch) -> Result<()> {
@@ -186,12 +175,14 @@ impl Video {
     }
 
     fn update_layers(&mut self, layer: Arc<[Artwork]>) {
+        // Edits invalidate the composite, not the decoder reference chain.
+        // Forcing an IDR for each transform or visibility change wastes the
+        // motion budget and can exhaust the half-second upload allowance.
         self.finish_switch();
         self.layer = layer;
         // A failed upload must not stop capture. Keep the latest tile so
         // a future edit can retry it and a privacy change can still clear it.
         let _ = self.gpu.audience(&self.layer, self.tile.as_deref());
-        self.requested = true;
     }
 
     pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {
@@ -236,7 +227,7 @@ impl Video {
         })?;
         if !ok {
             self.sinks.wait_for_key();
-            self.requested = true;
+            self.keys.request();
             self.skip(DropReason::Invalid, 1);
             return Ok(());
         }
@@ -245,7 +236,6 @@ impl Video {
             return Ok(());
         }
         if self.bitstream.config().is_empty() {
-            self.requested = true;
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
         let (us, duration) = unsafe {
@@ -268,7 +258,7 @@ impl Video {
         let us = us.max(self.last_pts.map_or(0, |t| t + 1));
         self.last_pts = Some(us);
         if key {
-            self.last_idr = Some(us);
+            self.keys.received(us);
         }
         self.cap.sent(data.len(), key);
         self.stats.sent.fetch_add(data.len() as u64, Relaxed);
@@ -307,7 +297,7 @@ impl Video {
                     }
                 }
                 self.out = Output::new(&self.enc.mft, id, 4 * 1024 * 1024)?;
-                self.requested = true;
+                self.keys.request();
                 return Ok(true);
             }
             Err(e) => return Err(e),
@@ -403,7 +393,9 @@ impl Video {
             self.pump()?;
         }
         let (busy, request_key) = self.sinks.feedback();
-        self.requested |= request_key;
+        if request_key {
+            self.keys.request();
+        }
         let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(self.q.bitrate);
@@ -415,20 +407,11 @@ impl Video {
         }) {
             self.stats.rate_refusals.fetch_add(1, Relaxed);
         }
-        if self
-            .last_idr
-            .is_none_or(|last| now.saturating_sub(last) + 1000 >= self.interval)
-            && now >= self.force_after
-        {
-            self.requested = true;
-        }
+        let force_key = self.keys.due(now, self.streaming);
         // Keep idle throttling on the low-power and heat-protection path.
         // A 60 fps profile continues at its selected cadence even when
         // capture returned no new source pixels on this particular poll.
-        if fps == 30
-            && !self.dirty
-            && !self.requested
-            && now.saturating_sub(self.last_input) < 1_000_000
+        if fps == 30 && !self.dirty && !force_key && now.saturating_sub(self.last_input) < 1_000_000
         {
             return Ok(());
         }
@@ -447,7 +430,7 @@ impl Video {
         unsafe {
             s.SetSampleTime((now * 10) as i64)?;
             s.SetSampleDuration((time.duration_us * 10) as i64)?;
-            if self.requested {
+            if force_key {
                 let _ = self
                     .enc
                     .api
@@ -470,13 +453,12 @@ impl Video {
                 return Err(e);
             }
         }
-        if self.requested {
-            self.force_after = now + 350_000;
+        if force_key {
+            self.keys.submitted(now);
         }
         if !self.dirty {
             self.meter.repeated.fetch_add(1, Relaxed);
         }
-        self.requested = false;
         self.dirty = false;
         self.last_input = now;
         self.need = self.need.saturating_sub(1);
@@ -490,6 +472,6 @@ impl Video {
     }
 
     pub fn started(&self) -> bool {
-        self.last_idr.is_some() || self.sinks.all_failed()
+        self.keys.started() || self.sinks.all_failed()
     }
 }

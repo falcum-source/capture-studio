@@ -505,13 +505,13 @@ impl CaptureItem {
     }
     pub fn fps(&mut self, fps: u32) {
         let rate = self.browser_fps.map_or(fps, |limit| limit.min(fps));
-        // A 60 Hz window can present a little before 16.667 ms. Give WGC
-        // sub-millisecond tolerance so a slightly early frame isn't delayed
-        // another refresh. Output cadence and explicit browser caps stay exact.
-        let duration = if rate == 60 && self.browser_fps.is_none() {
-            160_000
-        } else {
-            10_000_000 / rate as i64
+        // A window can present just early enough to miss WGC's minimum
+        // interval by a fraction of a millisecond and lose a whole refresh.
+        // The output clock and explicitly limited browser inputs stay exact.
+        let duration = match (rate, self.browser_fps) {
+            (60, None) => 160_000,
+            (30, None) => 326_667,
+            _ => 10_000_000 / rate as i64,
         };
         let applied = self
             .session

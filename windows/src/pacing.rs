@@ -33,6 +33,46 @@ pub struct FrameTime {
     pub missed: u64,
 }
 
+/// Schedule sync frames in media time, including when a driver ignores a GOP
+/// setting or the capture rate changes. Only accepted inputs start a timeout.
+/// A pending request stays live until an actual keyframe reaches the muxers.
+#[derive(Default)]
+pub struct Keyframes {
+    last: Option<u64>,
+    requested: bool,
+    retry_at: u64,
+}
+
+impl Keyframes {
+    pub fn started(&self) -> bool {
+        self.last.is_some()
+    }
+
+    pub fn request(&mut self) {
+        self.requested = true;
+    }
+
+    pub fn due(&self, now: u64, streaming: bool) -> bool {
+        let interval = if streaming { 2_000_000 } else { 4_000_000 };
+        now >= self.retry_at
+            && (self.requested
+                || self
+                    .last
+                    .is_none_or(|last| now.saturating_sub(last) + 1000 >= interval))
+    }
+
+    pub fn submitted(&mut self, now: u64) {
+        self.requested = true;
+        self.retry_at = now + 350_000;
+    }
+
+    pub fn received(&mut self, us: u64) {
+        self.last = Some(us);
+        self.requested = false;
+        self.retry_at = 0;
+    }
+}
+
 #[derive(Default)]
 pub struct Cadence {
     previous: Option<CaptureTick>,
@@ -291,6 +331,38 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_requests_survive_skips_and_coalesce_until_the_driver_responds() {
+        let mut keys = Keyframes::default();
+        assert!(keys.due(0, true));
+        keys.submitted(0);
+        assert!(!keys.started());
+        assert!(!keys.due(16_666, true));
+        keys.received(0);
+        assert!(keys.started());
+        assert!(!keys.due(1_983_333, true));
+        assert!(keys.due(2_000_000, true));
+        assert!(!keys.due(2_000_000, false));
+        assert!(keys.due(4_000_000, false));
+
+        // A new connection can join immediately, even just after a key.
+        keys.received(4_000_000);
+        keys.request();
+        assert!(keys.due(4_016_666, true));
+        assert!(keys.due(4_033_333, true)); // Previous input was busy.
+        keys.submitted(4_033_333);
+        for i in 1..21 {
+            keys.request();
+            assert!(!keys.due(4_033_333 + i * 1_000_000 / 60, true));
+        }
+        assert!(keys.due(4_383_333, true));
+        keys.submitted(4_383_333);
+        keys.received(4_383_333);
+        assert!(!keys.due(4_733_333, true));
+        assert!(keys.due(6_383_333, true));
+    }
+
     #[test]
     fn preview_report_separates_long_gaps_from_slow_draws() {
         let mut stats = Stats {
