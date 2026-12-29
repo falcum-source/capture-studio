@@ -114,7 +114,18 @@ impl Preview {
             DXGI_FORMAT_B8G8R8A8_UNORM,
             DXGI_ALPHA_MODE_PREMULTIPLIED,
         )?;
-        update(&surface, None, |to, sub, x, y| {
+        Self::write_sprite(&self.context, &surface, width, height, pixels)?;
+        Ok(surface)
+    }
+
+    pub(super) unsafe fn write_sprite(
+        context: &ID3D11DeviceContext,
+        surface: &IDCompositionSurface,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<()> {
+        update(surface, None, |to, sub, x, y| {
             let dst = D3D11_BOX {
                 left: x,
                 top: y,
@@ -123,16 +134,8 @@ impl Preview {
                 front: 0,
                 back: 1,
             };
-            self.context.UpdateSubresource(
-                to,
-                sub,
-                Some(&dst),
-                pixels.as_ptr().cast(),
-                width * 4,
-                0,
-            );
-        })?;
-        Ok(surface)
+            context.UpdateSubresource(to, sub, Some(&dst), pixels.as_ptr().cast(), width * 4, 0);
+        })
     }
 
     pub(super) fn animation_layout(&mut self, ui: &Editor, c: &Canvas) -> Result<bool> {
@@ -159,6 +162,7 @@ impl Preview {
         unsafe {
             self.root.RemoveAllVisuals()?;
             self.overlays = [None, None];
+            self.feeds.clear();
             for t in &mut self.tracks {
                 t.value.cursors.clear();
             }

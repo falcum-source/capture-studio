@@ -316,7 +316,9 @@ impl Workers {
                 }
             }
         }
+        let sessions = videos.len();
         for (v, queue) in videos.iter_mut().zip(queues) {
+            v.configure(doc.tier, sessions);
             if let Some(files) = self.active.files.as_ref().filter(|_| next.files.is_none()) {
                 for stats in &files.stats {
                     v.sinks.remove(stats);

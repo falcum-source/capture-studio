@@ -5,6 +5,7 @@ use capture_studio::{
     check::{check, prepare_outputs, Hardware, Report},
     codec::Codec,
     outputs::Group,
+    pacing::StreamMode,
     studio::{Quality, Studio},
 };
 use windows::{
@@ -227,10 +228,11 @@ impl Card {
     pub fn start_group(&self, group: &Group) -> Result<Encoder> {
         // Fresh activation objects are essential. Re-activating the same IMFActivate
         // would hand back the same transform for two different output formats.
+        let tier = self.hardware().tier();
         unsafe {
             for item in encoders(group.codec)? {
                 if matches_card(&item, &self.desc) {
-                    if let Ok(enc) = Encoder::open(item, &self.manager, group) {
+                    if let Ok(enc) = Encoder::open(item, &self.manager, group, tier) {
                         return Ok(enc);
                     }
                 }
@@ -264,6 +266,44 @@ pub struct Encoder {
     pub output: u32,
     pub api: ICodecAPI,
     pub rate: capture_studio::media::EncoderRate,
+    pub tier: usize,
+    quality: Option<QualityControl>,
+}
+
+/// Optional, live-modifiable driver preference. Ask once after startup so a
+/// rejected hint can never prevent format negotiation or encoder activation.
+struct QualityControl {
+    original: u32,
+    range: [u32; 3],
+    attempted: u32,
+}
+
+impl QualityControl {
+    unsafe fn probe(api: &ICodecAPI) -> Option<Self> {
+        let key = &CODECAPI_AVEncCommonQualityVsSpeed;
+        if api.IsModifiable(key) != S_OK {
+            return None;
+        }
+        let original = u32::try_from(&api.GetValue(key).ok()?).ok()?;
+        let [mut min, mut max, mut step] = std::array::from_fn(|_| VARIANT::default());
+        let range = if api
+            .GetParameterRange(key, &mut min, &mut max, &mut step)
+            .is_ok()
+        {
+            [
+                u32::try_from(&min).ok()?,
+                u32::try_from(&max).ok()?,
+                u32::try_from(&step).ok()?,
+            ]
+        } else {
+            [0, 100, 1]
+        };
+        Some(Self {
+            original,
+            range,
+            attempted: original,
+        })
+    }
 }
 impl Drop for Encoder {
     fn drop(&mut self) {
@@ -297,10 +337,26 @@ pub unsafe fn video_type(q: Quality, format: GUID) -> Result<IMFMediaType> {
     Ok(ty)
 }
 impl Encoder {
+    pub fn set_quality(&mut self, mode: StreamMode) {
+        let Some(control) = &mut self.quality else {
+            return;
+        };
+        let value = mode.quality_hint(control.original, control.range);
+        if value != control.attempted {
+            control.attempted = value;
+            unsafe {
+                let _ = self
+                    .api
+                    .SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &value.into());
+            }
+        }
+    }
+
     unsafe fn open(
         activation: IMFActivate,
         manager: &IMFDXGIDeviceManager,
         group: &Group,
+        tier: usize,
     ) -> Result<Self> {
         let q = group.quality;
         let stream = !group.slots.is_empty();
@@ -317,6 +373,8 @@ impl Encoder {
             mft,
             api,
             rate: Default::default(),
+            quality: None,
+            tier,
             input: 0,
             output: 0,
         };
@@ -389,6 +447,9 @@ impl Encoder {
         let _ = api.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &q.bitrate.into());
         m.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         m.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+        if tier != 0 {
+            enc.quality = QualityControl::probe(api);
+        }
         Ok(enc)
     }
 }

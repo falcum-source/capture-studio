@@ -355,8 +355,10 @@ impl Mixer {
             return 0;
         }
         self.filter_device(&mut block, s);
-        mixes.add_scaled(mask, &block, s.gains[0], trim);
         let peak = block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        if peak != 0 {
+            mixes.add_scaled(mask, &block, s.gains[0], trim);
+        }
         scaled_peak(peak, s.gains[0], trim)
     }
     pub fn route_mic(

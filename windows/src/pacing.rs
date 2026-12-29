@@ -33,6 +33,109 @@ pub struct FrameTime {
     pub missed: u64,
 }
 
+/// Optional quality work is reserved for a stream with spare capacity.
+/// A recording sharing the same encoder doesn't count as another session.
+#[derive(Default)]
+pub struct StreamTuning {
+    tier: usize,
+    sessions: usize,
+    stalls: [Option<u64>; 2],
+    resume: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamMode {
+    Economy,
+    Balanced,
+    Detail,
+}
+
+impl StreamMode {
+    /// Media Foundation QualityVsSpeed uses 0–33, 34–66 and 67–100 for
+    /// low, medium and high complexity. Respect the MFT's advertised steps
+    /// and never reduce an already higher driver default.
+    pub fn quality_hint(self, original: u32, [min, max, step]: [u32; 3]) -> u32 {
+        let target = match self {
+            Self::Economy => return original,
+            Self::Balanced => 60,
+            Self::Detail => 75,
+        };
+        if !(min..=max).contains(&original) || max > 100 || step == 0 || target <= original {
+            return original;
+        }
+        original.max(min + (target.min(max) - min) / step * step)
+    }
+}
+
+impl StreamTuning {
+    pub fn configure(&mut self, tier: usize, sessions: usize) {
+        self.tier = tier;
+        self.sessions = sessions;
+    }
+
+    pub fn stall(&mut self, us: u64) {
+        // A late tick may also find the encoder busy. Count that poll
+        // once, then back off for three distinct stalls in any one second.
+        if self.stalls[1] == Some(us) {
+            return;
+        }
+        if self.stalls[0].is_some_and(|first| us.saturating_sub(first) <= 1_000_000) {
+            self.resume = us.saturating_add(15_000_000);
+        }
+        self.stalls = [self.stalls[1], Some(us)];
+    }
+
+    pub fn mode(&self, us: u64, streaming: bool, hot: bool) -> StreamMode {
+        if !streaming || hot || self.tier == 0 || us < self.resume {
+            StreamMode::Economy
+        } else if self.tier >= 2 && self.sessions == 1 {
+            StreamMode::Detail
+        } else {
+            StreamMode::Balanced
+        }
+    }
+}
+
+/// Schedule sync frames in media time, including when a driver ignores a GOP
+/// setting or the capture rate changes. Only accepted inputs start a timeout.
+/// A pending request stays live until an actual keyframe reaches the muxers.
+#[derive(Default)]
+pub struct Keyframes {
+    last: Option<u64>,
+    requested: bool,
+    retry_at: u64,
+}
+
+impl Keyframes {
+    pub fn started(&self) -> bool {
+        self.last.is_some()
+    }
+
+    pub fn request(&mut self) {
+        self.requested = true;
+    }
+
+    pub fn due(&self, now: u64, streaming: bool) -> bool {
+        let interval = if streaming { 2_000_000 } else { 4_000_000 };
+        now >= self.retry_at
+            && (self.requested
+                || self
+                    .last
+                    .is_none_or(|last| now.saturating_sub(last) + 1000 >= interval))
+    }
+
+    pub fn submitted(&mut self, now: u64) {
+        self.requested = true;
+        self.retry_at = now + 350_000;
+    }
+
+    pub fn received(&mut self, us: u64) {
+        self.last = Some(us);
+        self.requested = false;
+        self.retry_at = 0;
+    }
+}
+
 #[derive(Default)]
 pub struct Cadence {
     previous: Option<CaptureTick>,
@@ -291,6 +394,84 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_follows_the_real_encoder_count_and_backs_off_under_load() {
+        use StreamMode::*;
+        assert_eq!(Detail.quality_hint(50, [0, 100, 1]), 75);
+        assert_eq!(Detail.quality_hint(50, [0, 100, 10]), 70);
+        assert_eq!(Balanced.quality_hint(70, [0, 100, 1]), 70);
+        assert_eq!(Balanced.quality_hint(0, [0, 100, 1]), 60);
+        assert_eq!(Economy.quality_hint(40, [0, 100, 1]), 40);
+        assert_eq!(Detail.quality_hint(30, [0, 100, 0]), 30);
+        assert_eq!(Detail.quality_hint(30, [80, 100, 10]), 30);
+        let mut tune = StreamTuning::default();
+        tune.configure(0, 1);
+        assert_eq!(tune.mode(0, true, false), Economy);
+        tune.configure(1, 1);
+        assert_eq!(tune.mode(0, true, false), Balanced);
+        tune.configure(2, 2);
+        assert_eq!(tune.mode(0, true, false), Balanced);
+        tune.configure(2, 1);
+        assert_eq!(tune.mode(0, true, false), Detail);
+        assert_eq!(tune.mode(0, true, true), Economy);
+        assert_eq!(tune.mode(0, false, false), Economy);
+        tune.stall(250_000);
+        tune.stall(1_500_000);
+        tune.stall(1_750_000);
+        assert_eq!(tune.mode(1_750_000, true, false), Detail);
+        tune.stall(2_000_000);
+        assert_eq!(tune.mode(2_000_000, true, false), Economy);
+        assert_eq!(tune.mode(16_999_999, true, false), Economy);
+        assert_eq!(tune.mode(17_000_000, true, false), Detail);
+    }
+
+    #[test]
+    fn late_and_busy_on_one_tick_only_count_once_across_a_second_boundary() {
+        let mut tune = StreamTuning::default();
+        tune.configure(2, 1);
+        for us in [0, 900_000, 900_000, 1_100_000, 1_100_000] {
+            tune.stall(us);
+            assert_eq!(tune.mode(us, true, false), StreamMode::Detail);
+        }
+        tune.stall(1_200_000);
+        assert_eq!(tune.mode(1_200_000, true, false), StreamMode::Economy);
+        tune.stall(1_350_000);
+        assert_eq!(tune.mode(16_200_000, true, false), StreamMode::Economy);
+        assert_eq!(tune.mode(16_350_000, true, false), StreamMode::Detail);
+    }
+
+    #[test]
+    fn sync_requests_survive_skips_and_coalesce_until_the_driver_responds() {
+        let mut keys = Keyframes::default();
+        assert!(keys.due(0, true));
+        keys.submitted(0);
+        assert!(!keys.started());
+        assert!(!keys.due(16_666, true));
+        keys.received(0);
+        assert!(keys.started());
+        assert!(!keys.due(1_983_333, true));
+        assert!(keys.due(2_000_000, true));
+        assert!(!keys.due(2_000_000, false));
+        assert!(keys.due(4_000_000, false));
+
+        // A new connection can join immediately, even just after a key.
+        keys.received(4_000_000);
+        keys.request();
+        assert!(keys.due(4_016_666, true));
+        assert!(keys.due(4_033_333, true)); // Previous input was busy.
+        keys.submitted(4_033_333);
+        for i in 1..21 {
+            keys.request();
+            assert!(!keys.due(4_033_333 + i * 1_000_000 / 60, true));
+        }
+        assert!(keys.due(4_383_333, true));
+        keys.submitted(4_383_333);
+        keys.received(4_383_333);
+        assert!(!keys.due(4_733_333, true));
+        assert!(keys.due(6_383_333, true));
+    }
+
     #[test]
     fn preview_report_separates_long_gaps_from_slow_draws() {
         let mut stats = Stats {

@@ -225,6 +225,7 @@ pub enum Action {
     StreamDelay(u32),
     SuggestedBitrate,
     TwitchMotion,
+    TwitchDetail,
     Automatic,
     Follow(Option<usize>),
     RecordingSet(crate::outputs::RecordingSet),
@@ -1298,6 +1299,7 @@ impl Editor {
                 | Action::Bitrate(_)
                 | Action::SuggestedBitrate
                 | Action::TwitchMotion
+                | Action::TwitchDetail
                 | Action::Resolution(_)
                 | Action::Fps(_)
                 | Action::Orientation(_)
@@ -1845,7 +1847,7 @@ impl Editor {
                 }
                 doc.outputs.streams[i].delay_seconds = seconds;
             }
-            TwitchMotion => {
+            TwitchMotion | TwitchDetail => {
                 let Page::Profile(i @ 0..=2) = self.page else {
                     return Effect::None;
                 };
@@ -1853,7 +1855,12 @@ impl Editor {
                 if !draft || d.site != 1 {
                     return Effect::None;
                 }
-                d.profile = crate::outputs::Profile::twitch_motion(doc.tier, d.profile.vertical);
+                let preset = if action == TwitchMotion {
+                    crate::outputs::Profile::twitch_motion
+                } else {
+                    crate::outputs::Profile::twitch_detail
+                };
+                d.profile = preset(doc.tier, d.profile.vertical);
             }
             Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | SuggestedBitrate | Automatic => {
                 if let Page::Profile(i) = self.page {
@@ -1864,15 +1871,14 @@ impl Editor {
                         .map_or((0, doc.outputs.local_codec()), |d| {
                             (d.site, d.video_codec())
                         });
+                    if action == SuggestedBitrate && site != 2 && i != crate::outputs::RECORDING {
+                        return Effect::None;
+                    }
                     let p = doc.outputs.edit(i);
                     // A resolution change may outgrow a 720p or 1080p preset.
                     // Keep custom budgets unless the user asks for the new rate.
-                    if matches!(site, 0 | 2)
-                        && ((action == Resolution(1440) && p.automatic)
-                            || (action == SuggestedBitrate && p.lines == 1440))
-                    {
-                        p.kbps = crate::outputs::recommended_1440_kbps(site, codec);
-                    }
+                    let suggest =
+                        action == SuggestedBitrate || (action == Resolution(1440) && p.automatic);
                     if !matches!(action, Orientation(_)) {
                         p.automatic = action == Automatic;
                     }
@@ -1882,6 +1888,13 @@ impl Editor {
                         Fps(fps) => p.fps = fps,
                         Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
                         _ => {}
+                    }
+                    if suggest {
+                        if site == 2 {
+                            p.kbps = p.youtube_kbps(codec);
+                        } else if site == 0 && p.lines == 1440 {
+                            p.kbps = crate::outputs::recommended_1440_kbps(site, codec);
+                        }
                     }
                 }
             }
@@ -2484,14 +2497,15 @@ impl Editor {
         frame
     }
 
-    /// The normal preview flattens artwork above video. Artwork under a
-    /// translucent video needs its own visual in the GPU stack instead.
+    /// Keep moving feeds in their own composition surfaces. Everything
+    /// underneath them or a translucent camera must retain its stack order.
     pub fn preview_underlays(&self, side: usize) -> u16 {
         if self.preview != Preview::Visible {
             return 0;
         }
         let scene = self.doc.scene();
-        let mut translucent = false;
+        let mut behind = false;
+        let chat = self.audience.chat_frame().is_some();
         let mut separate = 0;
         for i in scene.order(side) {
             let layer = &scene.layers[i];
@@ -2499,9 +2513,14 @@ impl Editor {
                 continue;
             }
             if layer.video().is_some() {
-                translucent |= layer.effects.opacity < 100;
-            } else if translucent {
-                separate |= 1 << i;
+                behind |= layer.effects.opacity < 100;
+            } else {
+                if let Source::Audience(feed) = layer.source {
+                    behind |= self.live.is_some() || (chat && feed == Feed::Chat);
+                }
+                if behind {
+                    separate |= 1 << i;
+                }
             }
         }
         separate
@@ -2527,10 +2546,26 @@ impl Editor {
             return None;
         }
         let mut tile = Canvas::new(r - x, b - y, c.scale);
-        let dx = x as f32 / c.scale;
-        let dy = y as f32 / c.scale;
+        self.paint_art_tile(&mut tile, stage, i, side, [x, y]);
+        Some((x, y, tile.pixels))
+    }
+
+    /// Repaint a retained preview surface in place, including the transparent
+    /// pixels left behind when a message or alert disappears.
+    pub fn paint_art_tile(
+        &self,
+        tile: &mut Canvas,
+        stage: Rect,
+        i: usize,
+        side: usize,
+        [x, y]: [u32; 2],
+    ) {
+        let layer = &self.doc.scene().layers[i];
+        let dx = x as f32 / tile.scale;
+        let dy = y as f32 / tile.scale;
+        tile.pixels.data_mut().fill(0);
         self.draw_at(
-            &mut tile,
+            tile,
             rect(stage.x - dx, stage.y - dy, stage.w, stage.h),
             i,
             layer.positions[side],
@@ -2538,7 +2573,6 @@ impl Editor {
         if layer.effects != Effects::default() {
             layer.effects.apply(&mut tile.pixels);
         }
-        Some((x, y, tile.pixels))
     }
 
     fn art_metrics<'a>(
