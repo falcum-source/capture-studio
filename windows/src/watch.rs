@@ -83,6 +83,14 @@ pub fn set_owner(slot: usize, owner: Option<&Owner>) -> bool {
     }
 }
 pub fn listen(board: Shared, settings: &Settings) -> Connection {
+    let mut connection = listen_channels(board, settings);
+    if settings.tiktok == capture_studio::audience::TikTokChat::TikFinity {
+        connection.tikfinity(21213);
+    }
+    connection
+}
+
+fn listen_channels(board: Shared, settings: &Settings) -> Connection {
     if let Some(bot) = &settings.streamerbot {
         return Connection::streamerbot(board, bot.clone(), bot_password());
     }
@@ -123,7 +131,8 @@ pub fn produce(
     frames: Receiver<()>,
     network: Arc<crate::capture::Network>,
 ) {
-    let _connection = listen(network.board.clone(), &settings);
+    let mut connection = listen(network.board.clone(), &settings);
+    connection.tiktok(settings.tiktok.username());
     let mut previewing = false;
     let mut publishing = false;
     let mut art = None;

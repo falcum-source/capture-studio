@@ -34,6 +34,8 @@ fn main() {
         ("menu", 1024, 640, Page::Menu(4)),
         ("settings", 1130, 715, Page::Output),
         ("choose-service", 756, 512, Page::Output),
+        ("tiktok-profile", 756, 512, Page::Profile(0)),
+        ("tiktok-help", 756, 512, Page::Profile(0)),
         ("multi", 1150, 720, Page::Output),
         ("multi-vertical", 1150, 720, Page::Output),
         ("profile", 1150, 720, Page::Profile(2)),
@@ -72,6 +74,12 @@ fn main() {
             1180,
             720,
             Page::Audience(capture_studio::audience::Tab::Chat),
+        ),
+        (
+            "tiktok-chat",
+            980,
+            600,
+            Page::Audience(capture_studio::audience::Tab::TikTok),
         ),
         (
             "accounts",
@@ -149,6 +157,7 @@ fn main() {
                     count: Some(900),
                     status: "Connected",
                 },
+                Channel::default(),
             ];
         }
         if name == "sources" {
@@ -292,6 +301,13 @@ fn main() {
         if name == "choose-service" {
             ui.action(Action::AddOutput, "");
         }
+        if name == "tiktok-help" {
+            ui.action(Action::TikTokHelp, "");
+        }
+        if name == "tiktok-profile" {
+            ui.action(Action::Site(capture_studio::studio::TIKTOK), "");
+            ui.action(Action::Orientation(true), "");
+        }
         if name.starts_with("multi") {
             ui.open(Page::Hardware);
             ui.action(Action::Tier(2), "");
@@ -420,6 +436,9 @@ fn main() {
             ui.preview = capture_studio::editor::Preview::Paused;
         }
         c.pixels.save_png(format!("{dir}/{name}.png")).unwrap();
+        if name == "tiktok-help" {
+            ui.open(Page::Studio);
+        }
         if name == "live-disabled" {
             ui.action(Action::TogglePreview, "");
         }

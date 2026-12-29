@@ -1,8 +1,18 @@
-# Capture Studio 0.1.72 for Windows
+# Capture Studio 0.1.73 for Windows
 
 - When a live upload slows down and video starts queuing up, Capture Studio can lower the bitrate sooner to keep motion smooth. It raises the bitrate in steps as the connection recovers. Your saved settings stay the same.
 - The encoder now gets an earlier warning during sustained bursts of high motion. If a hardware driver declines to ease its workload during heat or repeated delays, Capture Studio tries again.
 - The editor reuses the shapes of recently drawn letters and draws flat panels with less CPU work. Text, theme colours and transparency keep their appearance.
+
+### Also included from 0.1.72
+
+- Read public TikTok LIVE comments alongside Twitch and YouTube without running TikFinity. While idle, choose **Tools → Chat and events → TikTok**, enter your **@username** and click **Connect and test**. Open **Windows → Chat → All** for combined chat or choose **TikTok** to see only that feed.
+- The optional username reader uses an unofficial connection through TikTok and Euler Stream. They receive public channel and connection information. Free usage limits and service changes can affect access. Chat stays private and read-only. You can also choose **Use TikFinity** to read comments from a local TikFinity Desktop connection.
+- Using Restream for video? Link TikTok in Restream, then choose **TikTok LIVE → No TikTok key? → Use Custom RTMP** and enter the server URL and key from Restream. Check that your account can publish to TikTok through Restream.
+- Stream directly to TikTok LIVE with a server URL and stream key from TikTok. Open **Settings → Multistream**, select **Vertical 9:16** or **Wide 16:9**, then choose **Add output → TikTok LIVE**.
+- Click **Open LIVE Center** while idle to sign in on TikTok’s website. Your account needs access to external streaming software. Copy both values into Capture Studio and save. Windows protects the key for that server.
+- If you only have a LIVE Studio login, click **No TikTok key?** for connection options. A TikTok login alone cannot start a broadcast from Capture Studio.
+- TikTok starts at 720p and 30 fps to keep the workload down. The default video bitrate is 3 Mbps on Normal and Strong PCs or 2.5 Mbps on Potato.
 
 ### Also included from 0.1.71
 

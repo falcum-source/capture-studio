@@ -26,7 +26,8 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const ORIGINS: [&str; 3] = ["Twitch", "YouTube 1", "YouTube 2"];
+pub const TIKTOK_CHAT: usize = 3;
+pub const ORIGINS: [&str; 4] = ["Twitch", "YouTube 1", "YouTube 2", "TikTok"];
 pub const STYLES: [&str; 4] = ["Glass", "Classic", "Neon", "Minimal"];
 pub const COLOURS: [u32; 5] = [0xc9f569, 0x92adff, 0xfb96c8, 0xffcb78, 0x64d9ac];
 const HISTORY: usize = 200;
@@ -34,12 +35,49 @@ const SEEN: usize = 1024;
 const WAITING: usize = 8;
 pub const ROWS: usize = 5;
 
+/// Choose exactly one source to avoid duplicate TikTok messages.
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TikTokChat {
+    #[default]
+    Off,
+    Username(String),
+    TikFinity,
+}
+
+impl TikTokChat {
+    pub fn from_username(text: &str) -> Result<Self, &'static str> {
+        let input = text.trim();
+        let name = input.strip_prefix('@').unwrap_or(input);
+        if name.is_empty()
+            || name.len() > 24
+            || name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+        {
+            return Err("Enter a TikTok username, such as @yourchannel.");
+        }
+        Ok(Self::Username(name.to_owned()))
+    }
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+    pub fn username(&self) -> Option<&str> {
+        if let Self::Username(name) = self {
+            Some(name)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     // Streamer.bot takes precedence over saved direct accounts. All secrets
     // (including the WebSocket password) belong to the OS vault.
     pub streamerbot: Option<network::StreamerBot>,
+    pub tiktok: TikTokChat,
     pub videos: Vec<String>,
     pub twitch: bool,
     pub subscribers: [bool; 2],
@@ -52,6 +90,9 @@ impl Settings {
         if self.streamerbot.as_ref().is_some_and(|bot| !bot.valid()) {
             self.streamerbot = None;
         }
+        if let Some(name) = self.tiktok.username() {
+            self.tiktok = TikTokChat::from_username(name).unwrap_or_default();
+        }
         self.videos.retain(|v| valid_id(v));
         self.videos.truncate(2);
         self.videos.dedup();
@@ -62,7 +103,7 @@ impl Settings {
         }
     }
     pub fn configured(&self) -> bool {
-        self.streamerbot.is_some() || self.direct_accounts()
+        self.tiktok.enabled() || self.streamerbot.is_some() || self.direct_accounts()
     }
     pub fn direct_accounts(&self) -> bool {
         self.twitch || !self.videos.is_empty() || self.subscribers.contains(&true)
@@ -198,7 +239,7 @@ pub struct Line {
     pub alert: String,
     id: String,
     user: String,
-    // Messages already in history when connecting stay private.
+    // History and read-only TikTok comments stay off public overlays.
     recent: bool,
 }
 impl Line {
@@ -241,13 +282,13 @@ pub struct Board {
     pub(super) owners: [String; 2],
     pub revision: u64,
     pub subscriber_status: [&'static str; 2],
-    pub channels: [Channel; 3],
+    pub channels: [Channel; ORIGINS.len()],
     pub chat: VecDeque<Arc<Line>>,
     pub alerts: VecDeque<Arc<Line>>,
     clock: Option<Instant>,
     newest: Option<(LineRef, Instant)>,
-    ids: HashSet<(bool, String)>,
-    order: VecDeque<(bool, String)>,
+    ids: HashSet<(usize, String)>,
+    order: VecDeque<(usize, String)>,
     queue: VecDeque<Arc<Line>>,
     showing: Option<(Arc<Line>, Instant)>,
 }
@@ -257,7 +298,7 @@ pub type LineRef = Arc<Line>;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub subscriber_status: [&'static str; 2],
-    pub channels: [Channel; 3],
+    pub channels: [Channel; ORIGINS.len()],
     pub lines: Vec<LineRef>,
     pub total: usize,
 }
@@ -314,10 +355,12 @@ impl Board {
         self.revision = self.revision.wrapping_add(1);
         match event {
             Event::Message(line) => {
-                if line.source >= 3 || line.id.is_empty() || line.id.len() > 512 {
+                if line.source >= ORIGINS.len() || line.id.is_empty() || line.id.len() > 512 {
                     return;
                 }
-                let key = (line.source == 0, line.id.clone());
+                // Both YouTube broadcasts share a message ID namespace.
+                let platform = if line.source == 2 { 1 } else { line.source };
+                let key = (platform, line.id.clone());
                 if !self.ids.insert(key.clone()) {
                     return;
                 }
@@ -482,7 +525,7 @@ pub fn simulcast(doc: &crate::studio::Studio) -> bool {
     doc.outputs.active().count() > 1
         && doc.outputs.active().any(|(_, dest)| {
             dest.site == 1
-                || (dest.site == 3
+                || (dest.needs_server()
                     && url::Url::parse(&dest.server).is_ok_and(|url| {
                         let Some(host) = url.host_str() else {
                             return false;

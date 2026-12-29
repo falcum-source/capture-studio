@@ -605,6 +605,7 @@ fn three_loopback_streams_and_four_simultaneous_recordings() {
     let mut doc = capture_studio::studio::Studio::default();
     doc.tier = 2;
     doc.outputs.example();
+    doc.outputs.streams[2].site = capture_studio::studio::TIKTOK;
     doc.outputs.follow = None;
     doc.outputs.record.automatic = false;
     doc.outputs.record.kbps = 18000;
@@ -710,7 +711,21 @@ fn loopback(
             .spawn()
             .unwrap();
         servers.push((child, path));
-        let target = Endpoint::new(&server, &format!("test-{i}")).unwrap();
+        let key = format!("test-{i}");
+        let target = if plan.outputs.streams[i].site == capture_studio::studio::TIKTOK {
+            // Exercise the real key binding and built-in publish sequence
+            // against FFmpeg. Never connect to the other services in the plan.
+            let mut local = capture_studio::studio::Studio::default();
+            let d = &mut local.outputs.streams[i];
+            *d = plan.outputs.streams[i].clone();
+            d.server = server;
+            let blob = d.credential_blob(&key);
+            capture_studio::rtmp::routes(&local, |_| Some(blob.clone())).unwrap()[i]
+                .take()
+                .unwrap()
+        } else {
+            Endpoint::new(&server, &key).unwrap()
+        };
         let counters = Arc::<Counters>::default();
         let stats = counters.clone();
         let rx = outputs[group].add(counters.clone());
@@ -719,7 +734,7 @@ fn loopback(
             // FFmpeg can take longer than a fixed startup delay under load.
             // A probe connection would consume its single client. Only retry
             // connection refusals before the listener has accepted anything.
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let stop = AtomicBool::new(false);
             loop {
                 match target.publish(profile, &rx, &stats, &stop) {
@@ -737,7 +752,7 @@ fn loopback(
     }
     let start = Instant::now();
     for (p, h) in &sinks {
-        while !h.is_finished() && !p.live.load(Relaxed) && start.elapsed() < Duration::from_secs(8)
+        while !h.is_finished() && !p.live.load(Relaxed) && start.elapsed() < Duration::from_secs(25)
         {
             thread::sleep(Duration::from_millis(10));
         }

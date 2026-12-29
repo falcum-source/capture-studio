@@ -2081,6 +2081,72 @@ fn matching_stream_quality_requires_a_shared_canvas_and_codec() {
 }
 
 #[test]
+fn tiktok_live_setup_keeps_keys_separate_and_opens_live_center_only_when_idle() {
+    use capture_studio::{
+        live::{Live, Mode},
+        rtmp::routes,
+        studio::TIKTOK,
+    };
+    let mut ui = Editor::new(Studio::read("", || 2));
+    let mut c = Canvas::new(756, 512, 1.);
+    ui.open(Page::Output);
+    click_setting(&mut ui, &mut c, Action::StreamCanvas(true));
+    click_setting(&mut ui, &mut c, Action::AddOutput);
+    ui.render(&mut c);
+    for site in 1..=4 {
+        let action = Action::Site(site);
+        let row = ui.area(action).unwrap();
+        assert_eq!(ui.hit(row.cx(), row.cy()), Some(action));
+        assert!(row.b() < c.bounds().b());
+    }
+    click_setting(&mut ui, &mut c, Action::Site(TIKTOK));
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::OpenTikTokLiveCenter),
+        Effect::OpenTikTokLiveCenter
+    );
+    click_setting(&mut ui, &mut c, Action::TikTokHelp);
+    assert_eq!(
+        click_setting(&mut ui, &mut c, Action::OpenTikTokLiveCenter),
+        Effect::OpenTikTokLiveCenter
+    );
+    assert!(ui.area(Action::Field(Field::Key)).is_none());
+    click_setting(&mut ui, &mut c, Action::TikTokHelp);
+    assert!(ui.set_stream_bitrate("6001").is_err());
+    ui.set_stream_bitrate("3500").unwrap();
+    ui.draft.as_mut().unwrap().outputs.streams[0].server = "rtmp://example.test/game/".into();
+    let saved = Studio::read(
+        &serde_json::to_string(ui.preview_doc()).unwrap(),
+        || panic!(),
+    );
+    let d = &saved.outputs.streams[0];
+    assert_eq!(d.address(), "rtmp://example.test/game/");
+    assert!(d.profile.vertical && d.profile.kbps == 3500);
+    let blob = d.credential_blob("test-key");
+    let resolved = routes(&saved, |_| Some(blob.clone())).unwrap();
+    assert!(!resolved[0].as_ref().unwrap().tls);
+    let local = Mode::Record.plan(&saved).unwrap();
+    routes(&local, |_| panic!("recording requested a key")).unwrap();
+    click_setting(&mut ui, &mut c, Action::Automatic);
+    click_setting(&mut ui, &mut c, Action::TikTokHelp);
+    click_setting(&mut ui, &mut c, Action::Site(3));
+    let relay = &ui.preview_doc().outputs.streams[0];
+    assert_eq!(relay.site, 3);
+    assert!(relay.profile.vertical && relay.profile.kbps == 3000);
+    assert_eq!(ui.edit_value(Field::Server), "");
+    assert_ne!(
+        ui.preview_doc().outputs.streams[0].credential(0),
+        d.credential(0)
+    );
+    assert_eq!(ui.action(Action::OpenTikTokLiveCenter, ""), Effect::None);
+    let mut ui = Editor::new(saved);
+    ui.live = Some(Live::new(Mode::Record, &local));
+    ui.open(Page::Profile(0));
+    ui.render(&mut c);
+    assert!(ui.area(Action::OpenTikTokLiveCenter).is_none());
+    assert_eq!(ui.action(Action::OpenTikTokLiveCenter, ""), Effect::None);
+}
+
+#[test]
 fn youtube_hardware_codecs_and_1440p_rates_are_explicit_and_saved_per_output() {
     use capture_studio::{codec::Codec::*, outputs::RECORDING};
     let mut ui = Editor::new(Studio::read("", || 2));

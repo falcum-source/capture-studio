@@ -94,32 +94,41 @@ fn badge(line: &Line) -> Option<(Icon, Ink)> {
 
 impl View<'_> {
     pub(super) fn chat_tabs(&mut self, r: Rect, filter: usize, idle: bool) {
-        let labels = ["All", "Twitch", "YouTube", "Events"];
-        let icons = [Icon::Chat, Icon::Twitch, Icon::YouTube, Icon::Star];
+        let labels = ["All", "Twitch", "YouTube", "TikTok", "Events"];
+        let filters = [0, 1, 2, TIKTOK_FILTER, 3];
+        let icons = [
+            Icon::Chat,
+            Icon::Twitch,
+            Icon::YouTube,
+            Icon::Mobile,
+            Icon::Star,
+        ];
         let available = r.w - if idle { 30. } else { 0. };
-        let size = if available < 250. { 11. } else { 12.5 };
+        let size = (available / 21.).clamp(8., 12.5);
         let widths = labels.map(|label| self.c.measure(label, size, true));
         let spare = available - widths.iter().sum::<f32>();
-        let icon = if spare >= 104. { 19. } else { 0. };
-        let padding = (spare / 4. - icon).min(24.);
+        let icon = if spare >= 130. { 19. } else { 0. };
+        let padding = (spare / labels.len() as f32 - icon).min(24.);
         let mut x = r.x;
         self.c.fill(rect(r.x, r.b() - 1., r.w, 1.), BORDER);
         for (i, label) in labels.into_iter().enumerate() {
             let w = widths[i] + icon + padding;
             let tab = rect(x, r.y, w, r.h);
-            let a = Action::FeedControl(Panel::Chat, Control::Filter(i));
-            let ink = if i == filter || self.over(a) {
+            let a = Action::FeedControl(Panel::Chat, Control::Filter(filters[i]));
+            let ink = if filters[i] == filter || self.over(a) {
                 WHITE
             } else {
                 MUTED
             };
-            if icon > 0. {
+            if icon > 0. && filters[i] == TIKTOK_FILTER {
+                self.service_icon(x + padding / 2. + 7., r.cy(), TIKTOK, 16.);
+            } else if icon > 0. {
                 self.c
                     .icon(icons[i], x + padding / 2. + 7., r.cy(), 14., ink);
             }
             self.c
                 .text(x + padding / 2. + icon, r.cy(), label, size, true, ink);
-            if i == filter {
+            if filters[i] == filter {
                 self.c.fill(rect(x, r.b() - 2., w, 2.), WHITE);
             }
             self.hit(tab, a);
@@ -274,7 +283,7 @@ impl View<'_> {
         }
         // Keep the source visible in the combined feed without a platform column.
         let dot = (cx + avatar * 0.36, y + avatar * 0.36);
-        if numbered && line.source != 0 {
+        if numbered && matches!(line.source, 1 | 2) {
             let d = (size * 0.68).max(10.);
             self.c.dot(dot.0, dot.1, d / 2., 0xc92236);
             self.c.centre(
@@ -285,7 +294,11 @@ impl View<'_> {
                 0xffffff,
             );
         } else if panel == Panel::Chat && ui.audience.feeds[0].filter == 0 {
-            let colour = if line.source == 0 { 0xa06bff } else { 0xff354d };
+            let colour = match line.source {
+                0 => 0xa06bff,
+                TIKTOK_CHAT => 0x25f4ee,
+                _ => 0xff354d,
+            };
             self.c.dot(dot.0, dot.1, avatar * 0.16, colour);
         }
         let label = rect(name_x, y - leading / 2., name_w, leading);

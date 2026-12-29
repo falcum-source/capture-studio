@@ -83,6 +83,20 @@ impl Editor {
         true
     }
 
+    /// A preview for another platform should never start a TikTok lookup.
+    pub fn sync_tiktok_chat(&mut self) {
+        use crate::panels::{Panel, Position};
+        let desk = &mut self.audience;
+        if let Some(listener) = desk.listener.as_mut() {
+            let chat = self.doc.panels.position(Panel::Chat) != Position::Hidden;
+            listener.tiktok(if chat || desk.testing {
+                self.doc.audience.tiktok.username()
+            } else {
+                None
+            });
+        }
+    }
+
     /// Sample the board on the editor frame clock. Release its lock before
     /// rendering and only invalidate the canvas when its pixels change.
     pub fn chat_preview_tick(&mut self, now: Instant) -> bool {

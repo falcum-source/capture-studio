@@ -250,6 +250,23 @@ For a headless layout check, run `cargo run --example preview -- OUTPUT_DIRECTOR
 - **End stream** disconnects every destination and keeps an active recording running. **Stop all** ends both.
 - If replay is enabled, the main profile keeps a rolling buffer across these changes. Only **Save replay** creates a clip. To keep buffering after the last stream and recording end, use **Start replay** first. Otherwise, buffering ends with the last output.
 
+### Stream to TikTok LIVE without LIVE Studio
+
+For a direct connection you need a **server URL** and **stream key** from [TikTok LIVE Center](https://livecenter.tiktok.com/). TikTok decides which accounts can use external streaming software. If you only see an option to use LIVE Studio, signing in alone cannot enable direct streaming from Capture Studio.
+
+1. Open **Settings → Multistream**. Choose **Vertical 9:16** for a phone layout or **Wide 16:9** for landscape. Click **Add output → TikTok LIVE**.
+2. While idle, click **Open LIVE Center**. Sign in on TikTok’s website in your browser and look for the streaming software option. Keep the page off any display you share.
+3. Copy the server URL with its app path into **Server URL without key**. Paste the entire key, including any text after a question mark, into **Stream key**. Use RTMPS when TikTok offers it. Plain RTMP sends the key and stream unencrypted.
+4. Click **Save settings**. Check your framing and audio track, then click **Start streaming** when ready. Check the preview and complete any remaining steps in LIVE Center. Use **End stream** in Capture Studio and confirm the broadcast has ended on TikTok.
+
+**No TikTok key?** Click that button on the TikTok output while idle. LIVE Studio access and permission to broadcast from another app are separate. If an app such as Streamlabs Desktop offers TikTok sign-in for your account, you can broadcast from that app. Check eligibility before paying for a subscription.
+
+**Using Restream for video?** Connect your TikTok account in [Restream](https://restream.io/) and check that Restream can publish to it. Open Restream’s encoder setup and copy the RTMP server URL and key. In Capture Studio choose **TikTok LIVE → No TikTok key? → Use Custom RTMP** for the lightweight preset, or add **Custom RTMP** directly. Paste the Restream URL and key into separate fields and save. Check the enabled channels in Restream so each destination receives the stream only once. Restream and TikTok control eligibility and plan requirements.
+
+Windows Credential Manager keeps each key tied to its output and server. If TikTok changes the server or expires the key, open **Multistream → Edit**, check both fields and paste the current key. For chat in Capture Studio, [connect your TikTok username](#tiktok-live-chat). Manage TikTok viewer stats in LIVE Center.
+
+For a lighter workload, **Use defaults** selects H.264 at 720p and 30 fps with AAC audio. Vertical video is 720 × 1280. Video uses 3 Mbps on Normal and Strong PCs, or 2.5 Mbps on Potato. If the stream stutters, check **Performance**. Try a lower bitrate if the dropped frame count rises, or disable preview if the GPU is busy. A separate wide stream needs a second encoder.
+
 ### Choose Twitch quality for games or text
 
 If games look blocky during quick turns, open **Settings → Multistream → Edit** beside Twitch, choose **Fast motion** and click **Save settings**. The change takes effect the next time you start the stream. Your canvas, audio tracks, key and delay stay the same.
@@ -289,7 +306,7 @@ In **Settings → Multistream**, click **Edit** beside YouTube or choose **Add o
 | YouTube HEVC or AV1 | 18 Mbps | Requires a compatible hardware encoder and driver. These streams use Enhanced RTMPS. |
 | Recording → Custom, H.264 | 32 Mbps | Higher local quality for fast motion. Allow about 242 MB per minute including audio. |
 
-Use **Settings → PC check** before going live. If the driver rejects the chosen codec, try H.264. Twitch and custom RTMP outputs still use H.264. Add up the bitrate of every destination and allow room for audio and network overhead. A higher bitrate cannot restore detail missing from the source.
+Use **Settings → PC check** before going live. If the driver rejects the chosen codec, try H.264. Twitch, TikTok LIVE and custom RTMP outputs use H.264. Add up the bitrate of every destination and allow room for audio and network overhead. A higher bitrate cannot restore detail missing from the source.
 
 ### Share one encoder with YouTube, recording and replay
 
@@ -377,9 +394,9 @@ The countdown starts as Capture Studio buffers that output. **Performance** show
 
 ## Stream to multiple destinations
 
-1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube or Custom RTMP and enter a stream key. Under **Video settings**, set the resolution, frame rate and bitrate. YouTube also offers a codec choice. Click **Outputs** to return, then add another destination on either canvas. For a custom endpoint use the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
+1. Open **Settings → Multistream**, select the canvas and click **Add output**. Choose Twitch, YouTube, TikTok LIVE or Custom RTMP and enter a stream key. Under **Video settings**, set the resolution, frame rate and bitrate. YouTube also offers a codec choice. Click **Outputs** to return, then add another destination on either canvas. For TikTok LIVE or Custom RTMP, also enter the server and app path without the key. Use **RTMPS** wherever possible. Plain RTMP sends audio, video and the stream key without encryption.
 2. The three-output example is editable. Choose different keys for YouTube wide and YouTube vertical. To share the encoding work with a local file, set **Recording → Main file** to the matching output. Choose a separate custom recording quality only when the hardware check supports it. Potato mode allows one distinct video format.
-3. Save settings, check the scene on each canvas, then click **Start streaming** when ready to publish. The live screen shows the combined upload rate of connected outputs. If the count drops to zero, upload reads zero even while recording or replay continues. **Performance** shows the local encoder rate separately. Windows checks for missing keys, changed custom endpoints and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
+3. Save settings, check the scene on each canvas, then click **Start streaming** when ready to publish. The live screen shows the combined upload rate of connected outputs. If the count drops to zero, upload reads zero even while recording or replay continues. **Performance** shows the local encoder rate separately. Windows checks for missing keys, changed server URLs and duplicate destinations before capture starts. Credentials are stored in the signed-in user's Windows Credential Manager.
 4. A network interruption retries that output up to four times. After reconnecting it waits for a complete keyframe. Other outputs and the local recording can continue. If two outputs share one encoder, a slowdown may temporarily lower the bitrate of both. Choose **End stream** to disconnect the streams. A local recording continues until you choose **Stop recording**.
 
 If a stream stops, check the service and output number in the status bar or open **Performance**. A DNS, network or TLS error happens before publishing. Check the connection, server address and PC clock. For **Publish rejected**, check live access and paste only the current stream key in **Settings → Multistream**. The report excludes server URLs, keys and server response text.
@@ -437,15 +454,30 @@ While streaming, click **Chat** in the top bar to open the private chat panel. Y
 - Estimated revenue includes new paid activity received during this session. It uses 70% of YouTube Super Chats and Super Stickers, $0.01 per Twitch Bit and half of $4.99, $9.99 or $24.99 per reported Twitch sub, renewal or gift. Missing tiers use the first tier. Currencies stay separate. Ads, local prices, actual revenue splits and taxes can change payouts.
 - Stats use the same **Accounts** connection as Chat. Stream keys alone cannot provide viewer counts. Each stream starts a fresh session. Closing the stats panel during a stream keeps the history in memory. Simulation uses separate sample data.
 
-Chat shows names and messages together in a continuous feed, newest at the bottom. Names and messages use your Chat designer colours. The dock shows a still version of animated name effects. Initials stand in for profile pictures. In **All**, purple dots mark Twitch and red dots mark YouTube. When both YouTube feeds are present, numbers identify the broadcasts.
+Chat shows names and messages together in a continuous feed, newest at the bottom. Names and messages use your Chat designer colours. The dock shows a still version of animated name effects. Initials stand in for profile pictures. In **All**, purple dots mark Twitch, red dots mark YouTube and cyan dots mark TikTok. When both YouTube feeds are present, numbers identify the broadcasts.
 
 Click the gear in Chat to open **Appearance**, including during a stream. Raise **Transparency** to see through the feed. Turn **Frosted** on for blur or leave it off for a clear view. The message field stays solid.
 
-Switch between **All**, **Twitch**, **YouTube** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
+Switch between **All**, **Twitch**, **YouTube**, **TikTok** and **Events**. Stream events shows the newest activity first. Scroll with the wheel or the arrows. For the animated, read-only view, choose **Windows → Styled chat popout** or **Alert popout**.
 
 Opening a dock or detaching it starts your configured feeds, including before a stream. All docks share the connection. Direct YouTube polling uses API quota. Close the panels and end any connection test to stop idle polling. The Streamer.bot overlay can still listen while visible.
 
 Choose **Accounts** while idle to connect your channels. You can also use **Tools → Chat and events → Accounts**. Audience connections work independently of the stream destinations and keys.
+
+### TikTok LIVE chat
+
+You can read public TikTok LIVE comments in Capture Studio without running TikFinity, a browser or LIVE Studio. Video and chat are independent. If you use Restream, link TikTok there for video and enter the same TikTok username here for chat.
+
+1. While idle, choose **Tools → Chat and events → TikTok**. You can also open **Windows → Chat → TikTok → Set up**.
+2. Enter your **@username** and click **Connect and test**. Use the public account name shown in your TikTok profile link. Capture Studio saves the name on your PC. You do not need a password, cookie, stream key or developer key for chat.
+3. **Waiting for LIVE** means the reader will check again. **Waiting for chat** means it has connected. During a public LIVE, send a new comment from TikTok and check for **Receiving chat**.
+4. Choose **Windows → Chat → All** for combined chat or **TikTok** for just that channel. To unlink, return to **TikTok** in the Audience dialog while idle and click **Disconnect**.
+
+The optional username reader uses the unofficial [TikTokLiveConnectorRust](https://crates.io/crates/tiktok-live-connector-rust/0.2.0) library ([license and credits](https://github.com/falcum-source/capture-studio/blob/main/windows/assets/TikTokLiveConnectorRust-LICENSE.txt)). It contacts TikTok and [Euler Stream](https://www.eulerstream.com/) to connect to the public channel. They can see connection information such as your IP address and public channel identifiers. The reader starts during a connection test, while the combined chat dock is open, or during a stream. To stop it while idle, end the test and close the dock. Free usage limits apply. If you see **Chat rate limited**, leave the connection open and wait for the retry. If access is unavailable, check the spelling, make sure your LIVE is public and try connecting again. Changes at TikTok or Euler Stream can interrupt this unofficial integration.
+
+**Optional TikFinity connection.** If you already run [TikFinity Desktop](https://tikfinity.zerody.one/) on the same PC, connect it to your TikTok LIVE, then choose **Tools → Chat and events → TikTok → Use TikFinity**. This switches the chat source to its local WebSocket server at `ws://127.0.0.1:21213/`. Keep TikFinity running in this mode. If the status says **Offline · retrying**, check the local server. To switch back, enter your username and click **Connect and test**.
+
+Either source works on its own, alongside Streamer.bot, or with direct Twitch and YouTube accounts. TikTok comments are read-only and stay out of public chat overlays. Keep private chat windows off any captured display. Reply and moderate in TikTok. Only new comments appear. TikTok gifts, alerts and viewer counts are outside this integration.
 
 ### Streamer.bot on this PC
 

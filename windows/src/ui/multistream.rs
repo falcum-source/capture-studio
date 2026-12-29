@@ -3,12 +3,29 @@
 use super::*;
 use crate::outputs::{Destination, SLOTS};
 
+// Show the named services first without changing existing saved site IDs.
+pub(super) const SERVICES: [(usize, &str, &str); 4] = [
+    (1, "Twitch", "Stream key from Creator Dashboard"),
+    (
+        2,
+        "YouTube",
+        "YouTube Studio stream key · H.264, HEVC or AV1",
+    ),
+    (
+        TIKTOK,
+        "TikTok LIVE",
+        "Requires a server URL and stream key from LIVE Center",
+    ),
+    (3, "Custom RTMP", "Server URL and stream key"),
+];
+
 impl View<'_> {
-    fn service_icon(&mut self, x: f32, y: f32, site: usize, size: f32) {
+    pub(super) fn service_icon(&mut self, x: f32, y: f32, site: usize, size: f32) {
         let half = size / 2.;
         let brand = match site {
             1 => 0x9146ff,
             2 => 0xff2439,
+            TIKTOK => 0x08090c,
             _ => 0x344964,
         };
         self.c
@@ -46,6 +63,23 @@ impl View<'_> {
                 self.c
                     .line(&[point(-3., -4.), point(5., 0.), point(-3., 4.)], 0., brand);
             }
+            TIKTOK => {
+                for (dx, dy, ink) in [(-1., -1., 0x25f4ee), (1., 1., 0xfe2c55), (0., 0., WHITE)] {
+                    self.c.line(
+                        &[
+                            point(2. + dx, 5. + dy),
+                            point(2. + dx, -10. + dy),
+                            point(5. + dx, -6. + dy),
+                            point(10. + dx, -5. + dy),
+                        ],
+                        4. * unit,
+                        ink,
+                    );
+                    let (x, y) = point(-3. + dx, 5. + dy);
+                    self.c.dot(x, y, 6.5 * unit, ink);
+                    self.c.dot(x, y, 2.5 * unit, brand);
+                }
+            }
             _ => self.c.icon(Icon::Stream, x, y, 24. * unit, WHITE),
         }
     }
@@ -75,16 +109,9 @@ impl View<'_> {
             true,
             MUTED,
         );
-        let h = (r.h - top - 2. * gap - if roomy { 56. } else { 38. }) / 3.;
-        for (index, (name, hint)) in [
-            ("Twitch", "Stream key from Creator Dashboard"),
-            ("YouTube", "YouTube Studio stream key · H.264, HEVC or AV1"),
-            ("Custom RTMP", "Server URL and stream key"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let site = index + 1;
+        let count = SERVICES.len() as f32;
+        let h = (r.h - top - (count - 1.) * gap - if roomy { 56. } else { 38. }) / count;
+        for (index, (site, name, hint)) in SERVICES.into_iter().enumerate() {
             let row = rect(r.x, r.y + top + index as f32 * (h + gap), r.w, h);
             let action = Action::Site(site);
             self.c
@@ -254,7 +281,7 @@ impl View<'_> {
             true,
             if d.delay_seconds == 0 { MUTED } else { ACCENT },
         );
-        let invalid = d.site == 3 && !valid_server(d.address());
+        let invalid = d.needs_server() && !valid_server(d.address());
         let sep = if roomy { "  ·  " } else { " · " };
         let quality = if invalid {
             "Check the server URL".into()
@@ -428,8 +455,8 @@ impl View<'_> {
         let available = summary.y - top - if roomy { 20. } else { 10. };
         if used == 0 {
             let mid = top + available / 2.;
-            for (dx, site) in [(-54., 1), (0., 2), (54., 3)] {
-                self.service_icon(r.cx() + dx, mid - 42., site, 40.);
+            for (i, (site, _, _)) in SERVICES.into_iter().enumerate() {
+                self.service_icon(r.cx() + (i as f32 - 1.5) * 54., mid - 42., site, 40.);
             }
             self.c.centre(
                 rect(r.x, mid - 9., r.w, 32.),
@@ -440,7 +467,7 @@ impl View<'_> {
             );
             self.c.centre(
                 rect(r.x, mid + 24., r.w, 26.),
-                "Choose Twitch, YouTube or a custom RTMP server.",
+                "Choose Twitch, YouTube, TikTok LIVE or Custom RTMP.",
                 14.,
                 false,
                 MUTED,

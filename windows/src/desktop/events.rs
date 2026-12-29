@@ -304,7 +304,7 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
         c.centre(
             rect(0., b.cy(), b.w, 26.),
             if data.link == Some(Tab::Accounts) {
-                "Use Accounts to connect Twitch or YouTube."
+                "Open Accounts or TikTok to connect chat."
             } else {
                 "Manage channels under Tools  ›  Chat and events."
             },
@@ -341,7 +341,11 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
             ORIGINS[line.source],
             12.,
             true,
-            if line.source == 0 { 0xc6a7ff } else { 0xff9696 },
+            match line.source {
+                0 => 0xc6a7ff,
+                capture_studio::audience::TIKTOK_CHAT => 0x55e6e1,
+                _ => 0xff9696,
+            },
         );
         let title = format!("{} {}", line.name, line.alert);
         let text_y = if line.text.is_empty() {
@@ -365,7 +369,12 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
         );
     }
     let detail = if page.total == 0 {
-        "Twitch and YouTube".to_string()
+        if chat {
+            "Twitch, YouTube and TikTok"
+        } else {
+            "Twitch and YouTube"
+        }
+        .to_string()
     } else {
         format!(
             "{}–{} of {}   ·   Scroll for history",

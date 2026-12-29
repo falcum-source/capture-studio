@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 pub use crate::transition::Transition;
 
-pub const SITES: [&str; 4] = ["Record only", "Twitch", "YouTube", "Custom"];
+// Site numbers are persisted in settings and Windows credential names.
+pub const TIKTOK: usize = 4;
+pub const SITES: [&str; 5] = ["Record only", "Twitch", "YouTube", "Custom", "TikTok LIVE"];
 pub const TIERS: [&str; 3] = ["Potato", "Normal", "Strong"];
 pub const SECONDS: [u32; 8] = [0, 15, 30, 60, 120, 180, 300, 600];
 pub const TIMES: [&str; 8] = [
