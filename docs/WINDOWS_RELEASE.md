@@ -1,7 +1,12 @@
-# Capture Studio 0.1.69 for Windows
+# Capture Studio 0.1.70 for Windows
 
 - **Stream events** now shows the viewer’s name on more Streamer.bot follows and subscriptions. Anonymous events stay anonymous.
 - In **Stream events** and **Chat → Events**, messages appear below the amount or action. You can read a Super Chat, cheer or resubscription message without switching to chat.
+
+### Also included from 0.1.69
+
+- Choose **Virtual camera → Start horizontal** or **Start vertical**, then select **OBS Virtual Camera** in your video app. Install OBS Studio for Windows with its virtual camera driver first. OBS can stay closed.
+- The camera sends one layout at a time at 30 fps, even with preview off. Use **Camera on → Stop virtual camera** to keep an active stream or recording running. Choose a microphone in your video app.
 
 ### Also included from 0.1.68
 

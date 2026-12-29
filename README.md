@@ -2,6 +2,19 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Use a layout as a virtual camera on Windows
+
+1. Install [OBS Studio for Windows](https://obsproject.com/download) with its **OBS Virtual Camera** driver. Leave OBS closed or stop its virtual camera.
+2. In Capture Studio, prepare the scene you want to share. For portrait, enable **Settings → Preview → Wide + 9:16**, save, and arrange the **Vertical** canvas.
+3. In the top menu, choose **Virtual camera → Start horizontal** (1280 × 720) or **Start vertical** (720 × 1280). The menu shows **Camera on** and the active aspect ratio.
+4. In your call or video app, select **OBS Virtual Camera** as the camera. Select a microphone separately. Both layouts send video at 30 fps.
+
+The camera follows scene switches, source edits, effects and cursor settings even when Capture Studio is minimized or preview is off. As with a local recording, the feed excludes editor controls and the built-in chat and alert layers. Display capture still shows anything visible on the captured display.
+
+Starting the camera alone leaves recording, streaming and replay off. You can start or stop recording and streaming separately. Choose **Camera on → Stop virtual camera** to end just the camera. **Stop all** also ends the camera.
+
+The driver provides one device. To change layouts, stop the camera, start the other layout, then reselect the device in the receiving app. Some apps force a landscape picture or crop portrait video. If the device is missing, install or repair OBS Studio and restart the receiving app. If the camera is busy, stop the other producer. Avoid using OBS Virtual Camera as an input on the layout you send.
+
 ## Editing during capture
 
 The menus stay at the top while you stream, record or buffer replays. The timer and stream status appear just below them.
