@@ -1,5 +1,6 @@
 //! CPU rasterisation for editor controls, level meters and static artwork.
 //! Capture textures never enter this module. No render loop or GPU context.
+mod masks;
 mod meters;
 use crate::studio::{Appearance, ACCENTS};
 use ab_glyph::{point, Font, FontArc, ScaleFont};
@@ -91,6 +92,7 @@ fn system_fonts() -> Option<&'static [ab_glyph::FontArc; 2]> {
 }
 
 pub struct Canvas {
+    masks: masks::Masks,
     meters: [meters::Strip; 2 + crate::sound::routing::MAX_APPS],
     pub pixels: Pixmap,
     pub scale: f32,
@@ -101,12 +103,12 @@ pub struct Canvas {
 
 // Keep wrapping and rasterisation in agreement for mixed-script messages.
 fn glyphs<'a>(
-    font: &'a FontArc,
+    font: &'static FontArc,
     text: &'a str,
     size: f32,
     chat: bool,
-) -> impl Iterator<Item = (ab_glyph::PxScaleFont<&'a FontArc>, ab_glyph::GlyphId)> {
-    let scaled = move |face: &'a FontArc| {
+) -> impl Iterator<Item = (ab_glyph::PxScaleFont<&'static FontArc>, ab_glyph::GlyphId)> + 'a {
+    let scaled = move |face: &'static FontArc| {
         face.as_scaled(size * face.height_unscaled() / face.units_per_em().unwrap())
     };
     let primary = scaled(font);
@@ -127,6 +129,7 @@ fn glyphs<'a>(
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
         Self {
+            masks: Default::default(),
             meters: Default::default(),
             pixels: Pixmap::new(w, h).unwrap(),
             scale,
@@ -354,7 +357,7 @@ impl Canvas {
         };
         self.pixels.fill_rect(area, &paint, self.transform(), None);
     }
-    fn font(&self, bold: bool) -> &FontArc {
+    fn font(&self, bold: bool) -> &'static FontArc {
         if self.style.font == 2 {
             if let Some(fonts) = system_fonts() {
                 return &fonts[bold as usize];
@@ -407,7 +410,7 @@ impl Canvas {
         ink: impl Fn(f32, f32) -> Ink,
         clip: Rect,
     ) {
-        let font = self.font(bold).clone();
+        let font = self.font(bold);
         let mut pos = point(
             (x * self.scale).round(),
             ((y + size * 0.36) * self.scale).round(),
@@ -417,26 +420,44 @@ impl Canvas {
         let dst = self.pixels.data_mut();
         let origin = (pos.x, y * self.scale);
         let em = size * self.scale;
-        for (f, id) in glyphs(&font, text, em, self.chat_type) {
+        for (f, id) in glyphs(font, text, em, self.chat_type) {
             let glyph = id.with_scale_and_position(f.scale(), pos);
             pos.x += f.h_advance(id);
-            if let Some(outline) = f.outline_glyph(glyph) {
+            let mut blend = |x: i32, y: i32, a: u32| {
+                let index = ((y * w + x) * 4) as usize;
+                let pixel = &mut dst[index..index + 4];
+                let c = ink((x as f32 - origin.0) / em, (y as f32 - origin.1) / em);
+                let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                if a == 255 {
+                    pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                    return;
+                }
+                for k in 0..3 {
+                    pixel[k] =
+                        ((pixel[k] as u32 * (255 - a) + rgb[k] as u32 * a + 127) / 255) as u8;
+                }
+                pixel[3] = (a + (pixel[3] as u32 * (255 - a) + 127) / 255) as u8;
+            };
+            if let Some(mask) = self.masks.get(f.font, &glyph) {
+                mask.paint(&glyph, [left, top, right, bottom], blend);
+            } else if let Some(outline) = f.outline_glyph(glyph) {
                 let bounds = outline.px_bounds();
+                if (bounds.max.x as i32) <= left
+                    || (bounds.max.y as i32) <= top
+                    || bounds.min.x as i32 >= right
+                    || bounds.min.y as i32 >= bottom
+                {
+                    continue;
+                }
                 outline.draw(|gx, gy, coverage| {
                     let x = gx as i32 + bounds.min.x as i32;
                     let y = gy as i32 + bounds.min.y as i32;
-                    if x < left || y < top || x >= right || y >= bottom {
-                        return;
+                    if x >= left && y >= top && x < right && y < bottom {
+                        let a = (coverage * 255. + 0.5).clamp(0., 255.) as u32;
+                        if a != 0 {
+                            blend(x, y, a);
+                        }
                     }
-                    let i = ((y * w + x) * 4) as usize;
-                    let a = (coverage * 255. + 0.5).clamp(0., 255.) as u32;
-                    let c = ink((x as f32 - origin.0) / em, (y as f32 - origin.1) / em);
-                    let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-                    for k in 0..3 {
-                        dst[i + k] =
-                            ((dst[i + k] as u32 * (255 - a) + rgb[k] as u32 * a + 127) / 255) as u8;
-                    }
-                    dst[i + 3] = (a + (dst[i + 3] as u32 * (255 - a) + 127) / 255) as u8;
                 });
             }
         }
