@@ -244,7 +244,7 @@ impl Canvas {
             for row in
                 self.pixels.data_mut()[top * stride..bottom * stride].chunks_exact_mut(stride)
             {
-                for dst in row[left * 4..right * 4].chunks_exact_mut(4) {
+                for dst in row[left * 4..right * 4].as_chunks_mut::<4>().0 {
                     for (ch, s) in dst.iter_mut().zip(rgba) {
                         *ch = s + ((u16::from(*ch) * inv + 255) >> 8) as u8;
                     }
