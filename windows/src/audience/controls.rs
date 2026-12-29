@@ -188,7 +188,7 @@ impl Editor {
             return Err(STALE);
         }
         if view.filter == TIKTOK_FILTER || view.destination >= super::TIKTOK_CHAT {
-            return Err("TikFinity chat is read-only.");
+            return Err("TikTok chat is read-only.");
         }
         let (source, operation) = if let Some(text) = message {
             let text = text.trim();

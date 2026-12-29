@@ -57,7 +57,7 @@ impl View<'_> {
             "Alert designer",
             "Chat designer",
             "Accounts",
-            "TikFinity",
+            "TikTok",
             "Direct setup",
         ];
         let bot = ui.doc.audience.streamerbot.is_some();
@@ -84,7 +84,7 @@ impl View<'_> {
                     Tab::Overlay,
                     Tab::ChatDesign,
                     Tab::Accounts,
-                    Tab::TikFinity,
+                    Tab::TikTok,
                     Tab::Direct,
                 ][i])
             },
@@ -95,7 +95,7 @@ impl View<'_> {
         match t {
             Tab::Chat | Tab::Alerts => {
                 let alerts = t == Tab::Alerts;
-                let count = 3 + usize::from(ui.doc.audience.tikfinity);
+                let count = 3 + usize::from(ui.doc.audience.tiktok.enabled());
                 let cell = (w + 7.) / count as f32 - 7.;
                 for (i, c) in stats.channels[..count].iter().enumerate() {
                     let left = x + (cell + 7.) * i as f32;
@@ -162,12 +162,12 @@ impl View<'_> {
                         if ui.live.is_some() {
                             "Set up Accounts after capture stops."
                         } else {
-                            "Open Accounts to connect Twitch and YouTube through Streamer.bot."
+                            "Choose Accounts for Twitch and YouTube, or TikTok for LIVE chat."
                         }
                     } else if ui.live.is_none() && !desk.testing && !desk.listening() {
                         "Test your accounts here or start a stream to connect."
-                    } else if ui.doc.audience.tikfinity && !alerts {
-                        "TikTok chat is private and read-only. Keep TikFinity running on this PC to receive new messages."
+                    } else if ui.doc.audience.tiktok.enabled() && !alerts {
+                        "Send a new comment on TikTok during a LIVE to check the connection."
                     } else if bot && desk.testing && !alerts {
                         "Send a new message in your channel now. Earlier chat won’t appear here."
                     } else if alerts {
@@ -226,8 +226,8 @@ impl View<'_> {
                     && (!desk.testing || !stats.lines.is_empty())
                 {
                     "Your Chat overlay keeps updating in the preview when you end the test or close Audience."
-                } else if ui.doc.audience.tikfinity && !alerts {
-                    "TikTok chat is private and read-only. Keep TikFinity running on this PC to receive new messages."
+                } else if ui.doc.audience.tiktok.enabled() && !alerts {
+                    "TikTok chat is private and read-only. Open Windows → Chat to see all your messages together."
                 } else if bot && desk.testing && !alerts {
                     if stats.lines.is_empty() {
                         "Try sending directly from Twitch. For YouTube, check that Streamer.bot is monitoring the broadcast."
@@ -592,60 +592,82 @@ impl View<'_> {
                     );
                 }
             }
-            Tab::TikFinity => {
-                let enabled = ui.doc.audience.tikfinity;
-                self.service_icon(x + 19., y + 142., TIKTOK, 38.);
+            Tab::TikTok => {
+                let source = &ui.doc.audience.tiktok;
+                self.service_icon(x + 19., y + 139., TIKTOK, 38.);
                 self.c
-                    .text(x + 52., y + 132., "TikTok LIVE chat", 18., true, WHITE);
+                    .text(x + 52., y + 130., "TikTok LIVE chat", 18., true, WHITE);
                 self.c.text(
                     x + 52.,
-                    y + 155.,
-                    "Read-only  ·  Private chat windows",
+                    y + 153.,
+                    "Private and read-only  ·  No TikTok login or stream key",
                     13.,
                     false,
                     MUTED,
                 );
-                self.c.right(
-                    right,
-                    y + 142.,
-                    if enabled { "Enabled" } else { "Off" },
-                    14.,
-                    true,
-                    if enabled { MINT } else { MUTED },
-                );
-                for (i, (title, detail)) in [
-                    ("Open TikFinity Desktop on this PC", "Connect TikFinity to your TikTok LIVE. Keep the desktop app running."),
-                    ("Connect and test", "Capture Studio listens on 127.0.0.1, port 21213. A new LIVE comment confirms the connection."),
-                    ("Open Windows → Chat", "Choose All to see every channel together, or TikTok to see only TikTok comments."),
-                ].into_iter().enumerate() {
-                    let top = 184. + 76. * i as f32;
-                    let card = row(top, 68.);
-                    self.c.round(card, CARD, 8.);
-                    self.c.centre(rect(x + 10., card.y + 17., 33., 34.), &(i+1).to_string(), 16., true, ACCENT);
-                    self.c.text(x + 53., card.y + 22., title, 14., true, WHITE);
-                    self.c.fit_text(rect(x + 53., card.y + 34., w-65., 23.), detail, 13., false, MUTED);
-                }
-                info(self, 426., "No TikTok stream key needed for chat. Set up video separately in Multistream or through Restream.");
-                self.button(
-                    rect(x, y + 469., 194., 38.),
-                    None,
-                    if enabled {
-                        "Disconnect TikFinity"
-                    } else {
-                        "Connect and test"
-                    },
-                    cmd(Cmd::ToggleTikFinity),
-                    !enabled,
-                );
-                if enabled {
+                if source.enabled() {
                     self.button(
-                        rect(right - 150., y + 469., 150., 38.),
+                        rect(right - 138., y + 120., 138., 36.),
                         None,
-                        "View chat",
-                        tab(Tab::Chat),
-                        true,
+                        "Disconnect",
+                        cmd(Cmd::DisconnectTikTok),
+                        false,
                     );
                 }
+                let card = row(180., 167.);
+                self.c.round(card, CARD, 9.);
+                self.c.text(
+                    x + 16.,
+                    y + 206.,
+                    "Public TikTok username",
+                    15.,
+                    true,
+                    WHITE,
+                );
+                if source.username().is_some() {
+                    self.c
+                        .right(right - 16., y + 206., "Enabled", 13., true, MINT);
+                }
+                self.field(rect(x + 16., y + 225., w - 222., 38.), Field::Name);
+                self.button(
+                    rect(right - 194., y + 225., 178., 38.),
+                    None,
+                    "Connect and test",
+                    cmd(Cmd::ConnectTikTok),
+                    true,
+                );
+                for (offset, line) in [
+                    "Enter your @username. Capture Studio reads new LIVE comments without another app.",
+                    "This unofficial connection uses TikTok and Euler Stream. Your public channel is shared with them.",
+                    "Free usage limits apply. Access may change or be unavailable for some channels.",
+                ].into_iter().enumerate() {
+                    self.c.fit_text(rect(x+16.,y+269.+offset as f32 * 22., w-32.,22.), line, 13.,false,MUTED);
+                }
+                self.c.round(row(359., 78.), CARD, 9.);
+                let local = matches!(source, audience::TikTokChat::TikFinity);
+                self.c
+                    .text(x + 16., y + 383., "TikFinity Desktop", 15., true, WHITE);
+                self.c.fit_text(
+                    rect(x + 16., y + 395., w - 222., 24.),
+                    "Optional local connection on this PC using port 21213.",
+                    13.,
+                    false,
+                    MUTED,
+                );
+                if local {
+                    self.c
+                        .right(right - 16., y + 397., "Enabled", 13., true, MINT);
+                } else {
+                    self.button(
+                        rect(right - 194., y + 379., 178., 38.),
+                        None,
+                        "Use TikFinity",
+                        cmd(Cmd::UseTikFinity),
+                        false,
+                    );
+                }
+                info(self, 451., "Open Windows → Chat. Choose All to combine channels or TikTok to see only LIVE comments.");
+                info(self, 480., "Choose one chat connection at a time. Set up video separately in Multistream or through Restream.");
             }
             Tab::Accounts => {
                 self.c

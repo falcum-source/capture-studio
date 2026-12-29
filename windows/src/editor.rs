@@ -1107,6 +1107,13 @@ impl Editor {
                     .unwrap_or_default()
                     .port
                     .to_string(),
+                Page::Audience(crate::audience::Tab::TikTok) => self
+                    .doc
+                    .audience
+                    .tiktok
+                    .username()
+                    .map(|name| format!("@{name}"))
+                    .unwrap_or_default(),
                 Page::Audience(crate::audience::Tab::Direct) => {
                     option_env!("CAPTURE_TWITCH_CLIENT_ID")
                         .unwrap_or_default()

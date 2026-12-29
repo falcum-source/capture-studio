@@ -91,7 +91,7 @@ impl View<'_> {
             top += 35.;
         }
         // Copy only references under the listener lock, never render under it.
-        let (lines, tikfinity_status) = ui
+        let (lines, tiktok_status) = ui
             .with_feed(|b| {
                 let list = if events { &b.alerts } else { &b.chat };
                 let lines = list
@@ -120,12 +120,12 @@ impl View<'_> {
         let status = if sim {
             "Simulation"
         } else if filter == TIKTOK_FILTER {
-            if ui.doc.audience.tikfinity {
-                tikfinity_status
+            if ui.doc.audience.tiktok.enabled() {
+                tiktok_status
             } else {
-                "TikFinity off"
+                "TikTok off"
             }
-        } else if filter == 0 && ui.doc.audience.tikfinity {
+        } else if filter == 0 && ui.doc.audience.tiktok.enabled() {
             "Multi chat"
         } else if ui.doc.audience.streamerbot.is_some() {
             "Streamer.bot"
@@ -169,7 +169,7 @@ impl View<'_> {
                     ("New chat", Action::Sample(Feed::Chat))
                 }
             } else if filter == TIKTOK_FILTER {
-                ("TikFinity", Action::Open(Page::Audience(Tab::TikFinity)))
+                ("Set up", Action::Open(Page::Audience(Tab::TikTok)))
             } else if events {
                 ("Test events", Action::Simulate)
             } else {
@@ -313,8 +313,10 @@ impl View<'_> {
             );
             let hint = if sim {
                 "Waiting for samples…"
-            } else if filter == TIKTOK_FILTER && !ui.doc.audience.tikfinity {
-                "Link TikFinity while idle"
+            } else if filter == TIKTOK_FILTER && !ui.doc.audience.tiktok.enabled() {
+                "Set up TikTok while idle"
+            } else if filter == TIKTOK_FILTER && ui.doc.audience.tiktok.username().is_some() {
+                "Waiting for LIVE comments"
             } else if filter == TIKTOK_FILTER {
                 "Keep TikFinity Desktop open"
             } else if !ui.doc.audience.configured() && ui.live.is_some() {

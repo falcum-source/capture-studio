@@ -35,13 +35,49 @@ const SEEN: usize = 1024;
 const WAITING: usize = 8;
 pub const ROWS: usize = 5;
 
+/// Choose exactly one source to avoid duplicate TikTok messages.
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TikTokChat {
+    #[default]
+    Off,
+    Username(String),
+    TikFinity,
+}
+
+impl TikTokChat {
+    pub fn from_username(text: &str) -> Result<Self, &'static str> {
+        let input = text.trim();
+        let name = input.strip_prefix('@').unwrap_or(input);
+        if name.is_empty()
+            || name.len() > 24
+            || name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+        {
+            return Err("Enter a TikTok username, such as @yourchannel.");
+        }
+        Ok(Self::Username(name.to_owned()))
+    }
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+    pub fn username(&self) -> Option<&str> {
+        if let Self::Username(name) = self {
+            Some(name)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     // Streamer.bot takes precedence over saved direct accounts. All secrets
     // (including the WebSocket password) belong to the OS vault.
     pub streamerbot: Option<network::StreamerBot>,
-    pub tikfinity: bool,
+    pub tiktok: TikTokChat,
     pub videos: Vec<String>,
     pub twitch: bool,
     pub subscribers: [bool; 2],
@@ -54,6 +90,9 @@ impl Settings {
         if self.streamerbot.as_ref().is_some_and(|bot| !bot.valid()) {
             self.streamerbot = None;
         }
+        if let Some(name) = self.tiktok.username() {
+            self.tiktok = TikTokChat::from_username(name).unwrap_or_default();
+        }
         self.videos.retain(|v| valid_id(v));
         self.videos.truncate(2);
         self.videos.dedup();
@@ -64,7 +103,7 @@ impl Settings {
         }
     }
     pub fn configured(&self) -> bool {
-        self.tikfinity || self.streamerbot.is_some() || self.direct_accounts()
+        self.tiktok.enabled() || self.streamerbot.is_some() || self.direct_accounts()
     }
     pub fn direct_accounts(&self) -> bool {
         self.twitch || !self.videos.is_empty() || self.subscribers.contains(&true)
@@ -200,7 +239,7 @@ pub struct Line {
     pub alert: String,
     id: String,
     user: String,
-    // History and read-only TikFinity comments stay off public overlays.
+    // History and read-only TikTok comments stay off public overlays.
     recent: bool,
 }
 impl Line {

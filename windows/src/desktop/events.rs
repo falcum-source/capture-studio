@@ -304,7 +304,7 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
         c.centre(
             rect(0., b.cy(), b.w, 26.),
             if data.link == Some(Tab::Accounts) {
-                "Open Accounts or TikFinity to connect chat."
+                "Open Accounts or TikTok to connect chat."
             } else {
                 "Manage channels under Tools  ›  Chat and events."
             },

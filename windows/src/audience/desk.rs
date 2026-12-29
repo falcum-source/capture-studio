@@ -8,14 +8,16 @@ pub enum Tab {
     Overlay,
     ChatDesign,
     Accounts,
-    TikFinity,
+    TikTok,
     Direct,
     Subscribers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    ToggleTikFinity,
+    ConnectTikTok,
+    UseTikFinity,
+    DisconnectTikTok,
     Permissions,
     ChatSection(usize),
     ChatFilters,

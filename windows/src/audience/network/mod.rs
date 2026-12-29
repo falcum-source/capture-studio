@@ -7,6 +7,7 @@ mod streamerbot;
 pub use streamerbot::StreamerBot;
 pub mod subscribers;
 mod tikfinity;
+mod tiktok;
 mod twitch;
 mod youtube;
 use super::{Board, Channel, Event};
@@ -84,6 +85,7 @@ pub struct Connection {
     pub board: Shared,
     cancel: Cancel,
     threads: Vec<JoinHandle<()>>,
+    tiktok: Option<tiktok::Reader>,
 }
 impl Connection {
     fn new(board: Shared) -> Self {
@@ -91,6 +93,7 @@ impl Connection {
             board,
             cancel: Cancel::default(),
             threads: Vec::new(),
+            tiktok: None,
         }
     }
 
@@ -166,6 +169,7 @@ impl Connection {
 }
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.tiktok = None;
         self.cancel.stop();
         for h in &self.threads {
             h.thread().unpark()

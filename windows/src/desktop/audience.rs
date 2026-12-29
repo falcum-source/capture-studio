@@ -37,6 +37,7 @@ impl Window {
             self.view_audience();
             self.timer(self.focused());
         }
+        self.ui.sync_tiktok_chat();
     }
     unsafe fn set_test(&mut self, testing: bool) {
         self.ui.audience.testing = testing;
@@ -62,7 +63,7 @@ impl Window {
         let accounts = |page| {
             matches!(
                 page,
-                Page::Audience(Tab::Accounts | Tab::Direct | Tab::TikFinity)
+                Page::Audience(Tab::Accounts | Tab::Direct | Tab::TikTok)
             )
         };
         if matches!(old, Page::Audience(_)) && !matches!(self.ui.page, Page::Audience(_)) {
@@ -180,12 +181,27 @@ impl Window {
         if self.capture.is_some() {
             return;
         }
-        if cmd == ToggleTikFinity && self.ui.page == Page::Audience(Tab::TikFinity) {
-            let enabled = !self.ui.doc.audience.tikfinity;
-            self.ui.doc.audience.tikfinity = enabled;
+        if self.ui.page == Page::Audience(Tab::TikTok) {
+            use capture_studio::audience::TikTokChat;
+            let source = match cmd {
+                ConnectTikTok => match TikTokChat::from_username(&self.read(Field::Name)) {
+                    Ok(chat) => chat,
+                    Err(message) => {
+                        self.ui.notice(message, true);
+                        return;
+                    }
+                },
+                UseTikFinity => TikTokChat::TikFinity,
+                DisconnectTikTok => TikTokChat::Off,
+                _ => return,
+            };
+            let enabled = source.enabled();
+            self.ui.doc.audience.tiktok = source;
             self.ui.audience.reset_listener();
             if enabled {
                 self.ui.open(Page::Audience(Tab::Chat));
+            } else {
+                self.set(Field::Name, "");
             }
             self.persist();
             self.set_test(enabled);

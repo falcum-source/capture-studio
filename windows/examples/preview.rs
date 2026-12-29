@@ -76,10 +76,10 @@ fn main() {
             Page::Audience(capture_studio::audience::Tab::Chat),
         ),
         (
-            "tikfinity",
+            "tiktok-chat",
             980,
             600,
-            Page::Audience(capture_studio::audience::Tab::TikFinity),
+            Page::Audience(capture_studio::audience::Tab::TikTok),
         ),
         (
             "accounts",

@@ -2,7 +2,7 @@ use capture_studio::{
     audience::{
         controls::{Control, TIKTOK_FILTER},
         network::{Connection, StreamerBot},
-        twitch, youtube, Command, Options, Settings, Tab, TIKTOK_CHAT,
+        twitch, youtube, Command, Options, Settings, Tab, TikTokChat, TIKTOK_CHAT,
     },
     draw::Canvas,
     editor::{Action, Editor, Effect, Page},
@@ -118,7 +118,7 @@ fn chat_reconnects_keeps_youtube_and_twitch_separate_and_stays_private() {
     }
     wait(|| board.lock().unwrap().chat.len() >= 7);
     let mut ui = Editor::new(Studio::default());
-    ui.doc.audience.tikfinity = true;
+    ui.doc.audience.tiktok = TikTokChat::TikFinity;
     ui.audience.use_board(board.clone());
     ui.audience.view(false);
     assert_eq!(ui.audience.snapshot.total, 7);
@@ -134,21 +134,21 @@ fn chat_reconnects_keeps_youtube_and_twitch_separate_and_stays_private() {
 #[test]
 fn setup_works_alone_or_with_streamerbot_and_never_redirects_replies() {
     let old: Settings = serde_json::from_value(json!({})).unwrap();
-    assert!(!old.tikfinity && !old.configured());
+    assert!(!old.tiktok.enabled() && !old.configured());
     let mut ui = Editor::new(Studio::default());
-    ui.doc.audience.tikfinity = true;
+    ui.doc.audience.tiktok = TikTokChat::TikFinity;
     assert!(ui.doc.audience.configured());
     assert!(!ui.doc.audience.includes_twitch());
     ui.doc.audience.streamerbot = Some(StreamerBot::default());
     let saved = serde_json::to_string(&ui.doc).unwrap();
     ui.doc = Studio::read(&saved, || panic!());
-    assert!(ui.doc.audience.tikfinity && ui.doc.audience.streamerbot.is_some());
+    assert!(ui.doc.audience.tiktok.enabled() && ui.doc.audience.streamerbot.is_some());
 
     let panel = Panel::Chat;
     let action = |ctrl| Action::FeedControl(panel, ctrl);
     let tab = action(Control::Filter(TIKTOK_FILTER));
-    let setup = Action::Open(Page::Audience(Tab::TikFinity));
-    let toggle = Action::Audience(Command::ToggleTikFinity);
+    let setup = Action::Open(Page::Audience(Tab::TikTok));
+    let toggle = Action::Audience(Command::ConnectTikTok);
     let mut dock = Canvas::new(218, 275, 1.);
     ui.render_panel(panel, &mut dock);
     for id in 0..=4 {
@@ -165,7 +165,7 @@ fn setup_works_alone_or_with_streamerbot_and_never_redirects_replies() {
         .is_none());
     assert_eq!(
         ui.prepare_chat(panel, Some("hello".into())).err(),
-        Some("TikFinity chat is read-only.")
+        Some("TikTok chat is read-only.")
     );
 
     let mut canvas = Canvas::new(920, 560, 1.);
@@ -178,10 +178,51 @@ fn setup_works_alone_or_with_streamerbot_and_never_redirects_replies() {
     assert_eq!(ui.hit(r.cx(), r.cy()), Some(toggle));
     assert_eq!(
         ui.action(toggle, ""),
-        Effect::Audience(Command::ToggleTikFinity)
+        Effect::Audience(Command::ConnectTikTok)
     );
     ui.open(Page::Audience(Tab::Chat));
     ui.live = Some(Live::new(Mode::Stream, &ui.doc));
     assert_eq!(ui.action(setup, ""), Effect::None);
     assert_eq!(ui.action(toggle, ""), Effect::None);
+}
+
+#[test]
+fn public_username_round_trips_with_other_feeds_and_requires_an_explicit_connection() {
+    use capture_studio::editor::Field;
+    for input in [
+        "",
+        "@",
+        "a..b.",
+        "@@abc",
+        "not a username",
+        "https://example.org/user",
+        "aaaaaaaaaaaaaaaaaaaaaaaaa",
+        "foo?token=bar",
+    ] {
+        assert!(TikTokChat::from_username(input).is_err());
+    }
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.audience.tiktok = TikTokChat::from_username(" @creator_1.live ").unwrap();
+    ui.doc.audience.twitch = true;
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    ui.doc = Studio::read(&saved, || panic!());
+    assert_eq!(ui.doc.audience.tiktok.username(), Some("creator_1.live"));
+    assert!(ui.doc.audience.twitch);
+    ui.open(Page::Audience(Tab::TikTok));
+    assert_eq!(ui.edit_value(Field::Name), "@creator_1.live");
+    let mut canvas = Canvas::new(920, 560, 1.);
+    ui.render(&mut canvas);
+    for a in [
+        Action::Field(Field::Name),
+        Action::Audience(Command::ConnectTikTok),
+        Action::Audience(Command::UseTikFinity),
+        Action::Audience(Command::DisconnectTikTok),
+    ] {
+        let r = ui.area(a).unwrap();
+        assert_eq!(ui.hit(r.cx(), r.cy()), Some(a));
+    }
+    assert!(!ui.audience.listening());
+    ui.doc.audience.tiktok = TikTokChat::Username("https://invalid".into());
+    ui.doc.audience.clean();
+    assert_eq!(ui.doc.audience.tiktok, TikTokChat::Off);
 }
