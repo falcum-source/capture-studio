@@ -402,7 +402,7 @@ impl Video {
         }
         let now = time.us;
         let mode = self.tuning.mode(now, self.streaming, hot);
-        self.enc.set_quality(mode);
+        self.enc.set_quality(now, mode);
         self.dirty |= self.gpu.set_detail(mode == StreamMode::Detail);
         // Async drivers can signal input credit while other outputs or the
         // desktop are being polled. Recheck once, without waiting on the GPU.

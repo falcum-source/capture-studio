@@ -67,6 +67,46 @@ impl StreamMode {
     }
 }
 
+/// A driver can reject a live change even after advertising support.
+/// Remember what actually succeeded. A rejected increase can wait for
+/// another mode change, but retry a refused reduction while under load.
+pub struct QualityHint {
+    original: u32,
+    range: [u32; 3],
+    applied: u32,
+    requested: u32,
+    retry_at: Option<u64>,
+}
+
+impl QualityHint {
+    pub fn new(original: u32, range: [u32; 3]) -> Self {
+        Self {
+            original,
+            range,
+            applied: original,
+            requested: original,
+            retry_at: None,
+        }
+    }
+
+    pub fn apply(&mut self, us: u64, mode: StreamMode, set: impl FnOnce(u32) -> bool) {
+        let value = mode.quality_hint(self.original, self.range);
+        if self.requested == value && self.retry_at.is_none_or(|retry| us < retry) {
+            return;
+        }
+        self.requested = value;
+        self.retry_at = None;
+        if value == self.applied {
+            return;
+        }
+        if set(value) {
+            self.applied = value;
+        } else if value < self.applied {
+            self.retry_at = Some(us.saturating_add(1_000_000));
+        }
+    }
+}
+
 impl StreamTuning {
     pub fn configure(&mut self, tier: usize, sessions: usize) {
         self.tier = tier;
@@ -394,6 +434,41 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_quality_increases_never_hammer_the_driver_or_require_a_restore() {
+        use StreamMode::*;
+        let mut hint = QualityHint::new(40, [0, 100, 1]);
+        hint.apply(0, Detail, |value| {
+            assert_eq!(value, 75);
+            false
+        });
+        hint.apply(15_000_000, Detail, |_| panic!());
+        hint.apply(15_010_000, Economy, |_| panic!());
+        hint.apply(15_020_000, Balanced, |value| value == 60);
+        assert_eq!(hint.applied, 60);
+    }
+
+    #[test]
+    fn a_refused_load_reduction_retries_and_heat_preempts_the_retry_timer() {
+        use StreamMode::*;
+        let mut hint = QualityHint::new(40, [0, 100, 1]);
+        hint.apply(0, Detail, |value| value == 75);
+        hint.apply(10, Balanced, |_| false);
+        hint.apply(100_000, Balanced, |_| panic!());
+        assert_eq!(hint.applied, 75);
+        hint.apply(200_000, Economy, |_| false);
+        hint.apply(1_199_999, Economy, |_| panic!());
+        assert_eq!(hint.applied, 75);
+        hint.apply(1_200_000, Economy, |value| value == 40);
+        assert_eq!(hint.applied, 40);
+        hint.apply(2_200_000, Economy, |_| panic!());
+        hint.apply(2_300_000, Detail, |_| true);
+        hint.apply(2_400_000, Economy, |_| false);
+        hint.apply(2_500_000, Detail, |_| panic!());
+        hint.apply(3_500_000, Detail, |_| panic!());
+        assert_eq!(hint.applied, 75);
+    }
 
     #[test]
     fn quality_follows_the_real_encoder_count_and_backs_off_under_load() {
