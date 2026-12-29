@@ -96,6 +96,7 @@ const UPLOAD_VIDEO: usize = 30;
 const UPLOAD_RESUME: usize = 18;
 const AUDIO_PRESSURE: usize = 50;
 const UPLOAD_AUDIO: usize = 96;
+const MIN_UPLOAD_BPS: u32 = 450_000;
 
 struct Backlog {
     since: u64,
@@ -736,14 +737,23 @@ impl RateCap {
         };
     }
     pub fn ceiling(&self, target: u32) -> u32 {
-        // Network and thermal limits already constrain admission. Apply
-        // the tighter correction once, against the original encoder target.
-        let percent = if self.trimming {
-            90
+        // Percentages of the configured target and current upload budget.
+        let (target_pct, budget_pct) = if self.trimming {
+            (90, 95)
         } else {
-            [100, 70, 50, 35, 25, 15][self.step]
+            [(100, 100), (70, 95), (50, 80), (35, 65), (25, 50), (15, 35)][self.step]
         };
-        self.limit.min((target as u64 * percent / 100) as u32)
+        let request = self
+            .limit
+            .min((u64::from(target) * target_pct / 100) as u32);
+        if self.local || self.limit >= target || budget_pct == 100 {
+            return request;
+        }
+        // At e.g. 3 Mbps on a 6 Mbps profile, the first two burst ceilings
+        // would still ask for all 3 Mbps. Leave a little room to drain the
+        // excess while the driver catches up. Take the lower ceiling once.
+        let reduced = (u64::from(self.limit) * budget_pct / 100) as u32;
+        request.min(reduced.max(MIN_UPLOAD_BPS))
     }
 }
 #[cfg(test)]
@@ -980,6 +990,56 @@ mod tests {
     }
 
     #[test]
+    fn a_reduced_live_budget_can_drain_driver_overrun_without_skipping() {
+        let target = 6_000_000;
+        let limit = 3_000_000;
+        for fps in [30u64, 60] {
+            for excess in [0, 2, 5, 10, 15] {
+                let mut cap = RateCap::new(true);
+                let mut pending = [limit; 3];
+                let mut minimum = limit;
+                let mut bits = 0;
+                for i in 0..60 * fps {
+                    let now = i * 1_000_000 / fps;
+                    assert!(cap.allow(now, limit), "{fps} fps, +{excess}% at {now}");
+                    let request = cap.ceiling(target);
+                    assert!(request <= limit);
+                    minimum = minimum.min(request);
+                    let applied = std::mem::replace(&mut pending[i as usize % 3], request);
+                    let bytes = (u64::from(applied) * (100 + excess) + 400 * fps) / (800 * fps);
+                    cap.sent(bytes as usize, false);
+                    bits += bytes * 8;
+                }
+                assert_eq!(minimum < limit, excess > 0);
+                assert!((2_970_000..=3_030_000).contains(&(bits / 60)));
+                assert!(cap.allow(62_000_000, limit));
+                assert_eq!(cap.ceiling(target), limit);
+            }
+        }
+    }
+
+    #[test]
+    fn extra_headroom_preserves_the_floor_local_files_and_normal_keyframes() {
+        let target = 6_000_000;
+        let mut upload = RateCap::new(true);
+        let mut local = RateCap::new(false);
+        for cap in [&mut upload, &mut local] {
+            assert!(cap.allow(0, 3_000_000));
+            cap.sent(105_000, true);
+            assert!(cap.allow(16_667, 3_000_000));
+            assert_eq!(cap.ceiling(target), 3_000_000);
+            // A full queue still enforces the hard limit.
+            cap.sent(130_000, false);
+        }
+        assert!(!upload.allow(33_333, 3_000_000));
+        assert!(upload.ceiling(target) < 3_000_000);
+        assert!(local.allow(33_333, 3_000_000));
+        assert_eq!(local.ceiling(target), 3_000_000);
+        assert!(!upload.allow(50_000, MIN_UPLOAD_BPS));
+        assert_eq!(upload.ceiling(target), MIN_UPLOAD_BPS);
+    }
+
+    #[test]
     fn gradual_feedback_leaves_the_emergency_cap_and_local_recordings_intact() {
         let target = 6_000_000;
         let mut upload = RateCap::new(true);
@@ -1161,7 +1221,7 @@ impl Bandwidth {
                 // ordinary 20% steps even on a very slow sample.
                 let next = self.network * 4 / 5;
                 let cut = ceiling.map_or(next, |bps| bps.clamp(next * 4 / 5, next));
-                self.network = cut.max(self.target.min(450_000));
+                self.network = cut.max(self.target.min(MIN_UPLOAD_BPS));
                 self.last_cut = Some(us);
             }
         } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
