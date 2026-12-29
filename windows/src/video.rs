@@ -438,7 +438,7 @@ impl Video {
         {
             return Ok(());
         }
-        if !room {
+        if !room || (self.streaming && self.sinks.defer_video(force_key)) {
             self.skip(DropReason::Limited, 1);
             return Ok(());
         }
@@ -487,6 +487,9 @@ impl Video {
         }
         self.dirty = false;
         self.last_input = now;
+        if self.streaming {
+            self.sinks.video_submitted(now);
+        }
         self.need = self.need.saturating_sub(1);
         if self.events.is_none() {
             self.pump()?;
