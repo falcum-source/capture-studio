@@ -39,8 +39,7 @@ pub struct FrameTime {
 pub struct StreamTuning {
     tier: usize,
     sessions: usize,
-    stalls: u8,
-    window_start: u64,
+    stalls: [Option<u64>; 2],
     resume: u64,
 }
 
@@ -75,17 +74,15 @@ impl StreamTuning {
     }
 
     pub fn stall(&mut self, us: u64) {
-        // Ignore an isolated late poll. Back off after three stalls in one
-        // second, and only retry once capture has had time to stabilise.
-        if us.saturating_sub(self.window_start) >= 1_000_000 {
-            self.window_start = us;
-            self.stalls = 0;
+        // A late tick may also find the encoder busy. Count that poll
+        // once, then back off for three distinct stalls in any one second.
+        if self.stalls[1] == Some(us) {
+            return;
         }
-        self.stalls += 1;
-        if self.stalls >= 3 {
-            self.resume = us + 15_000_000;
-            self.stalls = 0;
+        if self.stalls[0].is_some_and(|first| us.saturating_sub(first) <= 1_000_000) {
+            self.resume = us.saturating_add(15_000_000);
         }
+        self.stalls = [self.stalls[1], Some(us)];
     }
 
     pub fn mode(&self, us: u64, streaming: bool, hot: bool) -> StreamMode {
@@ -427,6 +424,21 @@ mod tests {
         assert_eq!(tune.mode(2_000_000, true, false), Economy);
         assert_eq!(tune.mode(16_999_999, true, false), Economy);
         assert_eq!(tune.mode(17_000_000, true, false), Detail);
+    }
+
+    #[test]
+    fn late_and_busy_on_one_tick_only_count_once_across_a_second_boundary() {
+        let mut tune = StreamTuning::default();
+        tune.configure(2, 1);
+        for us in [0, 900_000, 900_000, 1_100_000, 1_100_000] {
+            tune.stall(us);
+            assert_eq!(tune.mode(us, true, false), StreamMode::Detail);
+        }
+        tune.stall(1_200_000);
+        assert_eq!(tune.mode(1_200_000, true, false), StreamMode::Economy);
+        tune.stall(1_350_000);
+        assert_eq!(tune.mode(16_200_000, true, false), StreamMode::Economy);
+        assert_eq!(tune.mode(16_350_000, true, false), StreamMode::Detail);
     }
 
     #[test]
