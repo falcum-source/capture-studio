@@ -134,6 +134,43 @@ impl Window {
             .map_or(self.scale, |c| c.scale)
     }
 
+    pub(super) unsafe fn panel_wheel(&mut self, h: HWND, w: WPARAM, l: LPARAM) {
+        use capture_studio::audience::controls::Control;
+        use capture_studio::panels::FEEDS;
+
+        if self.ui.page != Page::Studio || self.panel_drag.is_some() {
+            return;
+        }
+        let mut cursor = POINT {
+            x: l.0 as i16 as i32,
+            y: (l.0 >> 16) as i16 as i32,
+        };
+        if !ScreenToClient(h, &mut cursor).as_bool() {
+            return;
+        }
+        let window = self.panel_for(h);
+        let scale = self.panel_scale(window);
+        let x = cursor.x as f32 / scale;
+        let y = cursor.y as f32 / scale;
+        let delta = (w.0 >> 16) as i16;
+        if self.ui.scroll_sources(window, x, y, delta) {
+            let _ = InvalidateRect(h, None, false);
+            return;
+        }
+        let panel = window.or_else(|| {
+            FEEDS.into_iter().find(|&p| {
+                let slot = self.ui.panel_row.slots[p as usize];
+                slot.is_some_and(|r| r.contains(x, y))
+            })
+        });
+        if let Some(p) = panel.filter(|p| *p != Panel::Stats && p.feed().is_some()) {
+            self.act(Action::FeedControl(
+                p,
+                Control::Scroll(if delta > 0 { 2 } else { -2 }),
+            ));
+        }
+    }
+
     unsafe fn initial_bounds(&self, panel: Panel) -> Bounds {
         let scale = self.scale.max(0.75);
         let slot = self.ui.panel_row.slots[panel as usize].unwrap_or_default();

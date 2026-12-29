@@ -1,4 +1,9 @@
-# Capture Studio 0.1.70 for Windows
+# Capture Studio 0.1.71 for Windows
+
+- Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
+- Drag the horizontal handle above **Scenes** through **Controls** up or down to resize the bottom row. Side panels stay in place. Capture Studio remembers the height. **Windows → Reset layout** restores automatic sizing.
+
+### Also included from 0.1.70
 
 - **Stream events** now shows the viewer’s name on more Streamer.bot follows and subscriptions. Anonymous events stay anonymous.
 - In **Stream events** and **Chat → Events**, messages appear below the amount or action. You can read a Super Chat, cheer or resubscription message without switching to chat.

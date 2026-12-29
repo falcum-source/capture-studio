@@ -2623,7 +2623,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     let y = pt.y as f32 / scale;
                     cursor = match window.ui.hit_in(panel,x, y) {
                         Some(Action::Divider(capture_studio::panels::Divider::Column(_)))=>IDC_SIZEWE,
-                        Some(Action::Divider(capture_studio::panels::Divider::Rows(..)))=>IDC_SIZENS,
+                        Some(Action::Divider(_))=>IDC_SIZENS,
                         Some(Action::PanelCommand(PanelCommand::Drag(_))) => IDC_SIZEALL,
                         Some(Action::Resize(Handle::TopLeft | Handle::BottomRight)) => IDC_SIZENWSE,
                         Some(Action::Resize(Handle::TopRight | Handle::BottomLeft)) => IDC_SIZENESW,
@@ -2648,7 +2648,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 window.ui.scroll_dropdown(if (w.0 >> 16) as i16 > 0 { -3 } else { 3 });
                 window.redraw();
             } else {
-                window.feed_wheel(h,w,l);
+                window.panel_wheel(h,w,l);
             }
         }),
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(h,msg,l)),
