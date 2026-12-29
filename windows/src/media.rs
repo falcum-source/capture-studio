@@ -701,6 +701,8 @@ pub struct RateCap {
     local: bool,
 }
 impl RateCap {
+    const STEP_US: u64 = 250_000;
+
     /// Uploads retain the strict half-second burst budget. A local-only
     /// encoder need not shed frames over a single large IDR. Allow up to
     /// two seconds of headroom while still bounding sustained overshoot.
@@ -739,7 +741,8 @@ impl RateCap {
             self.burst_ticks = 0;
         }
         self.interval_bits = 0;
-        if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= 250000 {
+        if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= Self::STEP_US
+        {
             want = (self.step + 1).min(5);
         }
         if want > self.step {
@@ -787,7 +790,7 @@ impl RateCap {
         let (target_pct, budget_pct) = if self.trimming {
             (90, 95)
         } else {
-            [(100, 100), (70, 95), (50, 80), (35, 65), (25, 50), (15, 35)][self.step]
+            [(100, 100), (70, 95), (50, 85), (35, 65), (25, 50), (15, 35)][self.step]
         };
         let request = self
             .limit
@@ -795,9 +798,17 @@ impl RateCap {
         if self.local || self.limit >= target || budget_pct == 100 {
             return request;
         }
-        // At e.g. 3 Mbps on a 6 Mbps profile, the first two burst ceilings
+        // At 3 Mbps on a 6 Mbps profile, the first two burst ceilings
         // would still ask for all 3 Mbps. Leave a little room to drain the
         // excess while the driver catches up. Take the lower ceiling once.
+        // If the second step persists, allow one more correction before
+        // the hard cap has to start skipping input frames.
+        let budget_pct =
+            if self.step == 2 && self.last.saturating_sub(self.stepped) >= Self::STEP_US {
+                65
+            } else {
+                budget_pct
+            };
         let reduced = (u64::from(self.limit) * budget_pct / 100) as u32;
         request.min(reduced.max(MIN_UPLOAD_BPS))
     }
@@ -1062,6 +1073,29 @@ mod tests {
                 assert_eq!(cap.ceiling(target), limit);
             }
         }
+    }
+
+    #[test]
+    fn a_sustained_burst_gets_more_room_to_drain_before_the_hard_limit() {
+        let mut cap = RateCap::new(true);
+        let limit = 3_000_000;
+        let target = 6_000_000;
+        assert!(cap.allow(0, limit));
+        cap.sent(160_000, false);
+        assert!(cap.allow(16_667, limit));
+        assert_eq!(cap.ceiling(target), 2_550_000);
+        // Output is still filling the whole reduced budget. The driver
+        // should get time to respond before the next request.
+        cap.sent(90_000, false);
+        assert!(cap.allow(256_667, limit));
+        assert_eq!(cap.ceiling(target), 2_550_000);
+        cap.sent(3_750, false);
+        assert!(cap.allow(266_667, limit));
+        assert_eq!(cap.ceiling(target), 1_950_000);
+        // No change to a full rate profile's existing 50% ceiling.
+        assert_eq!(cap.ceiling(limit), 1_500_000);
+        assert!(cap.allow(600_000, limit));
+        assert_eq!(cap.ceiling(target), limit);
     }
 
     #[test]
