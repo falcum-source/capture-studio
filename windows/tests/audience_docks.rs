@@ -123,6 +123,49 @@ fn new_feeds_share_the_simulation_and_never_target_a_live_message() {
 }
 
 #[test]
+fn paid_events_keep_the_amount_and_wrap_the_viewer_message_below_it() {
+    for panel in [Panel::Events, Panel::Chat] {
+        let render = |text: &str| {
+            let mut ui = Editor::new(Studio::default());
+            ui.feed_control(panel, Control::Filter(3));
+            let mut line = Line::example();
+            line.text = text.into();
+            ui.audience
+                .board
+                .lock()
+                .unwrap()
+                .apply(Event::Message(line));
+            let mut c = Canvas::new(240, 340, 1.);
+            ui.render_panel(panel, &mut c);
+            c.pixels
+        };
+        let empty = render("");
+        let note = render("Good luck!");
+        let long = render("Good luck! That was an incredible save. One more round?");
+        // The gold amount stays in place. Compare only the text column below it,
+        // excluding the icon, which moves to the centre of the taller row.
+        let gold = |p: &tiny_skia::Pixmap| {
+            (0..p.height()).rev().find(|&y| {
+                (50..p.width()).any(|x| {
+                    let pixel = p.pixel(x, y).unwrap();
+                    pixel.red() == 0xff && pixel.green() == 0xd4 && pixel.blue() == 0x77
+                })
+            })
+        };
+        let bottom = gold(&empty).unwrap();
+        assert_eq!(gold(&note), Some(bottom));
+        assert_eq!(gold(&long), Some(bottom));
+        let last_text = |p: &tiny_skia::Pixmap| {
+            (bottom + 1..p.height())
+                .rev()
+                .find(|&y| (50..p.width()).any(|x| p.pixel(x, y).unwrap().green() > 150))
+        };
+        assert_eq!(last_text(&empty), None);
+        assert!(last_text(&long).unwrap() > last_text(&note).unwrap());
+    }
+}
+
+#[test]
 fn detached_chat_has_its_own_hit_map_and_tabs() {
     let mut ui = Editor::new(Studio::default());
     let panel = Panel::Chat;
