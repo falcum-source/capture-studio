@@ -94,7 +94,6 @@ pub struct Canvas {
     meters: [meters::Strip; 2 + crate::sound::routing::MAX_APPS],
     pub pixels: Pixmap,
     pub scale: f32,
-    fonts: [FontArc; 2],
     pub(crate) chat_type: bool,
     pub style: Appearance,
     pub backdrop: crate::studio::Backdrop,
@@ -134,10 +133,6 @@ impl Canvas {
             style: Appearance::default(),
             backdrop: Default::default(),
             chat_type: false,
-            fonts: [
-                FontArc::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
-                FontArc::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
-            ],
         }
     }
     pub fn bounds(&self) -> Rect {
@@ -377,7 +372,15 @@ impl Canvas {
                 ]
             })[weight];
         }
-        &self.fonts[weight]
+        // Tiny overlay and effect canvases often contain no text. Parse the
+        // embedded faces once, on first use, and share them across threads.
+        static FONTS: std::sync::LazyLock<[FontArc; 2]> = std::sync::LazyLock::new(|| {
+            [
+                FontArc::try_from_slice(include_bytes!("../assets/Inter450.ttf")).unwrap(),
+                FontArc::try_from_slice(include_bytes!("../assets/Inter630.ttf")).unwrap(),
+            ]
+        });
+        &FONTS[weight]
     }
     pub fn measure(&self, text: &str, size: f32, bold: bool) -> f32 {
         glyphs(self.font(bold), text, size, self.chat_type)

@@ -609,7 +609,7 @@ fn wrapping_is_bounded_and_filtering_never_deletes_the_private_feed() {
     let now = Instant::now();
     let display = board.configured_display(&s, false, now).unwrap();
     assert_eq!(display.messages.len(), 1);
-    let chat = Tiles::new(&display, None).chat.unwrap().bitmap;
+    let chat = &Tiles::new(&display, None).chat.unwrap().bitmap;
     assert!((200..=chat::HEIGHT).contains(&chat.height()));
     assert!(chat
         .data()
@@ -1274,10 +1274,10 @@ fn full_stack_scrolls_out_but_moderated_messages_are_removed_immediately() {
                 .configured_display(&s, false, now + Duration::from_millis(ms))
                 .unwrap();
             assert_eq!(display.messages.len(), 1);
-            Tiles::render(&display, None, &mut renderer)
-                .chat
-                .unwrap()
-                .bitmap
+            std::sync::Arc::unwrap_or_clone(
+                Tiles::render(&display, None, &mut renderer).chat.unwrap(),
+            )
+            .bitmap
         };
         board.apply(viewer("a", "Leaving the stack"));
         let _ = draw(&mut board, 0);
@@ -1631,7 +1631,7 @@ fn an_arrival_does_not_restart_the_fade_of_a_timed_outgoing_row() {
     let mut renderer = chat::ChatRenderer::default();
     let mut draw = |board: &mut Board, now| {
         let d = board.configured_display(&s, false, now).unwrap();
-        Tiles::render(&d, None, &mut renderer).chat.unwrap().bitmap
+        std::sync::Arc::unwrap_or_clone(Tiles::render(&d, None, &mut renderer).chat.unwrap()).bitmap
     };
     let before = draw(&mut board, midway);
     assert!(peak_alpha(&before).abs_diff(128) <= 1);

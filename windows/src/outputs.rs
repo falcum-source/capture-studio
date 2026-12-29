@@ -47,6 +47,39 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Keep 30 fps for screen shares so fine lines, slides and UI text get
+    /// the entire Twitch budget without doubling the pixel rate.
+    pub fn twitch_detail(tier: usize, vertical: bool) -> Self {
+        Self {
+            lines: if tier == 0 { 720 } else { 1080 },
+            fps: 30,
+            kbps: 6000,
+            vertical,
+            automatic: false,
+        }
+    }
+
+    /// Explicit video-only budgets for YouTube. Keep edited rates unchanged
+    /// when a user changes frame rate, canvas or codec.
+    pub fn youtube_kbps(self, codec: Codec) -> u32 {
+        let (avc, efficient) = match (self.lines, self.fps) {
+            (720, 30) => (4000, 3000),
+            (720, _) => (6000, 5000),
+            (936, 30) => (8000, 6000),
+            (936, _) => (10_000, 8000),
+            (1080, 30) => (10_000, 8000),
+            (1080, _) => (12_000, 10_000),
+            (1440, 30) => (15_000, 12_000),
+            (1440, _) => return recommended_1440_kbps(2, codec),
+            _ => return self.kbps,
+        };
+        if codec == Codec::H264 {
+            avc
+        } else {
+            efficient
+        }
+    }
+
     /// Keep a full 60 Hz timeline on capable PCs. At Twitch's 6 Mbps
     /// ceiling, 1664x936 gives each pixel ~33% more bits than 1920x1080.
     pub fn twitch_motion(tier: usize, vertical: bool) -> Self {

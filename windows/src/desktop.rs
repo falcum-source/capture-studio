@@ -1215,9 +1215,6 @@ impl Window {
             }
             if preview {
                 self.preview_tick(missed);
-                if self.ui.chat_preview_tick(now) {
-                    let _ = InvalidateRect(self.h, None, false);
-                }
             }
             if simulation && self.ui.simulation_tick(now) {
                 self.redraw();
@@ -1783,6 +1780,7 @@ impl Window {
                         | Action::Automatic
                         | Action::SuggestedBitrate
                         | Action::TwitchMotion
+                        | Action::TwitchDetail
                         | Action::Field(_)
                 )
             {

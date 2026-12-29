@@ -507,12 +507,19 @@ pub struct Preview {
     gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
+    replay_pending: bool,
     replay: Option<(Instant, Vec<LineRef>)>,
 }
 impl Preview {
+    // Measure the animation from its first paint. Rebuilding the designer
+    // after a click can take longer than the entrance on a busy machine.
+    pub(super) fn replay(&mut self) {
+        self.replay_pending = true;
+    }
+
     // Post one more sample to the existing stack. Keep the previous rows
     // eligible for the same exit animation as a full live overlay.
-    pub(super) fn replay(&mut self, style: &ChatStyle) {
+    fn start_replay(&mut self, style: &ChatStyle) {
         let Some(start) = self.started else { return };
         let Some(index) = self
             .lines
@@ -611,6 +618,9 @@ impl Preview {
                 }
                 self.lines.push(std::sync::Arc::new(l));
             }
+        }
+        if std::mem::take(&mut self.replay_pending) {
+            self.start_replay(style);
         }
         let lines: Vec<_> = self
             .lines

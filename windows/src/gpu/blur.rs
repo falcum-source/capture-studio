@@ -41,7 +41,7 @@ impl Blur {
             .retain(|slot, _| !matches!(slot, Slot::Transition(..)));
     }
 
-    fn context(&mut self, device: &ID3D11Device) -> Result<ID2D1DeviceContext> {
+    pub(super) fn context(&mut self, device: &ID3D11Device) -> Result<ID2D1DeviceContext> {
         if let Some(ctx) = &self.context {
             return Ok(ctx.clone());
         }
@@ -66,7 +66,7 @@ struct Pass {
     view: ID3D11VideoProcessorInputView,
 }
 
-unsafe fn bitmap(
+pub(super) unsafe fn bitmap(
     ctx: &ID2D1DeviceContext,
     texture: &ID3D11Texture2D,
     options: D2D1_BITMAP_OPTIONS,
@@ -148,7 +148,7 @@ unsafe fn blur_effect(
     Ok(effect)
 }
 
-unsafe fn render(
+pub(super) unsafe fn render(
     ctx: &ID2D1DeviceContext,
     target: &ID2D1Bitmap1,
     effect: &ID2D1Image,
@@ -312,33 +312,104 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::detail::Cubic;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+    unsafe fn warp() -> Result<ID3D11Device> {
+        let mut device = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_WARP,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        Ok(device.ok_or(E_FAIL)?)
+    }
+
+    unsafe fn texture(
+        device: &ID3D11Device,
+        desc: D3D11_TEXTURE2D_DESC,
+    ) -> Result<ID3D11Texture2D> {
+        let mut tex = None;
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        Ok(tex.ok_or(E_FAIL)?)
+    }
+
+    #[test]
+    fn desktop_filter_averages_fine_lines_and_updates_an_opaque_edge() -> Result<()> {
+        unsafe {
+            let device = warp()?;
+            let context = device.GetImmediateContext()?;
+            let ctx = Blur::default().context(&device)?;
+            let input = texture(
+                &device,
+                texture_desc(
+                    192,
+                    96,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                ),
+            )?;
+            let output = texture(
+                &device,
+                texture_desc(96, 48, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET),
+            )?;
+            let read = texture(
+                &device,
+                D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..bgra_input_desc(96, 48)
+                },
+            )?;
+            let filter = Cubic::new(ctx, &input, &output, [96, 48])?;
+            let mut pixels = vec![0u8; 192 * 96 * 4];
+            for edge in [48, 96] {
+                for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let x = i % 192;
+                    let v = if x < edge {
+                        0
+                    } else if x < 128 || x % 2 == 0 {
+                        255
+                    } else {
+                        0
+                    };
+                    *pixel = [v, v, v, 0];
+                }
+                context.UpdateSubresource(&input, 0, None, pixels.as_ptr().cast(), 192 * 4, 0);
+                filter.draw()?;
+                context.CopyResource(&read, &output);
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let row = std::slice::from_raw_parts(
+                    map.pData.cast::<u8>().add(24 * map.RowPitch as usize),
+                    96 * 4,
+                );
+                let [left, right, stripes] = [edge / 2 - 8, edge / 2 + 8, 80].map(|x| row[x * 4]);
+                context.Unmap(&read, 0);
+                assert!(
+                    left < 10 && right > 245 && (80..=175).contains(&stripes),
+                    "edge {edge}, samples {left}, {right}, {stripes}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     // Exercise the real GPU effect graph using synthetic pixels on Windows'
     // software device. Readback is confined to this test.
     #[test]
     fn gaussian_softens_a_moving_edge_and_preserves_transparency() -> Result<()> {
         unsafe {
-            let mut device = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )?;
-            let device = device.ok_or(E_FAIL)?;
+            let device = warp()?;
             let context = device.GetImmediateContext()?;
             let ctx = Blur::default().context(&device)?;
-            let texture = |desc: D3D11_TEXTURE2D_DESC| -> Result<ID3D11Texture2D> {
-                let mut tex = None;
-                device.CreateTexture2D(&desc, None, Some(&mut tex))?;
-                Ok(tex.ok_or(E_FAIL)?)
-            };
+            let texture = |desc| texture(&device, desc);
             let (w, h) = (160, 32);
             let output = texture(texture_desc(
                 w,
