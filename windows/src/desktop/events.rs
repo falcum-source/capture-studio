@@ -396,9 +396,7 @@ unsafe fn paint(h: HWND, dc: HDC, feed: Feed, data: &mut Data) {
         false,
         MUTED,
     );
-    for p in c.pixels.data_mut().as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-    }
+    crate::bgra::swap_red_blue(c.pixels.data_mut());
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,

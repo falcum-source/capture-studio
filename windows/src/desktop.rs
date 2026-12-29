@@ -1400,9 +1400,7 @@ impl Window {
         } else {
             self.ui.render_workspace(c);
         }
-        for pixel in c.pixels.data_mut().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
+        crate::bgra::swap_red_blue(c.pixels.data_mut());
         let mut failed = false;
         if let Some(preview) = self.preview.as_mut().filter(|_| !settings) {
             if self.ui.preview == Preview::Visible {

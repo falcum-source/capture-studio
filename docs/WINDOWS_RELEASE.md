@@ -2,6 +2,7 @@
 
 - After a slowdown, streams can regain picture detail sooner. Capture Studio waits five seconds before raising the bitrate, then checks whether all live uploads using the same encoder are keeping up. When the queues stay clear it can raise the bitrate more often.
 - If an encoder keeps sending more video than a reduced upload budget allows, Capture Studio can ask it to slow down a little more to avoid skipping frames. Your saved bitrate and recording settings stay the same.
+- The editor and preview can use fewer CPU instructions to prepare colours for Windows, especially on PCs with AVX2. Text, artwork and transparency keep the same appearance.
 
 ### Also included from 0.1.75
 

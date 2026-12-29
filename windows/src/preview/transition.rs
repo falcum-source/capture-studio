@@ -74,9 +74,7 @@ impl Preview {
         if let Some(switch) = &mut switch {
             for plane in switch.scenes.iter_mut().flat_map(|s| &mut s.planes) {
                 if let Some((image, _)) = &mut plane.art {
-                    for pixel in image.data_mut().as_chunks_mut::<4>().0 {
-                        pixel.swap(0, 2);
-                    }
+                    crate::bgra::swap_red_blue(image.data_mut());
                 }
             }
         }

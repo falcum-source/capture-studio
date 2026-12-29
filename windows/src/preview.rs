@@ -61,9 +61,7 @@ impl ArtSurface {
             self.side,
             self.origin,
         );
-        for pixel in self.tile.pixels.data_mut().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
+        crate::bgra::swap_red_blue(self.tile.pixels.data_mut());
         let pixels = &self.tile.pixels;
         unsafe {
             Preview::write_sprite(
