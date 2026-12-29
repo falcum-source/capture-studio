@@ -189,8 +189,23 @@ impl<S: Socket> Wire<S> {
         self.write_chunk = OUT;
         Ok(())
     }
-    /// Chunk the FLV prefix and packet without cloning any encoded video.
+    /// Commands must reach the peer immediately, before awaiting a reply.
     pub fn write(
+        &mut self,
+        id: u8,
+        kind: u8,
+        stream: u32,
+        time: u32,
+        prefix: &[u8],
+        data: &[u8],
+    ) -> io::Result<()> {
+        self.queue(id, kind, stream, time, prefix, data)?;
+        self.send_batch(kind == 20)
+    }
+
+    /// Append to the bounded chunk buffer. Only already available media
+    /// messages are combined, never a later frame or a control exchange.
+    pub fn queue(
         &mut self,
         id: u8,
         kind: u8,
@@ -206,7 +221,6 @@ impl<S: Socket> Wire<S> {
         }
         let mut pos = 0;
         let buf = &mut self.batch;
-        buf.clear();
         while pos < n {
             if buf.len() + self.write_chunk + 16 > buf.capacity() {
                 self.socket.write_all(buf)?;
@@ -232,13 +246,25 @@ impl<S: Socket> Wire<S> {
             buf.extend_from_slice(&data[pos - prefix.len()..end - prefix.len()]);
             pos = end;
         }
-        self.socket.write_all(buf)?;
-        self.socket.flush()?;
+        Ok(())
+    }
+
+    pub fn flush_media(&mut self) -> io::Result<()> {
+        self.send_batch(false)
+    }
+
+    fn send_batch(&mut self, command: bool) -> io::Result<()> {
+        let buf = &mut self.batch;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let sent = self.socket.write_all(buf).and_then(|_| self.socket.flush());
         // Do not keep a key in the reusable output buffer after AMF commands.
-        if kind == 20 {
+        if command {
             buf.fill(0);
         }
-        Ok(())
+        buf.clear();
+        sent
     }
 
     fn header<const N: usize>(&mut self) -> io::Result<[u8; N]> {
@@ -384,13 +410,17 @@ mod tests {
     struct Mock {
         sent: Vec<u8>,
         input: Cursor<Vec<u8>>,
+        writes: usize,
+        flushes: usize,
     }
     impl Write for Mock {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
             self.sent.extend_from_slice(buf);
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
             Ok(())
         }
     }
@@ -406,6 +436,34 @@ mod tests {
     }
     fn pair() -> (Wire<Mock>, Wire<Mock>) {
         (Wire::new(Mock::default()), Wire::new(Mock::default()))
+    }
+
+    #[test]
+    fn combining_ready_media_preserves_chunk_bytes_and_limits_socket_writes() {
+        let (mut separate, mut together) = pair();
+        separate.write_chunk = OUT;
+        together.write_chunk = OUT;
+        for (stream, n) in [(6, 48), (6, 16_000), (4, 420), (7, 440)] {
+            let data = vec![stream; n];
+            let kind = if stream == 6 { 9 } else { 8 };
+            separate
+                .write(stream, kind, 1, EXT + 10, &[3; 5], &data)
+                .unwrap();
+            together
+                .queue(stream, kind, 1, EXT + 10, &[3; 5], &data)
+                .unwrap();
+        }
+        together.flush_media().unwrap();
+        assert_eq!(separate.socket.sent, together.socket.sent);
+        assert_eq!((separate.socket.writes, separate.socket.flushes), (4, 4));
+        assert_eq!((together.socket.writes, together.socket.flushes), (1, 1));
+        let capacity = together.batch.capacity();
+        let data = vec![17; 6 * capacity];
+        separate.write(6, 9, 1, 20, &[4; 5], &data).unwrap();
+        together.queue(6, 9, 1, 20, &[4; 5], &data).unwrap();
+        together.flush_media().unwrap();
+        assert_eq!(together.batch.capacity(), capacity);
+        assert_eq!(separate.socket.sent, together.socket.sent);
     }
     #[test]
     fn chunks_round_trip_and_answer_ping() {

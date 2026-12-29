@@ -2,6 +2,19 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Use a layout as a virtual camera on Windows
+
+1. Install [OBS Studio for Windows](https://obsproject.com/download) with its **OBS Virtual Camera** driver. Leave OBS closed or stop its virtual camera.
+2. In Capture Studio, prepare the scene you want to share. For portrait, enable **Settings → Preview → Wide + 9:16**, save, and arrange the **Vertical** canvas.
+3. In the top menu, choose **Virtual camera → Start horizontal** (1280 × 720) or **Start vertical** (720 × 1280). The menu shows **Camera on** and the active aspect ratio.
+4. In your call or video app, select **OBS Virtual Camera** as the camera. Select a microphone separately. Both layouts send video at 30 fps.
+
+The camera follows scene switches, source edits, effects and cursor settings even when Capture Studio is minimized or preview is off. As with a local recording, the feed excludes editor controls and the built-in chat and alert layers. Display capture still shows anything visible on the captured display.
+
+Starting the camera alone leaves recording, streaming and replay off. You can start or stop recording and streaming separately. Choose **Camera on → Stop virtual camera** to end just the camera. **Stop all** also ends the camera.
+
+The driver provides one device. To change layouts, stop the camera, start the other layout, then reselect the device in the receiving app. Some apps force a landscape picture or crop portrait video. If the device is missing, install or repair OBS Studio and restart the receiving app. If the camera is busy, stop the other producer. Avoid using OBS Virtual Camera as an input on the layout you send.
+
 ## Editing during capture
 
 The menus stay at the top while you stream, record or buffer replays. The timer and stream status appear just below them.
@@ -252,7 +265,7 @@ Windows Credential Manager keeps each key tied to its output and server. If TikT
 
 For a lighter workload, **Use defaults** selects H.264 at 720p and 30 fps with AAC audio. Vertical video is 720 × 1280. Video uses 3 Mbps on Normal and Strong PCs, or 2.5 Mbps on Potato. If the stream stutters, check **Performance**. Try a lower bitrate if the dropped frame count rises, or disable preview if the GPU is busy. A separate wide stream needs a second encoder.
 
-### Smoother motion on Twitch
+### Choose Twitch quality for games or text
 
 If games look blocky during quick turns, open **Settings → Multistream → Edit** beside Twitch, choose **Fast motion** and click **Save settings**. The change takes effect the next time you start the stream. Your canvas, audio tracks, key and delay stay the same.
 
@@ -262,9 +275,24 @@ If games look blocky during quick turns, open **Settings → Multistream → Edi
 | Normal | 1280 × 720 at 60 fps | 6 Mbps |
 | Potato | 1280 × 720 at 30 fps | 4 Mbps |
 
-Strong PCs also use 936p60 on automatic Twitch settings. It gives the encoder about a third more bits per pixel than 1080p60 at the same upload rate. For mostly static text, you can still choose **1080p** and **30 fps**. Existing manual settings stay in place. On upgrade, Twitch also keeps 1080p60 if a manually matched stream or custom recording shares its encoder.
+For slides, coding or desktop sharing, choose **Sharp text**. It spends 6 Mbps on 30 frames per second, at 1080p on Normal and Strong PCs or 720p on Potato. Check that your upload can handle the extra bitrate before switching from a lower preset.
+
+Strong PCs also use 936p60 on automatic Twitch settings. It gives the encoder about a third more bits per pixel than 1080p60 at the same upload rate. Existing manual settings stay in place. On upgrade, Twitch also keeps 1080p60 if a manually matched stream or custom recording shares its encoder.
 
 Check the combined upload estimate in **Multistream**. Leave room for audio, other destinations and network overhead. If the Twitch dropped frame count keeps rising in **Performance**, try **720p**, **30 fps** and **3,000 kbps**. If the encoder is busy, disable preview or reduce the number of different video formats. A recording that follows Twitch uses the same video settings.
+
+### Choose a YouTube bitrate
+
+Open **Settings → Multistream → Edit** beside YouTube. Choose the resolution, frame rate and hardware codec. Click **Use … Mbps** to apply the suggested rate or enter a custom rate. **Suggested** beside the bitrate field means the values already match. Click **Save settings** before starting the next stream.
+
+| Resolution | H.264 at 30 / 60 fps | HEVC or AV1 at 30 / 60 fps |
+|---|---:|---:|
+| 720p | 4 / 6 Mbps | 3 / 5 Mbps |
+| 936p | 8 / 10 Mbps | 6 / 8 Mbps |
+| 1080p | 10 / 12 Mbps | 8 / 10 Mbps |
+| 1440p | 15 / 24 Mbps | 12 / 18 Mbps |
+
+These are video rates for one destination. Leave upload capacity for audio and other streams. **Use defaults** returns to the automatic PC tier settings. A custom RTMP server keeps its own bitrate.
 
 ### 1440p at 60 fps
 
@@ -384,7 +412,13 @@ The local streaming test uses three FFmpeg listeners on loopback. Run `cargo tes
 
 Open **Performance** in the bottom bar during capture or after stopping. Choose **Save text report**, then **Open folder** to find the text file in Videos → Capture Studio. It contains readings only. Screen contents, file names, server URLs, keys and scene text stay out of the report.
 
-**FPS avg / target** compares the frames actually emitted by each active encoder with the selected frame rate. A 60 fps profile keeps sending frames when source pixels stay the same. A repeated input preserves the timeline but adds no new motion. The text report separates repeats from missed deadlines, bitrate limits, busy hardware and invalid packets. The older drop count omitted missed clock deadlines. The separate preview section counts changed preview frames.
+**FPS avg / target** compares the frames actually emitted by each active encoder with the selected frame rate. A 60 fps profile keeps sending frames when source pixels stay the same. Live 30 fps profiles also do this on capable PCs with spare capacity. A repeated input preserves the timeline but adds no new motion. The text report separates repeats from missed deadlines, bitrate limits, busy hardware and invalid packets. The separate preview section counts changed preview frames.
+
+For each encoder, compare the **average** video rate with the **target** in your profile. Static scenes may use fewer bits. A lower **video upload budget** indicates a slow connection. Heat and bitrate bursts can further reduce the rate **requested from the driver**. Some drivers decline live adjustments, which the report counts separately.
+
+When an encoder runs slightly above target for several seconds, Capture Studio can request a 10% reduction before a larger cut or a skipped frame becomes necessary. It restores the requested rate as the excess drains. A large keyframe that clears normally can keep its full bitrate.
+
+On compatible hardware, Capture Studio asks the encoder to spend more time on motion detail. When a Strong PC is running a single encoder, it can also use high-quality cubic filtering for an uncropped desktop that fills most of the canvas and needs downscaling. The filter works on retained DXGI display captures. Matching streams, recording and replay can share this work. Heat or repeated stalls suspend the extra processing.
 
 CPU shows Capture Studio’s share of the whole PC. Memory is its working set. Thermal zone is the hottest reading Windows provides. The video rate counts matching encodes once. Each active upload shows its own audio and video rate. Drops appear separately at the encoder, disk and each stream, because different outputs can lose the same frame. The display pauses when the app is in the background. After returning, the rate covers the interval since the last visible sample. For a useful comparison, save one report while playing at the default quality and one with fewer distinct formats.
 

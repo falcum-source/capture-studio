@@ -384,7 +384,7 @@ fn audio<S: Socket>(
 ) -> io::Result<()> {
     let packet_type = u8::from(!header);
     if vod {
-        wire.write(
+        wire.queue(
             7,
             8,
             id,
@@ -393,7 +393,7 @@ fn audio<S: Socket>(
             data,
         )
     } else {
-        wire.write(4, 8, id, time, &[0xaf, packet_type], data)
+        wire.queue(4, 8, id, time, &[0xaf, packet_type], data)
     }
 }
 
@@ -432,7 +432,7 @@ fn metadata<S: Socket>(
     if target.vod {
         audio(wire, id, 0, true, true, &ASC)?;
     }
-    Ok(())
+    wire.flush_media()
 }
 
 fn start<S: Socket>(
@@ -484,38 +484,52 @@ fn send_media<S: Socket>(
     let mut base = None;
     let mut started = false;
     let mut last_time = [0; 3];
+    // Hold each packet until the socket accepts it so the fanout still
+    // sees the full backlog during a slow write, including the keyframe.
+    const MAX_BATCH: usize = 8;
+    let mut in_flight = Vec::with_capacity(MAX_BATCH);
     while !stop.load(Relaxed) {
         wire.poll()?;
-        let p = match rx.recv_timeout(Duration::from_millis(200)) {
+        let first = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(p) => p,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => continue,
         };
-        if p.kind == Kind::Config {
-            base.get_or_insert(p.us);
-        }
-        let Some(elapsed) = base.and_then(|ts| p.us.checked_sub(ts)) else {
-            continue;
-        };
-        let ms = (elapsed / 1000) as u32;
-        // The encoders have different latency. Keep each track monotonic
-        // without pulling audio forward to the latest video timestamp.
-        let track = (p.kind == Kind::Audio) as usize + usize::from(p.vod);
-        let time = ms.max(last_time[track]);
-        match p.kind {
-            Kind::Video if !started => continue,
-            Kind::Config | Kind::Key | Kind::Video => {
-                let header = video_header(target.codec, p.kind);
-                wire.write(6, 9, id, time, &header, &p.data)?;
-                started |= p.kind == Kind::Key;
+        let mut bytes = 0;
+        for p in std::iter::once(first).chain(rx.try_iter()).take(MAX_BATCH) {
+            if p.kind == Kind::Config {
+                base.get_or_insert(p.us);
             }
-            Kind::Audio if started && (!p.vod || target.vod) => {
-                audio(&mut wire, id, time, p.vod, false, &p.data)?
+            let Some(elapsed) = base.and_then(|ts| p.us.checked_sub(ts)) else {
+                continue;
+            };
+            let ms = (elapsed / 1000) as u32;
+            // The encoders have different latency. Keep each track monotonic
+            // without pulling audio forward to the latest video timestamp.
+            let track = (p.kind == Kind::Audio) as usize + usize::from(p.vod);
+            let time = ms.max(last_time[track]);
+            match p.kind {
+                Kind::Video if !started => continue,
+                Kind::Config | Kind::Key | Kind::Video => {
+                    let header = video_header(target.codec, p.kind);
+                    wire.queue(6, 9, id, time, &header, &p.data)?;
+                    started |= p.kind == Kind::Key;
+                }
+                Kind::Audio if started && (!p.vod || target.vod) => {
+                    audio(&mut wire, id, time, p.vod, false, &p.data)?
+                }
+                _ => continue,
             }
-            _ => continue,
+            last_time[track] = time;
+            bytes += p.data.len();
+            in_flight.push(p);
+            if bytes >= 32 * 1024 || stop.load(Relaxed) {
+                break;
+            }
         }
-        last_time[track] = time;
-        stats.sent.fetch_add(p.data.len() as u64, Relaxed);
+        wire.flush_media()?;
+        stats.sent.fetch_add(bytes as u64, Relaxed);
+        in_flight.clear();
     }
     if target.legacy_commands {
         let mut a = Amf::command("FCUnpublish", 5);

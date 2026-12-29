@@ -7,14 +7,66 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraLayout {
+    Horizontal,
+    Vertical,
+}
+
+impl CameraLayout {
+    pub fn quality(self) -> crate::studio::Quality {
+        let (width, height) = match self {
+            Self::Horizontal => (1280, 720),
+            Self::Vertical => (720, 1280),
+        };
+        crate::studio::Quality {
+            width,
+            height,
+            fps: 30,
+            bitrate: 0,
+            audio: 0,
+        }
+    }
+
+    pub fn check(self, doc: &Studio) -> Result<(), &'static str> {
+        if self == Self::Vertical && !doc.vertical {
+            return Err("Enable Wide + 9:16 in Settings → Preview first.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Record,
     Buffer,
     Stream,
+    Camera(CameraLayout),
 }
 impl Mode {
     pub fn plan(self, source: &Studio) -> Result<Studio, &'static str> {
+        if let Self::Camera(layout) = self {
+            layout.check(source)?;
+            return Ok(Self::camera_only(source));
+        }
         Self::outputs(source, self == Self::Stream, self == Self::Record)
+    }
+
+    fn camera_only(source: &Studio) -> Studio {
+        let mut doc = source.clone();
+        doc.full = false;
+        doc.replay = 0;
+        doc.outputs.detach_streams(false);
+        doc
+    }
+
+    // Studio::groups also supplies hypothetical recording formats for PC
+    // check. A raw camera has no encoders, even with saved recording profiles.
+    pub fn encoded_groups(doc: &Studio) -> Vec<Group> {
+        if doc.full || doc.replay != 0 || doc.outputs.active().next().is_some() {
+            doc.groups()
+        } else {
+            Vec::new()
+        }
     }
     pub fn outputs(source: &Studio, stream: bool, record: bool) -> Result<Studio, &'static str> {
         let mut doc = source.clone();
@@ -38,6 +90,7 @@ impl Mode {
 #[derive(Clone, Debug)]
 pub struct Live {
     pub mode: Mode,
+    pub camera: Option<CameraLayout>,
     pub started: bool,
     pub stopping: bool,
     pub seconds: u64,
@@ -69,9 +122,13 @@ pub struct Live {
 }
 impl Live {
     pub fn new(mode: Mode, plan: &Studio) -> Self {
-        let groups = plan.groups();
+        let groups = Mode::encoded_groups(plan);
         Self {
             mode,
+            camera: match mode {
+                Mode::Camera(layout) => Some(layout),
+                _ => None,
+            },
             started: false,
             stopping: false,
             seconds: 0,
@@ -105,6 +162,7 @@ impl Live {
             Mode::Record => self.full,
             Mode::Stream => self.mode == Mode::Stream,
             Mode::Buffer => self.buffer_only_start,
+            Mode::Camera(layout) => self.camera == Some(layout),
         }
     }
 
@@ -124,6 +182,24 @@ impl Live {
         {
             return Err("Wait for the current capture change to finish.");
         }
+        if let Mode::Camera(layout) = mode {
+            if enabled {
+                layout.check(source)?;
+                if self.camera.is_some() {
+                    return Err("Stop the virtual camera before changing its layout.");
+                }
+            } else if self.groups.is_empty() {
+                return Err("Stop capture to finish the last output.");
+            }
+            // Only the camera changes. Keep every live destination, file,
+            // audio subscription and replay setting exactly as it is.
+            let mut next = source.clone();
+            next.outputs.clone_from(&self.current);
+            next.tier = self.tier;
+            next.full = self.full;
+            next.replay = self.replay;
+            return Ok(next);
+        }
         let stream = if mode == Mode::Stream {
             enabled
         } else {
@@ -135,9 +211,17 @@ impl Live {
             self.full
         };
         if !stream && !record && !self.buffer_only_start {
+            if self.camera.is_some() {
+                return Ok(Mode::camera_only(source));
+            }
             return Err("Stop capture to finish the last output.");
         }
-        self.plan(source, stream, record, self.replay)
+        let replay = if self.groups.is_empty() {
+            source.replay
+        } else {
+            self.replay
+        };
+        self.plan(source, stream, record, replay)
     }
 
     fn plan(
@@ -162,6 +246,9 @@ impl Live {
     /// Reconfigure subscriptions without reconnecting publishers or reopening
     /// files. A separate replay-only session always needs its last consumer.
     pub fn settings(&self, source: &Studio) -> Result<Studio, &'static str> {
+        if matches!(self.mode, Mode::Camera(_)) {
+            return Ok(Mode::camera_only(source));
+        }
         let replay = if self.mode == Mode::Buffer && source.replay == 0 {
             self.replay
         } else {
@@ -195,7 +282,7 @@ impl Live {
     }
 
     pub fn reconfigure(&mut self, plan: &Studio) {
-        self.groups = plan.groups();
+        self.groups = Mode::encoded_groups(plan);
         self.overlays = crate::audience::OverlayRouting::new(plan, &self.groups);
         self.buffer_only_start &= plan.replay != 0;
         self.current.clone_from(&plan.outputs);
@@ -207,6 +294,8 @@ impl Live {
             Mode::Stream
         } else if self.full {
             Mode::Record
+        } else if let Some(layout) = self.camera.filter(|_| self.groups.is_empty()) {
+            Mode::Camera(layout)
         } else {
             Mode::Buffer
         };
@@ -264,6 +353,7 @@ impl Live {
             match self.mode {
                 Mode::Record => "Recording",
                 Mode::Buffer => "Replay buffer",
+                Mode::Camera(_) => "Virtual camera",
                 Mode::Stream if self.failed == self.outputs => "Stream stopped",
                 Mode::Stream if self.connected == 0 && self.delay_left > 0 => "Buffering delay",
                 Mode::Stream if self.connected == 0 => "Connecting",

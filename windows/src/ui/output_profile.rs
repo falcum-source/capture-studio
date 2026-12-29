@@ -3,7 +3,7 @@
 use super::{multistream::SERVICES, *};
 use crate::{
     codec::Codec,
-    outputs::{limited_profile, recommended_1440_kbps, Profile, RESOLUTIONS},
+    outputs::{limited_profile, Profile, RESOLUTIONS},
 };
 
 impl View<'_> {
@@ -185,12 +185,19 @@ impl View<'_> {
             Action::Automatic,
             false,
         );
-        let suggested =
-            (d.site == 2 && p.lines == 1440).then(|| recommended_1440_kbps(d.site, d.codec));
+        let suggested = (d.site == 2).then(|| p.youtube_kbps(d.codec));
         if d.site == 1 {
             let motion = Profile::twitch_motion(doc.tier, p.vertical);
+            let detail = Profile::twitch_detail(doc.tier, p.vertical);
             self.button(
-                rect(r.r() - 286., video_y - 17., 148., 34.),
+                rect(r.r() - 396., video_y - 17., 120., 34.),
+                None,
+                "Sharp text",
+                Action::TwitchDetail,
+                p.quality(doc.tier) == detail.quality(doc.tier),
+            );
+            self.button(
+                rect(r.r() - 268., video_y - 17., 130., 34.),
                 None,
                 "Fast motion",
                 Action::TwitchMotion,

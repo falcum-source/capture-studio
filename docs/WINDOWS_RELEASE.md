@@ -1,4 +1,4 @@
-# Capture Studio 0.1.68 for Windows
+# Capture Studio 0.1.70 for Windows
 
 - Read public TikTok LIVE comments alongside Twitch and YouTube without running TikFinity. While idle, choose **Tools → Chat and events → TikTok**, enter your **@username** and click **Connect and test**. Open **Windows → Chat → All** for combined chat or choose **TikTok** to see only that feed.
 - The optional username reader uses an unofficial connection through TikTok and Euler Stream. They receive public channel and connection information. Free usage limits and service changes can affect access. Chat stays private and read-only. You can also choose **Use TikFinity** to read comments from a local TikFinity Desktop connection.
@@ -7,7 +7,20 @@
 - Click **Open LIVE Center** while idle to sign in on TikTok’s website. Your account needs access to external streaming software. Copy both values into Capture Studio and save. Windows protects the key for that server.
 - If you only have a LIVE Studio login, click **No TikTok key?** for connection options. A TikTok login alone cannot start a broadcast from Capture Studio.
 - TikTok starts at 720p and 30 fps to keep the workload down. The default video bitrate is 3 Mbps on Normal and Strong PCs or 2.5 Mbps on Potato.
-- Chat designer replay now starts on the first frame so it stays visible when opening a preview takes longer.
+
+### Also included from 0.1.69
+
+- Choose **Virtual camera → Start horizontal** or **Start vertical**, then select **OBS Virtual Camera** in your video app. Install OBS Studio for Windows with its virtual camera driver first. OBS can stay closed.
+- The camera sends one layout at a time at 30 fps, even with preview off. Use **Camera on → Stop virtual camera** to keep an active stream or recording running. Choose a microphone in your video app.
+
+### Also included from 0.1.68
+
+- For slides, code or desktop sharing, open **Settings → Multistream → Edit** beside Twitch and choose **Sharp text**. It uses 1080p30 on Normal and Strong PCs, or 720p30 on Potato, at 6 Mbps. Choose **Fast motion** for games. Save settings before starting the next stream.
+- YouTube now offers a bitrate for each supported resolution, frame rate and codec. Choose **Use … Mbps** to apply it. Your manual rates, keys, audio tracks and delay stay in place when you update.
+- Large keyframes can clear a healthy upload without an unnecessary bitrate cut. Small, sustained encoder overruns get a gentler correction before frames are skipped. Moving a source no longer forces an extra keyframe. The sender combines ready packets without waiting for another frame.
+- Compatible hardware can spend more time on motion detail. Strong PCs using one encoder can also filter downscaled desktop captures for clearer edges. Capture backs off this extra work during heat or repeated delays.
+- Chat and alerts update independently in preview and on stream. Small changes to a captured desktop can use partial GPU copies. The mixer skips silent tracks and handles multiple sources with less CPU work.
+- **Performance → Save text report** now separates the measured video rate, target, upload budget and bitrate requested from each encoder.
 
 ### Also included from 0.1.67
 

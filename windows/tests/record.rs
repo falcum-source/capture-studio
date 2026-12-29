@@ -731,16 +731,18 @@ fn loopback(
         let rx = outputs[group].add(counters.clone());
         let profile = groups[group].quality;
         let handle = thread::spawn(move || {
-            // Connecting as a readiness probe would consume FFmpeg's only
-            // session. Retry the actual publisher while the server starts.
+            // FFmpeg can take longer than a fixed startup delay under load.
+            // A probe connection would consume its single client. Only retry
+            // connection refusals before the listener has accepted anything.
             let deadline = Instant::now() + Duration::from_secs(20);
+            let stop = AtomicBool::new(false);
             loop {
-                match target.publish(profile, &rx, &stats, &AtomicBool::new(false)) {
+                match target.publish(profile, &rx, &stats, &stop) {
                     Err(e)
                         if e.kind() == std::io::ErrorKind::ConnectionRefused
                             && Instant::now() < deadline =>
                     {
-                        thread::sleep(Duration::from_millis(100))
+                        thread::sleep(Duration::from_millis(50));
                     }
                     result => break result,
                 }

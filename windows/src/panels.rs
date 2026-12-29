@@ -4,6 +4,7 @@ use crate::draw::{rect, Rect};
 use serde::{Deserialize, Serialize};
 
 pub const WINDOWS_MENU: usize = 5;
+pub const CAMERA_MENU: usize = 6;
 pub const COUNT: usize = 5 + FEEDS.len();
 pub const FEEDS: [Panel; 5] = [
     Panel::Chat,

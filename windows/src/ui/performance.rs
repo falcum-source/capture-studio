@@ -211,10 +211,8 @@ impl View<'_> {
             rect(x, y + 364., w, 25.),
             if preview {
                 "Poll rate · new frames · missed ticks · longest gap · cursor work"
-            } else if p.hot {
-                "Heat protection · 30 fps cap, lower bitrate and filters paused"
             } else {
-                "Video rates count each encode once. Upload rates include audio."
+                p.guidance()
             },
             13.,
             false,

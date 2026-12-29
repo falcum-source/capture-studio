@@ -22,6 +22,7 @@ pub(crate) struct Network {
 /// finishing a previous file or connection can never update its successor.
 #[derive(Clone, Default)]
 pub(super) struct Active {
+    pub camera: Option<CameraLayout>,
     pub files: Option<Arc<Files>>,
     pub replay: Option<Arc<Counters>>,
     pub network: Option<Arc<Network>>,
@@ -30,6 +31,7 @@ pub(super) struct Active {
 impl Active {
     pub fn next(&self, doc: &Studio) -> Self {
         Self {
+            camera: self.camera,
             replay: (doc.replay != 0).then(|| self.replay.clone().unwrap_or_default()),
             files: doc.full.then(|| self.files.clone().unwrap_or_default()),
             network: doc
@@ -108,6 +110,7 @@ impl Prepared {
 }
 
 pub(super) struct Request {
+    pub camera: Option<camera::Spec>,
     pub prepared: Prepared,
     pub doc: Studio,
     pub layers: Option<Layers>,
@@ -316,7 +319,9 @@ impl Workers {
                 }
             }
         }
+        let sessions = videos.len();
         for (v, queue) in videos.iter_mut().zip(queues) {
+            v.configure(doc.tier, sessions);
             if let Some(files) = self.active.files.as_ref().filter(|_| next.files.is_none()) {
                 for stats in &files.stats {
                     v.sinks.remove(stats);
@@ -359,10 +364,12 @@ impl Workers {
                 }
             }
         }
-        self.state
-            .control
-            .tracks
-            .store(doc.audio_track_mask(), Relaxed);
+        let mask = if videos.is_empty() {
+            0
+        } else {
+            doc.audio_track_mask()
+        };
+        self.state.control.tracks.store(mask, Relaxed);
         self.active = next;
         if let Ok(mut meters) = self.state.meters.lock() {
             *meters = videos
@@ -388,7 +395,7 @@ impl Workers {
         videos: &mut Vec<Video>,
         request: Request,
     ) -> Result<(), String> {
-        let next = request.doc.groups();
+        let next = Mode::encoded_groups(&request.doc);
         let Some(layers) = request.layers else {
             if !Group::same_video_outputs(groups, &next) {
                 return Err("The active video outputs changed. Try again.".into());

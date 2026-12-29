@@ -172,6 +172,8 @@ impl View<'_> {
             Icon::Record
         } else if live.active(Mode::Stream) {
             Icon::Stream
+        } else if live.camera.is_some() {
+            Icon::Camera
         } else {
             Icon::Replay
         };
@@ -180,6 +182,9 @@ impl View<'_> {
         self.c.text(32., y, &state, 13., true, WHITE);
         let rate = if live.outputs > 0 { "Upload" } else { "Video" };
         let mut info = format!("{rate}  {:.2} Mbps", live.kbps as f32 / 1000.);
+        if matches!(live.mode, Mode::Camera(_)) {
+            info = "OBS Virtual Camera  ·  30 fps".into();
+        }
         if live.outputs > 0 {
             info.push_str(&format!(
                 "    ·    {} of {} connected",
@@ -840,7 +845,10 @@ impl View<'_> {
         let last = row(3.);
         let (label, action) = if live.is_none() {
             ("Settings", Action::Open(Page::View))
+        } else if live.is_some_and(|l| matches!(l.mode, Mode::Camera(_))) {
+            ("Stop virtual camera", Action::Stop)
         } else if changing
+            || live.is_some_and(|l| l.camera.is_some())
             || matches!(record, Action::StopOutput(_))
             || matches!(stream, Action::StopOutput(_))
         {
@@ -859,8 +867,13 @@ impl View<'_> {
         let q = ui
             .live
             .as_ref()
-            .and_then(|live| live.groups.first())
-            .map_or_else(|| ui.doc.quality(), |g| g.quality);
+            .and_then(|live| {
+                live.groups
+                    .first()
+                    .map(|g| g.quality)
+                    .or_else(|| live.camera.map(|layout| layout.quality()))
+            })
+            .unwrap_or_else(|| ui.doc.quality());
         self.c.icon(Icon::Display, 24., y, 16., MUTED);
         self.c.text(
             41.,
@@ -870,7 +883,11 @@ impl View<'_> {
                 q.width,
                 q.height,
                 q.fps,
-                q.rate()
+                if q.bitrate == 0 {
+                    "Camera".into()
+                } else {
+                    q.rate()
+                }
             ),
             12.5,
             false,

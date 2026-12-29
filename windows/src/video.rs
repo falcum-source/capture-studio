@@ -4,13 +4,14 @@ use crate::{
     gpu::Processor,
     hardware::Encoder,
     samples::{self, Output},
+    visual_stack::ChangedLayers,
 };
 use capture_studio::editor::Artwork;
 use capture_studio::{
     codec::Bitstream,
     media::{Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
-    pacing::{Cadence, CaptureTick},
+    pacing::{Cadence, CaptureTick, Keyframes, StreamMode, StreamTuning},
     studio::Quality,
     transition::Switch,
 };
@@ -38,13 +39,11 @@ pub struct Video {
     tile: crate::watch::Banner,
     streaming: bool,
     q: Quality,
-    interval: u64,
     cadence: Cadence,
+    tuning: StreamTuning,
     last_input: u64,
-    last_idr: Option<u64>,
-    requested: bool,
+    keys: Keyframes,
     dirty: bool,
-    force_after: u64,
     last_pts: Option<u64>,
     bitstream: Bitstream,
     cap: RateCap,
@@ -99,18 +98,12 @@ impl Video {
             layer,
             tile: None,
             streaming: !group.slots.is_empty(),
-            interval: if group.slots.is_empty() {
-                4_000_000
-            } else {
-                2_000_000
-            },
             q,
             cadence: Cadence::default(),
+            tuning: StreamTuning::default(),
             last_input: 0,
-            last_idr: None,
-            requested: true,
+            keys: Keyframes::default(),
             dirty: true,
-            force_after: 0,
             last_pts: None,
             bitstream: Bitstream::new(group.codec),
             cap: RateCap::new(!group.slots.is_empty()),
@@ -128,13 +121,16 @@ impl Video {
         matches!(self.gpu.convert(&[], &[], None, true), Ok(Some(_)))
     }
 
+    pub fn configure(&mut self, tier: usize, sessions: usize) {
+        self.tuning.configure(tier.min(self.enc.tier), sessions);
+    }
+
     pub fn set_streaming(&mut self, streaming: bool) {
         if self.streaming == streaming {
             return;
         }
         self.streaming = streaming;
         let seconds = if streaming { 2 } else { 4 };
-        self.interval = u64::from(seconds) * 1_000_000;
         // Some drivers accept a runtime GOP change, others only permit
         // per-frame key requests. Keep the time-based request path below.
         unsafe {
@@ -150,10 +146,10 @@ impl Video {
         if !streaming {
             self.tile = None;
             self.gpu.finish_switch();
-            let _ = self.gpu.audience(&self.layer, None);
+            let _ = self.gpu.audience(&self.layer, None, [true; 2]);
         }
         self.dirty = true;
-        self.requested = true;
+        self.keys.request();
     }
 
     pub fn begin_switch(&mut self, switch: &Switch) -> Result<()> {
@@ -185,12 +181,16 @@ impl Video {
     }
 
     fn update_layers(&mut self, layer: Arc<[Artwork]>) {
+        // Edits invalidate the composite, not the decoder reference chain.
+        // Forcing an IDR for each transform or visibility change wastes the
+        // motion budget and can exhaust the half-second upload allowance.
         self.finish_switch();
         self.layer = layer;
         // A failed upload must not stop capture. Keep the latest tile so
         // a future edit can retry it and a privacy change can still clear it.
-        let _ = self.gpu.audience(&self.layer, self.tile.as_deref());
-        self.requested = true;
+        let _ = self
+            .gpu
+            .audience(&self.layer, self.tile.as_deref(), [true; 2]);
     }
 
     pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {
@@ -200,19 +200,22 @@ impl Video {
         }
         // Cache the new permission decision even when this scene has no feed.
         // Never restore a previously public tile after an upload failed.
+        let changes =
+            capture_studio::audience::Tiles::changes(self.tile.as_deref(), tile.as_deref());
         self.tile = tile;
-        if let Some(switch) = switch {
-            self.gpu.switch_tiles(switch, self.tile.clone())?;
-        }
+        // Even when a transition upload fails, clear revoked tiles from
+        // the ordinary composite before it becomes visible again.
+        let transition = switch.map_or(Ok(()), |s| self.gpu.switch_tiles(s, self.tile.clone()));
         if self
             .layer
             .iter()
-            .any(|layer| matches!(layer, Artwork::Live(..)))
+            .any(|layer| matches!(layer, Artwork::Live(feed, ..) if changes[*feed as usize]))
         {
             self.dirty = true;
-            self.gpu.audience(&self.layer, self.tile.as_deref())?;
+            self.gpu
+                .audience(&self.layer, self.tile.as_deref(), changes)?;
         }
-        Ok(())
+        transition
     }
 
     fn send(&mut self, s: &IMFSample) -> Result<()> {
@@ -235,7 +238,7 @@ impl Video {
         })?;
         if !ok {
             self.sinks.wait_for_key();
-            self.requested = true;
+            self.keys.request();
             self.skip(DropReason::Invalid, 1);
             return Ok(());
         }
@@ -244,7 +247,6 @@ impl Video {
             return Ok(());
         }
         if self.bitstream.config().is_empty() {
-            self.requested = true;
             return Err(MF_E_INVALIDMEDIATYPE.into());
         }
         let (us, duration) = unsafe {
@@ -267,10 +269,12 @@ impl Video {
         let us = us.max(self.last_pts.map_or(0, |t| t + 1));
         self.last_pts = Some(us);
         if key {
-            self.last_idr = Some(us);
+            self.keys.received(us);
+            self.meter.keyframes.fetch_add(1, Relaxed);
         }
         self.cap.sent(data.len(), key);
         self.stats.sent.fetch_add(data.len() as u64, Relaxed);
+        self.meter.sent.fetch_add(data.len() as u64, Relaxed);
         self.meter.frames.fetch_add(1, Relaxed);
         if key {
             self.sinks
@@ -306,7 +310,7 @@ impl Video {
                     }
                 }
                 self.out = Output::new(&self.enc.mft, id, 4 * 1024 * 1024)?;
-                self.requested = true;
+                self.keys.request();
                 return Ok(true);
             }
             Err(e) => return Err(e),
@@ -378,32 +382,44 @@ impl Video {
         &mut self,
         tick: CaptureTick,
         tracks: &[crate::screen::Track<Option<crate::screen::Screen>>],
-        changed: bool,
+        changed: ChangedLayers,
         hot: bool,
         switch: Option<(&Switch, f32)>,
     ) -> Result<()> {
         if self.sinks.all_failed() {
             return Ok(());
         }
-        self.dirty |= changed || switch.is_some();
+        // Latch changes even on the intervening 60 Hz tick of a 30 fps
+        // encoder, or while the driver still holds every output surface.
+        self.dirty |= switch.is_some() || changed.affects(&self.layer);
         let fps = if hot { 30 } else { self.q.fps };
         let Some(time) = self.cadence.take(tick, fps) else {
             return Ok(());
         };
         if time.missed != 0 {
+            self.tuning.stall(time.us);
             self.skip(DropReason::Late, time.missed);
         }
         let now = time.us;
+        let mode = self.tuning.mode(now, self.streaming, hot);
+        self.enc.set_quality(mode);
+        self.dirty |= self.gpu.set_detail(mode == StreamMode::Detail);
         // Async drivers can signal input credit while other outputs or the
         // desktop are being polled. Recheck once, without waiting on the GPU.
         if self.events.is_some() && self.need == 0 {
             self.pump()?;
         }
         let (busy, request_key) = self.sinks.feedback();
-        self.requested |= request_key;
+        if request_key {
+            self.keys.request();
+        }
         let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(self.q.bitrate);
+        self.meter
+            .upload_budget
+            .store(self.rate.upload_budget().into(), Relaxed);
+        self.meter.requested_bps.store(rate.into(), Relaxed);
         if self.enc.rate.refused(now, rate, |value| unsafe {
             self.enc
                 .api
@@ -412,19 +428,13 @@ impl Video {
         }) {
             self.stats.rate_refusals.fetch_add(1, Relaxed);
         }
-        if self
-            .last_idr
-            .is_none_or(|last| now.saturating_sub(last) + 1000 >= self.interval)
-            && now >= self.force_after
-        {
-            self.requested = true;
-        }
-        // Keep idle throttling on the low-power and heat-protection path.
-        // A 60 fps profile continues at its selected cadence even when
-        // capture returned no new source pixels on this particular poll.
+        let force_key = self.keys.due(now, self.streaming);
+        // Live 30 fps streams with headroom keep their cadence, just like
+        // 60 fps. Throttle idle local, low-power and heat-protected outputs.
         if fps == 30
+            && mode == StreamMode::Economy
             && !self.dirty
-            && !self.requested
+            && !force_key
             && now.saturating_sub(self.last_input) < 1_000_000
         {
             return Ok(());
@@ -434,17 +444,19 @@ impl Video {
             return Ok(());
         }
         if self.events.is_some() && self.need == 0 {
+            self.tuning.stall(now);
             self.skip(DropReason::Busy, 1);
             return Ok(());
         }
         let Some(s) = self.gpu.convert(&self.layer, tracks, switch, self.dirty)? else {
+            self.tuning.stall(now);
             self.skip(DropReason::Busy, 1);
             return Ok(());
         };
         unsafe {
             s.SetSampleTime((now * 10) as i64)?;
             s.SetSampleDuration((time.duration_us * 10) as i64)?;
-            if self.requested {
+            if force_key {
                 let _ = self
                     .enc
                     .api
@@ -461,19 +473,19 @@ impl Video {
             }
             if let Err(e) = result {
                 if e.code() == MF_E_NOTACCEPTING {
+                    self.tuning.stall(now);
                     self.skip(DropReason::Busy, 1);
                     return Ok(());
                 }
                 return Err(e);
             }
         }
-        if self.requested {
-            self.force_after = now + 350_000;
+        if force_key {
+            self.keys.submitted(now);
         }
         if !self.dirty {
             self.meter.repeated.fetch_add(1, Relaxed);
         }
-        self.requested = false;
         self.dirty = false;
         self.last_input = now;
         self.need = self.need.saturating_sub(1);
@@ -487,6 +499,6 @@ impl Video {
     }
 
     pub fn started(&self) -> bool {
-        self.last_idr.is_some() || self.sinks.all_failed()
+        self.keys.started() || self.sinks.all_failed()
     }
 }

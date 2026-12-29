@@ -507,12 +507,19 @@ pub struct Preview {
     gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
-    replay: Option<(Option<Instant>, Vec<LineRef>)>,
+    replay_pending: bool,
+    replay: Option<(Instant, Vec<LineRef>)>,
 }
 impl Preview {
+    // Measure the animation from its first paint. Rebuilding the designer
+    // after a click can take longer than the entrance on a busy machine.
+    pub(super) fn replay(&mut self) {
+        self.replay_pending = true;
+    }
+
     // Post one more sample to the existing stack. Keep the previous rows
     // eligible for the same exit animation as a full live overlay.
-    pub(super) fn replay(&mut self, style: &ChatStyle) {
+    fn start_replay(&mut self, style: &ChatStyle) {
         let Some(start) = self.started else { return };
         let Some(index) = self
             .lines
@@ -522,9 +529,7 @@ impl Preview {
             return;
         };
         let now = Instant::now();
-        // Start on the first rendered frame. Repainting the whole editor
-        // after a click can otherwise consume the entire preview animation.
-        self.replay = Some((None, self.lines.clone()));
+        self.replay = Some((now, self.lines.clone()));
         let mut next = (*self.lines.remove(index)).clone();
         next.received = now;
         self.lines.insert(0, std::sync::Arc::new(next));
@@ -614,6 +619,9 @@ impl Preview {
                 self.lines.push(std::sync::Arc::new(l));
             }
         }
+        if std::mem::take(&mut self.replay_pending) {
+            self.start_replay(style);
+        }
         let lines: Vec<_> = self
             .lines
             .iter()
@@ -622,9 +630,10 @@ impl Preview {
             .cloned()
             .collect();
         let now = Instant::now();
-        let age = self.replay.as_mut().map_or(ENTRY_DURATION, |(t, _)| {
-            now.duration_since(*t.get_or_insert(now))
-        });
+        let age = self
+            .replay
+            .as_ref()
+            .map_or(ENTRY_DURATION, |(t, _)| now.duration_since(*t));
         let motion = Motion::at(style, &lines, now.duration_since(start), age);
         if !motion.entering() {
             self.replay = None;

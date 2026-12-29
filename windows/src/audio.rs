@@ -518,11 +518,27 @@ pub fn run(
     let mut mixes = Mixes::new(&route.tracks);
     let mut subscribed = route.tracks.iter().fold(0u32, |mask, &i| mask | (1 << i));
     let mut cue = capture_studio::audience::sound::Cue::default();
+    let timer = capture_studio::pacing::CaptureTimer::default();
     let mut inputs = Feed::list(&route);
     let mut alert_mask = route.routing.alerts;
     let mut last = None;
     let mut us = 0;
     while !control.stop.load(Relaxed) {
+        // A virtual camera can be the only remaining output. Release the
+        // readers and AAC transforms until a file or stream subscribes again.
+        if control.tracks.load(Relaxed) == 0 {
+            if last.take().is_some() {
+                listen = None;
+                for input in &mut inputs {
+                    input.source = None;
+                }
+                encoders.clear();
+                subscribed = 0;
+                cue = Default::default();
+            }
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         // Take input changes and the corresponding levels together. Release
         // the lock before opening devices or processing a single sample.
         let (next, s, trims) = {
@@ -596,7 +612,7 @@ pub fn run(
             us = now.saturating_sub(10_000);
         }
         if now < us + 10_000 {
-            thread::sleep(Duration::from_micros(us + 10_000 - now));
+            timer.sleep(us + 10_000 - now);
             continue;
         }
         let requested = control.tracks.load(Relaxed);
@@ -660,9 +676,11 @@ pub fn run(
         if let Some(next) = control.cue.try_lock().ok().and_then(|mut slot| slot.take()) {
             cue.start(next);
         }
-        let mut alerts = [0; SAMPLES];
-        cue.mix(&mut alerts);
-        mixes.add(alert_mask, &alerts, 100);
+        if cue.playing() {
+            let mut alerts = [0; SAMPLES];
+            cue.mix(&mut alerts);
+            mixes.add(alert_mask, &alerts, 100);
+        }
         for ((_, block), encoder) in mixes.drain().zip(&mut encoders) {
             encoder.feed(&block, us)?;
         }

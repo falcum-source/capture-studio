@@ -8,7 +8,7 @@ mod stats;
 pub use stats::Stats;
 mod preview;
 mod routing;
-pub use routing::{OverlayRouting, StreamTiles};
+pub use routing::{OverlayRenderer, OverlayRouting, StreamTiles};
 mod simulation;
 pub use desk::{Command, Desk, Tab};
 pub use simulation::Simulation;

@@ -2,6 +2,7 @@
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
 mod blur;
+mod detail;
 use crate::{
     samples::Inputs,
     screen::{Screen, Track},
@@ -127,12 +128,14 @@ pub struct Processor {
     context: ID3D11DeviceContext,
     live: [Option<LiveTexture>; 2],
     blur: Blur,
+    detail: detail::Downscale,
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
     mirror: Option<ID3D11VideoContext1>,
     rotation: bool,
     orientations: [Orientation; MAX_INPUTS],
+    regions: [Option<(RECT, RECT)>; MAX_INPUTS],
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     cache: Vec<CachedView>,
@@ -246,6 +249,7 @@ impl Processor {
                 context,
                 live: [None, None],
                 blur: Blur::default(),
+                detail: Default::default(),
                 device: device.clone(),
                 vd,
                 rotation: caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32
@@ -258,6 +262,7 @@ impl Processor {
                     None
                 },
                 orientations: [Orientation::IDENTITY; MAX_INPUTS],
+                regions: [None; MAX_INPUTS],
                 vc,
                 saturation: enumerator
                     .GetVideoProcessorFilterRange(D3D11_VIDEO_PROCESSOR_FILTER_SATURATION)
@@ -401,16 +406,22 @@ impl Processor {
 
     pub(crate) fn apply_scene(&mut self, prepared: PreparedScene) {
         self.blur.clear();
+        self.detail.reset();
         self.layers = prepared.0;
         self.overlay_failed = false;
         self.live = [None, None];
         self.cache.clear();
         self.current.fill(false);
     }
-    pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
-        // Clear all previous live pixels even if an upload subsequently fails.
+    pub fn audience(
+        &mut self,
+        scene: &[Artwork],
+        tiles: Option<&Tiles>,
+        changes: [bool; 2],
+    ) -> Result<()> {
+        // Clear all replaced or revoked pixels before any fallible upload.
         for (view, layer) in self.layers.iter_mut().zip(scene) {
-            if matches!(layer, Artwork::Live(..)) {
+            if matches!(layer, Artwork::Live(feed, ..) if changes[*feed as usize]) {
                 *view = None;
             }
         }
@@ -419,6 +430,9 @@ impl Processor {
             let Artwork::Live(feed, position, fx) = layer else {
                 continue;
             };
+            if self.layers[i].is_some() {
+                continue;
+            }
             if let Some(tile) = tiles.get(*feed) {
                 let Some((source, dest)) =
                     tile.regions(*feed, *position, self.q.width, self.q.height)
@@ -552,10 +566,16 @@ impl Processor {
                 }
                 *previous = layer.orientation;
             }
-            self.vc
-                .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
-            self.vc
-                .VideoProcessorSetStreamDestRect(&self.processor, slot, true, Some(dest));
+            // Rectangles are persistent state on the processor, independent
+            // of the rotating textures and output surfaces.
+            let region = &mut self.regions[slot as usize];
+            if *region != Some((*src, *dest)) {
+                self.vc
+                    .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
+                self.vc
+                    .VideoProcessorSetStreamDestRect(&self.processor, slot, true, Some(dest));
+                *region = Some((*src, *dest));
+            }
         }
     }
 
@@ -662,11 +682,15 @@ impl Processor {
         let Some(mut mix) = self.mix.take() else {
             return Ok(());
         };
+        let changes = Tiles::changes(mix.tiles.as_deref(), tiles.as_deref());
         let side = usize::from(self.q.width < self.q.height);
         for (n, (surface, scene)) in mix.surfaces.iter_mut().zip(&switch.scenes).enumerate() {
             for &i in &scene.order[side] {
                 let plane = &scene.planes[i];
                 if let Source::Audience(feed) = plane.source {
+                    if mix.tiles.is_some() && !changes[feed as usize] {
+                        continue;
+                    }
                     surface.artwork[i] =
                         if let Some(tile) = tiles.as_ref().and_then(|t| t.get(feed)) {
                             let mut view = self.upload(&tile.bitmap, surface.input.dest)?;
@@ -716,7 +740,20 @@ impl Processor {
             }
         }
         let (source, dest) = (rect(src), rect(dst));
-        let (view, region) = if fx.blur == 0 {
+        let detail = if self.detail.enabled()
+            && batch.count == 0
+            && matches!(slot, Slot::Video(_))
+            && fx.blur == 0
+            && fx.opacity == 100
+            && orientation == Orientation::IDENTITY
+        {
+            self.downscale(screen, texture, src, dst)
+        } else {
+            None
+        };
+        let (view, region) = if let Some(scaled) = detail {
+            scaled
+        } else if fx.blur == 0 {
             (self.cached(texture)?, source)
         } else {
             let kind = if screen.browser() {
