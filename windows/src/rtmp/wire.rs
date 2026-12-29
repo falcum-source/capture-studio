@@ -11,6 +11,7 @@ pub(super) fn invalid() -> io::Error {
 }
 pub(super) trait Socket: Read + Write {
     fn readable(&self) -> io::Result<bool>;
+    fn finish(&mut self) {}
 }
 impl Socket for TcpStream {
     fn readable(&self) -> io::Result<bool> {
@@ -31,6 +32,12 @@ impl<S: Socket> Socket for native_tls::TlsStream<S> {
             return Ok(true);
         }
         self.get_ref().readable()
+    }
+
+    fn finish(&mut self) {
+        // Send close_notify before the underlying TCP half-close.
+        let _ = self.shutdown();
+        self.get_mut().finish();
     }
 }
 
@@ -251,6 +258,10 @@ impl<S: Socket> Wire<S> {
 
     pub fn flush_media(&mut self) -> io::Result<()> {
         self.send_batch(false)
+    }
+
+    pub fn finish(mut self) {
+        self.socket.finish();
     }
 
     fn send_batch(&mut self, command: bool) -> io::Result<()> {
