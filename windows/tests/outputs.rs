@@ -221,6 +221,10 @@ fn performance_distinguishes_encoded_rate_from_repeats_and_skips() {
     let group = &doc.groups()[0];
     let stats = Counters::default();
     stats.frames.store(1199, Relaxed);
+    stats.sent.store(40_000_000, Relaxed);
+    stats.keyframes.store(10, Relaxed);
+    stats.upload_budget.store(16_000_000, Relaxed);
+    stats.requested_bps.store(14_000_000, Relaxed);
     stats.repeated.store(3, Relaxed);
     stats.encoder_late.store(1, Relaxed);
     let report = Performance {
@@ -234,8 +238,35 @@ fn performance_distinguishes_encoded_rate_from_repeats_and_skips() {
     .report();
     assert!(report.contains("HEVC 2560×1440 · 59.95 fps average / 60 target"));
     assert!(report.contains("3 repeated inputs"));
+    assert!(report.contains("10 keyframes"));
+    assert!(report.contains("16000 kbps average · 20000 kbps target · 14000 kbps requested"));
+    assert!(report.contains("Video upload budget · 16000 kbps"));
     assert!(report.contains("1 late"));
     assert!(report.contains("Full recording off"));
+}
+
+#[test]
+fn performance_prioritises_heat_then_upload_then_encoder_stalls() {
+    let mut p = Performance {
+        hot: true,
+        ..Default::default()
+    };
+    let mut group = youtube().groups().remove(0);
+    let stats = Counters::default();
+    stats.encoder_busy.store(8, Relaxed);
+    stats.upload_budget.store(16_000_000, Relaxed);
+    p.encoders
+        .push(Encoder::measure(&group, &stats, Default::default()));
+    assert!(p.guidance().contains("Heat"));
+    p.hot = false;
+    assert!(p.guidance().contains("Upload slowed"));
+    group.slots.clear();
+    p.encoders[0] = Encoder::measure(&group, &stats, Default::default());
+    assert!(p.guidance().contains("falling behind"));
+    assert!(!p.report().contains("upload budget"));
+    p.encoders[0].busy = 0;
+    p.encoders[0].requested_kbps = 14_000;
+    assert!(p.guidance().contains("burst"));
 }
 
 #[test]
@@ -305,6 +336,73 @@ fn twitch_motion_preserves_routing_and_saves_exact_dimensions() {
         ui.action(Action::Close, "");
         assert!(ui.doc.outputs.streams[1].profile.automatic);
     }
+}
+
+#[test]
+fn twitch_text_preserves_the_destination_and_shares_with_following_files() {
+    use capture_studio::editor::{Action, Editor, Page};
+    for (tier, lines) in [(0, 720), (1, 1080), (2, 1080)] {
+        let mut doc = Studio::read("", || tier);
+        let d = &mut doc.outputs.streams[1];
+        d.site = 1;
+        d.vod = Some(2);
+        d.delay_seconds = 30;
+        d.key_id = Some(12);
+        d.profile.vertical = true;
+        doc.normalise();
+        let mut ui = Editor::new(doc);
+        ui.open(Page::Profile(1));
+        ui.action(Action::TwitchDetail, "");
+        let mut expected = ui.doc.outputs.clone();
+        expected.streams[1].profile = Profile {
+            lines,
+            fps: 30,
+            kbps: 6000,
+            vertical: true,
+            automatic: false,
+        };
+        assert_eq!(ui.preview_doc().outputs, expected);
+        let restored = Studio::read(
+            &serde_json::to_string(ui.preview_doc()).unwrap(),
+            || panic!(),
+        );
+        assert_eq!(restored.outputs, expected);
+        let groups = Mode::outputs(&restored, true, true).unwrap().groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].quality.width, lines);
+        assert_eq!(groups[0].recording, Some(0));
+    }
+}
+
+#[test]
+fn youtube_suggestions_are_explicit_and_follow_codec_resolution_and_cadence() {
+    use capture_studio::editor::{Action, Editor, Page};
+    let mut ui = Editor::new(youtube());
+    ui.open(Page::Profile(0));
+    for (lines, fps, avc, efficient) in [
+        (720, 30, 4000, 3000),
+        (720, 60, 6000, 5000),
+        (936, 30, 8000, 6000),
+        (936, 60, 10_000, 8000),
+        (1080, 30, 10_000, 8000),
+        (1080, 60, 12_000, 10_000),
+        (1440, 30, 15_000, 12_000),
+        (1440, 60, 24_000, 18_000),
+    ] {
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            ui.set_stream_bitrate("4321").unwrap();
+            ui.action(Action::Codec(codec), "");
+            ui.action(Action::Resolution(lines), "");
+            ui.action(Action::Fps(fps), "");
+            let mut expected = ui.preview_doc().outputs.clone();
+            assert_eq!(expected.streams[0].profile.kbps, 4321);
+            expected.streams[0].profile.kbps = if codec == Codec::H264 { avc } else { efficient };
+            ui.action(Action::SuggestedBitrate, "");
+            assert_eq!(ui.preview_doc().outputs, expected);
+        }
+    }
+    ui.action(Action::Close, "");
+    assert_eq!(ui.doc.outputs, youtube().outputs);
 }
 
 #[test]
@@ -423,6 +521,7 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
             assert_eq!(ui.area(Action::Field(Field::Server)).is_some(), site == 3);
             assert_eq!(ui.area(Action::Resolution(1440)).is_some(), site != 1);
             assert_eq!(ui.area(Action::TwitchMotion).is_some(), site == 1);
+            assert_eq!(ui.area(Action::TwitchDetail).is_some(), site == 1);
             let bounds = canvas.bounds();
             for hit in &ui.hits {
                 let r = hit.area;

@@ -23,6 +23,11 @@ pub struct Encoder {
     pub target: u32,
     pub fps: f64,
     pub frames: u64,
+    pub keyframes: u64,
+    pub average_kbps: u64,
+    pub target_kbps: u64,
+    pub upload_kbps: Option<u64>,
+    pub requested_kbps: u64,
     pub repeated: u64,
     pub late: u64,
     pub limited: u64,
@@ -37,6 +42,8 @@ impl Encoder {
     ) -> Self {
         use std::sync::atomic::Ordering::Relaxed;
         let frames = stats.frames.load(Relaxed);
+        let target_kbps = u64::from(group.quality.bitrate) / 1000;
+        let budget = |bps: u64| if bps == 0 { target_kbps } else { bps / 1000 };
         Self {
             codec: group.codec.label(),
             width: group.quality.width,
@@ -48,6 +55,12 @@ impl Encoder {
                 frames as f64 / elapsed.as_secs_f64()
             },
             frames,
+            keyframes: stats.keyframes.load(Relaxed),
+            average_kbps: kbps(stats.sent.load(Relaxed), elapsed.as_millis() as u64),
+            target_kbps,
+            upload_kbps: (!group.slots.is_empty())
+                .then(|| budget(stats.upload_budget.load(Relaxed))),
+            requested_kbps: budget(stats.requested_bps.load(Relaxed)),
             repeated: stats.repeated.load(Relaxed),
             late: stats.encoder_late.load(Relaxed),
             limited: stats.encoder_limited.load(Relaxed),
@@ -95,6 +108,31 @@ fn percent(ticks: u64, millis: u64, cores: u32) -> Option<f64> {
 }
 
 impl Performance {
+    pub fn guidance(&self) -> &'static str {
+        if self.hot {
+            "Heat protection · 30 fps cap, lower bitrate and filters paused"
+        } else if self
+            .encoders
+            .iter()
+            .any(|e| e.upload_kbps.is_some_and(|rate| rate < e.target_kbps))
+        {
+            "Upload slowed · Check the connection or lower the stream bitrate."
+        } else if self.encoders.iter().any(|e| {
+            let stalls = e.late + e.busy;
+            stalls >= 3 && stalls * 100 >= e.frames
+        }) {
+            "Encoder falling behind · Try fewer video formats or turn off preview."
+        } else if self
+            .encoders
+            .iter()
+            .any(|e| e.requested_kbps < e.target_kbps)
+        {
+            "Bitrate capped after an encoder burst · See the report for each output."
+        } else {
+            "Video rates count each encode once. Upload rates include audio."
+        }
+    }
+
     pub fn cpu_label(&self) -> String {
         self.cpu.map_or_else(|| "—".into(), |v| format!("{v:.1}%"))
     }
@@ -151,11 +189,19 @@ impl Performance {
         for (i, e) in self.encoders.iter().enumerate() {
             let _ = write!(
                 text,
-                "Encoder {} · {} {}×{} · {:.2} fps average / {} target · {} frames · {} repeated inputs\r\n\
+                "Encoder {} · {} {}×{} · {:.2} fps average / {} target · {} frames · {} repeated inputs · {} keyframes\r\n\
+                Video bitrate · {} kbps average · {} kbps target · {} kbps requested from driver\r\n\
                 Skipped frames · {} late · {} bitrate limit · {} hardware busy · {} invalid packets\r\n",
                 i + 1, e.codec, e.width, e.height, e.fps, e.target, e.frames, e.repeated,
+                e.keyframes, e.average_kbps, e.target_kbps, e.requested_kbps,
                 e.late, e.limited, e.busy, e.invalid
             );
+            if let Some(rate) = e.upload_kbps {
+                let _ = write!(
+                    text,
+                    "Video upload budget · {rate} kbps before heat and burst limits\r\n"
+                );
+            }
         }
         for (i, d) in self.targets.iter().enumerate().filter(|(_, t)| t.active) {
             let _ = write!(

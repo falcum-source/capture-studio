@@ -8,6 +8,7 @@ use crate::{
     screen::{Plan, Screen, Track},
     thermal::Thermal,
     video::Video,
+    visual_stack::ChangedLayers,
 };
 use capture_studio::{
     editor::{Artwork, Editor, SceneSnapshot},
@@ -599,15 +600,17 @@ fn temperature(state: Arc<State>) {
     }
 }
 
-fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
-    let mut changed = false;
+fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> ChangedLayers {
+    let mut changed = ChangedLayers::default();
     for track in tracks {
         let Some(screen) = &mut track.value else {
             continue;
         };
         if !screen.closed() {
             if let Ok(new) = screen.acquire() {
-                changed |= new;
+                if new {
+                    changed.mark(&track.layers);
+                }
                 continue;
             }
         }
@@ -616,7 +619,7 @@ fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
             "{} disconnected. Its layer is blank.",
             track.target.name
         ));
-        changed = true;
+        changed.mark(&track.layers);
     }
     changed
 }
@@ -792,7 +795,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let timer = capture_studio::pacing::CaptureTimer::default();
     let mut last_pace = fps;
     let mut startup_deadline = 8_000_000;
-    let mut changed = true;
     let mut error = None;
     'capture: while !state.control.stop.load(Relaxed) {
         if camera.is_none() && videos.iter().all(|v| v.sinks.all_failed()) {
@@ -863,7 +865,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 }
             }
             transition = switch.map(|s| Timeline::new(s, transition.as_ref()));
-            changed = true;
         }
         if let Ok(request) = changes.try_recv() {
             let done = request.done.clone();
@@ -898,7 +899,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                     for video in &mut videos {
                         video.finish_switch();
                     }
-                    changed = true;
                 }
                 fps = groups.iter().map(|g| g.quality.fps).max().unwrap_or(30);
                 startup_deadline = clock.elapsed().as_micros() as u64 + 8_000_000;
@@ -941,7 +941,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 video.sinks.audio(a.track, a.us, a.bytes());
             }
         }
-        changed |= poll(&mut tracks, &state);
+        let changed = poll(&mut tracks, &state);
         let progress = transition.as_mut().map(|timeline| {
             let ready = tracks
                 .iter()
@@ -987,7 +987,6 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             }
         }
         state.preview.publish(&tracks);
-        changed = false;
         if videos.iter().all(Video::started)
             && (!videos.is_empty() || camera.as_ref().is_some_and(|cam| cam.ready))
         {

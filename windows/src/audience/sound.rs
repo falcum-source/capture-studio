@@ -97,6 +97,10 @@ pub struct Cue {
     at: usize,
 }
 impl Cue {
+    pub fn playing(&self) -> bool {
+        self.at < self.mono.len()
+    }
+
     pub fn start(&mut self, mono: Vec<i16>) {
         self.mono = mono;
         self.at = 0;
@@ -136,8 +140,11 @@ fn bounded_cue_and_mix() {
         assert!(decode(&long[..n], 1.).is_none());
     }
     let mut cue = Cue::default();
+    assert!(!cue.playing());
     cue.start(vec![1000, -1000]);
+    assert!(cue.playing());
     let mut mix = [32000, 0, -32000, 0, 9, 10];
     cue.mix(&mut mix);
+    assert!(!cue.playing());
     assert_eq!(mix, [32767, 1000, -32768, -1000, 9, 10]);
 }

@@ -3,7 +3,7 @@
 //! pixels back from the GPU. Never wait for the consumer or for a GPU copy.
 mod queue;
 use super::{Artwork, Editor, Plan, Screen, Switch, Track};
-use crate::gpu::Processor;
+use crate::{gpu::Processor, visual_stack::ChangedLayers};
 use capture_studio::{
     live::CameraLayout,
     pacing::{Cadence, CaptureTick},
@@ -141,10 +141,10 @@ impl Camera {
         &mut self,
         tick: CaptureTick,
         tracks: &[Track<Option<Screen>>],
-        changed: bool,
+        changed: ChangedLayers,
         switch: Option<(&Switch, f32)>,
     ) -> Result<()> {
-        self.dirty |= changed || switch.is_some();
+        self.dirty |= changed.affects(&self.layers) || switch.is_some();
         let last = self.last_frame.get_or_insert_with(Instant::now);
         if last.elapsed() > Duration::from_secs(5) {
             return Err(E_FAIL.into());
