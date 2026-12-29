@@ -225,6 +225,7 @@ pub enum Action {
     StreamDelay(u32),
     SuggestedBitrate,
     TwitchMotion,
+    TwitchDetail,
     Automatic,
     Follow(Option<usize>),
     RecordingSet(crate::outputs::RecordingSet),
@@ -1298,6 +1299,7 @@ impl Editor {
                 | Action::Bitrate(_)
                 | Action::SuggestedBitrate
                 | Action::TwitchMotion
+                | Action::TwitchDetail
                 | Action::Resolution(_)
                 | Action::Fps(_)
                 | Action::Orientation(_)
@@ -1845,7 +1847,7 @@ impl Editor {
                 }
                 doc.outputs.streams[i].delay_seconds = seconds;
             }
-            TwitchMotion => {
+            TwitchMotion | TwitchDetail => {
                 let Page::Profile(i @ 0..=2) = self.page else {
                     return Effect::None;
                 };
@@ -1853,7 +1855,12 @@ impl Editor {
                 if !draft || d.site != 1 {
                     return Effect::None;
                 }
-                d.profile = crate::outputs::Profile::twitch_motion(doc.tier, d.profile.vertical);
+                let preset = if action == TwitchMotion {
+                    crate::outputs::Profile::twitch_motion
+                } else {
+                    crate::outputs::Profile::twitch_detail
+                };
+                d.profile = preset(doc.tier, d.profile.vertical);
             }
             Orientation(_) | Resolution(_) | Fps(_) | Bitrate(_) | SuggestedBitrate | Automatic => {
                 if let Page::Profile(i) = self.page {
@@ -1864,15 +1871,14 @@ impl Editor {
                         .map_or((0, doc.outputs.local_codec()), |d| {
                             (d.site, d.video_codec())
                         });
+                    if action == SuggestedBitrate && site != 2 && i != crate::outputs::RECORDING {
+                        return Effect::None;
+                    }
                     let p = doc.outputs.edit(i);
                     // A resolution change may outgrow a 720p or 1080p preset.
                     // Keep custom budgets unless the user asks for the new rate.
-                    if matches!(site, 0 | 2)
-                        && ((action == Resolution(1440) && p.automatic)
-                            || (action == SuggestedBitrate && p.lines == 1440))
-                    {
-                        p.kbps = crate::outputs::recommended_1440_kbps(site, codec);
-                    }
+                    let suggest =
+                        action == SuggestedBitrate || (action == Resolution(1440) && p.automatic);
                     if !matches!(action, Orientation(_)) {
                         p.automatic = action == Automatic;
                     }
@@ -1882,6 +1888,13 @@ impl Editor {
                         Fps(fps) => p.fps = fps,
                         Bitrate(delta) => p.kbps = p.kbps.saturating_add_signed(delta),
                         _ => {}
+                    }
+                    if suggest {
+                        if site == 2 {
+                            p.kbps = p.youtube_kbps(codec);
+                        } else if site == 0 && p.lines == 1440 {
+                            p.kbps = crate::outputs::recommended_1440_kbps(site, codec);
+                        }
                     }
                 }
             }

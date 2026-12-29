@@ -1780,6 +1780,7 @@ impl Window {
                         | Action::Automatic
                         | Action::SuggestedBitrate
                         | Action::TwitchMotion
+                        | Action::TwitchDetail
                         | Action::Field(_)
                 )
             {
