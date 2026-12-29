@@ -517,9 +517,11 @@ impl Editor {
     pub fn capture_vertical(&self) -> bool {
         self.doc.vertical
             || self.live.as_ref().is_some_and(|live| {
-                live.groups
-                    .iter()
-                    .any(|g| g.quality.width < g.quality.height)
+                live.camera == Some(crate::live::CameraLayout::Vertical)
+                    || live
+                        .groups
+                        .iter()
+                        .any(|g| g.quality.width < g.quality.height)
             })
     }
 
@@ -1180,6 +1182,7 @@ impl Editor {
         if [Mode::Record, Mode::Stream, Mode::Buffer]
             .into_iter()
             .any(|other| other != mode && live.active(other))
+            || (live.camera.is_some() && !matches!(mode, Mode::Camera(_)))
         {
             Action::StopOutput(mode)
         } else {
@@ -1202,6 +1205,15 @@ impl Editor {
             self.hover = None;
             self.hits.clear();
             if action == Close {
+                return Effect::Redraw;
+            }
+        }
+        if let Start(Mode::Camera(layout)) = action {
+            if self.live.as_ref().is_some_and(|l| l.camera.is_some()) {
+                return Effect::None;
+            }
+            if let Err(message) = layout.check(&self.doc) {
+                self.notice(message, true);
                 return Effect::Redraw;
             }
         }

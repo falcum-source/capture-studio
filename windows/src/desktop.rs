@@ -635,7 +635,9 @@ impl Window {
         }
         // A stream without replay needs no access to Videos. Optional replay
         // reports its own disk errors and lets the network outputs continue.
-        let directory = if mode == Mode::Stream {
+        let directory = if matches!(mode, Mode::Camera(_)) {
+            recording_path()
+        } else if mode == Mode::Stream {
             recording_path().inspect(|dir| {
                 if self.ui.doc.replay != 0 {
                     let _ = fs::create_dir_all(dir);

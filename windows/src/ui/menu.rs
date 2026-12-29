@@ -1,5 +1,85 @@
 use super::*;
+use crate::{live::CameraLayout, panels::CAMERA_MENU};
+
 impl View<'_> {
+    fn camera_menu(&mut self, ui: &Editor, x: f32, active: bool) {
+        let layout = ui.live.as_ref().and_then(|l| l.camera);
+        let button = if active {
+            Action::Close
+        } else {
+            Action::Open(Page::Menu(CAMERA_MENU))
+        };
+        let tab = rect(x, 1., 130., 24.);
+        let ink = if layout.is_some() { ACCENT } else { WHITE };
+        if active || self.over(button) {
+            self.c.round(tab, LIGHT, 6.);
+        }
+        let title = match layout {
+            None => "Virtual camera",
+            Some(CameraLayout::Horizontal) => "Camera on · 16:9",
+            Some(CameraLayout::Vertical) => "Camera on · 9:16",
+        };
+        self.c.icon(Icon::Camera, x + 12., 13., 15., ink);
+        self.c.text(x + 24., 13., title, 12.5, false, ink);
+        self.hit(tab, button);
+        if !active {
+            return;
+        }
+        let panel = rect(x, MENU_HEIGHT, 286., 126.);
+        self.popup(panel);
+        let row = |i: f32| rect(x + 8., panel.y + 8. + i * 36., panel.w - 16., 32.);
+        if !ui.can_edit_sources() {
+            self.c.centre(row(0.), "Updating outputs…", 13., false, MUTED);
+        } else if let Some(layout) = layout {
+            self.button(
+                row(0.),
+                Some(Icon::Stop),
+                "Stop virtual camera",
+                ui.output_action(Mode::Camera(layout)),
+                false,
+            );
+            self.c.centre(
+                row(1.),
+                "Stop before changing the layout.",
+                13.,
+                false,
+                MUTED,
+            );
+        } else {
+            self.button(
+                row(0.),
+                None,
+                "Start horizontal  ·  1280 × 720",
+                Action::Start(Mode::Camera(CameraLayout::Horizontal)),
+                false,
+            );
+            if ui.doc.vertical {
+                self.button(
+                    row(1.),
+                    None,
+                    "Start vertical  ·  720 × 1280",
+                    Action::Start(Mode::Camera(CameraLayout::Vertical)),
+                    false,
+                );
+            } else {
+                self.button(
+                    row(1.),
+                    None,
+                    "Enable vertical in Preview settings",
+                    Action::Open(Page::View),
+                    false,
+                );
+            }
+        }
+        self.c.centre(
+            row(2.),
+            "Select OBS Virtual Camera in the other app.",
+            12.,
+            false,
+            MUTED,
+        );
+    }
+
     pub(super) fn menu(&mut self, ui: &Editor, b: Rect, active: Option<usize>) {
         use Action::Open;
         use Page::*;
@@ -53,6 +133,12 @@ impl View<'_> {
         }
         self.c.centre(r, "Windows", 12.5, false, WHITE);
         self.hit(r, button);
+        if ui.simulation.is_none() {
+            self.camera_menu(ui, r.r() + 2., active == Some(CAMERA_MENU));
+            if active == Some(CAMERA_MENU) {
+                return;
+            }
+        }
         if active == Some(windows) {
             self.windows_menu(ui, x);
             return;
@@ -91,12 +177,13 @@ impl View<'_> {
                     self.c
                         .right(x - 12., 13., "Preview only", 12.5, true, ACCENT);
                 }
-            } else if ui
-                .doc
-                .scene()
-                .layers
-                .iter()
-                .any(|l| matches!(l.source, Source::Audience(_)))
+            } else if right - 166. >= r.r() + 136.
+                && ui
+                    .doc
+                    .scene()
+                    .layers
+                    .iter()
+                    .any(|l| matches!(l.source, Source::Audience(_)))
             {
                 self.button(
                     rect(right - 166., 2., 166., 22.),
