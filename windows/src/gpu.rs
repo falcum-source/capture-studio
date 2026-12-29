@@ -413,10 +413,15 @@ impl Processor {
         self.cache.clear();
         self.current.fill(false);
     }
-    pub fn audience(&mut self, scene: &[Artwork], tiles: Option<&Tiles>) -> Result<()> {
-        // Clear all previous live pixels even if an upload subsequently fails.
+    pub fn audience(
+        &mut self,
+        scene: &[Artwork],
+        tiles: Option<&Tiles>,
+        changes: [bool; 2],
+    ) -> Result<()> {
+        // Clear all replaced or revoked pixels before any fallible upload.
         for (view, layer) in self.layers.iter_mut().zip(scene) {
-            if matches!(layer, Artwork::Live(..)) {
+            if matches!(layer, Artwork::Live(feed, ..) if changes[*feed as usize]) {
                 *view = None;
             }
         }
@@ -425,6 +430,9 @@ impl Processor {
             let Artwork::Live(feed, position, fx) = layer else {
                 continue;
             };
+            if self.layers[i].is_some() {
+                continue;
+            }
             if let Some(tile) = tiles.get(*feed) {
                 let Some((source, dest)) =
                     tile.regions(*feed, *position, self.q.width, self.q.height)
@@ -674,11 +682,15 @@ impl Processor {
         let Some(mut mix) = self.mix.take() else {
             return Ok(());
         };
+        let changes = Tiles::changes(mix.tiles.as_deref(), tiles.as_deref());
         let side = usize::from(self.q.width < self.q.height);
         for (n, (surface, scene)) in mix.surfaces.iter_mut().zip(&switch.scenes).enumerate() {
             for &i in &scene.order[side] {
                 let plane = &scene.planes[i];
                 if let Source::Audience(feed) = plane.source {
+                    if mix.tiles.is_some() && !changes[feed as usize] {
+                        continue;
+                    }
                     surface.artwork[i] =
                         if let Some(tile) = tiles.as_ref().and_then(|t| t.get(feed)) {
                             let mut view = self.upload(&tile.bitmap, surface.input.dest)?;

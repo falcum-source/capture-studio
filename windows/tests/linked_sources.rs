@@ -285,7 +285,7 @@ fn live_feed_updates_reuse_clipped_tiles_without_obscuring_foreground_or_leaving
     let mut bitmap = tiny_skia::Pixmap::new(240, 160).unwrap();
     bitmap.fill(tiny_skia::Color::from_rgba8(180, 90, 50, 255));
     ui.live_tiles = Some(Arc::new(Tiles {
-        chat: Some(Tile { bitmap, anchor: 6 }),
+        chat: Some(Arc::new(Tile { bitmap, anchor: 6 })),
         alerts: None,
     }));
     let mut c = Canvas::new(840, 480, 1.25);

@@ -146,7 +146,7 @@ impl Video {
         if !streaming {
             self.tile = None;
             self.gpu.finish_switch();
-            let _ = self.gpu.audience(&self.layer, None);
+            let _ = self.gpu.audience(&self.layer, None, [true; 2]);
         }
         self.dirty = true;
         self.keys.request();
@@ -188,7 +188,9 @@ impl Video {
         self.layer = layer;
         // A failed upload must not stop capture. Keep the latest tile so
         // a future edit can retry it and a privacy change can still clear it.
-        let _ = self.gpu.audience(&self.layer, self.tile.as_deref());
+        let _ = self
+            .gpu
+            .audience(&self.layer, self.tile.as_deref(), [true; 2]);
     }
 
     pub fn audience(&mut self, tile: crate::watch::Banner, switch: Option<&Switch>) -> Result<()> {
@@ -198,19 +200,22 @@ impl Video {
         }
         // Cache the new permission decision even when this scene has no feed.
         // Never restore a previously public tile after an upload failed.
+        let changes =
+            capture_studio::audience::Tiles::changes(self.tile.as_deref(), tile.as_deref());
         self.tile = tile;
-        if let Some(switch) = switch {
-            self.gpu.switch_tiles(switch, self.tile.clone())?;
-        }
+        // Even when a transition upload fails, clear revoked tiles from
+        // the ordinary composite before it becomes visible again.
+        let transition = switch.map_or(Ok(()), |s| self.gpu.switch_tiles(s, self.tile.clone()));
         if self
             .layer
             .iter()
-            .any(|layer| matches!(layer, Artwork::Live(..)))
+            .any(|layer| matches!(layer, Artwork::Live(feed, ..) if changes[*feed as usize]))
         {
             self.dirty = true;
-            self.gpu.audience(&self.layer, self.tile.as_deref())?;
+            self.gpu
+                .audience(&self.layer, self.tile.as_deref(), changes)?;
         }
-        Ok(())
+        transition
     }
 
     fn send(&mut self, s: &IMFSample) -> Result<()> {

@@ -1,6 +1,7 @@
 //! Render the chat and alert textures independently. Video remains on the GPU.
 use super::{chat::ChatRenderer, Design, Display, LineRef};
 use crate::draw::{rect, Canvas, Icon};
+use crate::studio::Feed;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -25,7 +26,7 @@ pub fn paint_with(display: &Display, art: Option<&Pixmap>) -> Tile {
     let mut tiles = Tiles::new(display, art);
     if tiles.chat.is_none() {
         if let Some(alert) = tiles.alerts.take() {
-            return alert;
+            return Arc::unwrap_or_clone(alert);
         }
     }
     let y = if tiles.alerts.is_some() { 80 } else { 0 };
@@ -235,8 +236,8 @@ impl AlertRenderer {
 /// Independent textures can be positioned and hidden on each canvas.
 #[derive(Clone, Default)]
 pub struct Tiles {
-    pub chat: Option<Tile>,
-    pub alerts: Option<Tile>,
+    pub chat: Option<Arc<Tile>>,
+    pub alerts: Option<Arc<Tile>>,
 }
 impl Tiles {
     pub fn new(display: &Display, art: Option<&Pixmap>) -> Self {
@@ -251,40 +252,115 @@ impl Tiles {
         renderer: &mut ChatRenderer,
         alerts: &mut AlertRenderer,
     ) -> Self {
-        let chat = (!display.messages.is_empty()).then(|| Tile {
-            bitmap: renderer.paint_with_tail(
-                &display.chat_style,
-                &display.messages,
-                &display.trailing,
-                display.motion,
-            ),
-            anchor: display.options.anchor,
-        });
-        let alerts = alerts.render(display, art);
+        Self::update(display, art, renderer, alerts, None, false)
+    }
+
+    pub(super) fn update(
+        display: &Display,
+        art: Option<&Pixmap>,
+        renderer: &mut ChatRenderer,
+        alerts: &mut AlertRenderer,
+        previous: Option<(&Display, &Tiles)>,
+        images_changed: bool,
+    ) -> Self {
+        // An alert entrance shouldn't repaint a stationary chat stack.
+        // Include the authorised trailing lines, motion and downloaded emotes.
+        let previous = previous.filter(|(d, _)| d.options == display.options);
+        let chat = previous
+            .filter(|(d, _)| {
+                !images_changed
+                    && d.motion == display.motion
+                    && d.chat_style == display.chat_style
+                    && d.messages == display.messages
+                    && d.trailing == display.trailing
+            })
+            .and_then(|(_, tiles)| tiles.chat.clone())
+            .or_else(|| {
+                (!display.messages.is_empty()).then(|| {
+                    Arc::new(Tile {
+                        bitmap: renderer.paint_with_tail(
+                            &display.chat_style,
+                            &display.messages,
+                            &display.trailing,
+                            display.motion,
+                        ),
+                        anchor: display.options.anchor,
+                    })
+                })
+            });
+        let alerts = previous
+            .filter(|(d, _)| {
+                d.alert == display.alert
+                    && d.alert_motion == display.alert_motion
+                    && d.design == display.design
+            })
+            .and_then(|(_, tiles)| tiles.alerts.clone())
+            .or_else(|| alerts.render(display, art).map(Arc::new));
         Self { chat, alerts }
     }
+
+    /// Compare the actual frames each consumer saw. The producer's single
+    /// pending frame can be replaced while the encoder or editor is busy.
+    pub fn changes(before: Option<&Self>, after: Option<&Self>) -> [bool; 2] {
+        [Feed::Chat, Feed::Alerts].map(|feed| {
+            let pixel_id = |tiles: &Self| tiles.shared(feed).map(Arc::as_ptr);
+            before.and_then(pixel_id) != after.and_then(pixel_id)
+        })
+    }
+
     /// Keep the preview in premultiplied RGBA. Convert only permitted public
     /// pixels to the encoder's straight-alpha BGRA, copying only if shared.
     pub fn into_stream(
+        self: Arc<Self>,
+        options: super::Options,
+        simulcast: bool,
+    ) -> Option<Arc<Self>> {
+        self.into_stream_reusing(options, simulcast, None)
+    }
+
+    pub(super) fn into_stream_reusing(
         mut self: Arc<Self>,
         options: super::Options,
         simulcast: bool,
+        previous: Option<(&Self, &Self)>,
     ) -> Option<Arc<Self>> {
         if !options.permitted(simulcast) {
             return None;
         }
         let tiles = Arc::make_mut(&mut self);
-        for tile in [&mut tiles.chat, &mut tiles.alerts].into_iter().flatten() {
-            to_bgra(&mut tile.bitmap);
+        if !options.chat {
+            tiles.chat = None;
+        }
+        if !options.alerts {
+            tiles.alerts = None;
+        }
+        for (feed, slot) in [
+            (Feed::Chat, &mut tiles.chat),
+            (Feed::Alerts, &mut tiles.alerts),
+        ] {
+            let Some(tile) = slot else { continue };
+            if let Some((source, converted)) = previous {
+                if let (Some(old), Some(public)) = (source.shared(feed), converted.shared(feed)) {
+                    if Arc::ptr_eq(tile, old) {
+                        *tile = public.clone();
+                        continue;
+                    }
+                }
+            }
+            to_bgra(&mut Arc::make_mut(tile).bitmap);
         }
         Some(self)
     }
 
-    pub fn get(&self, feed: crate::studio::Feed) -> Option<&Tile> {
+    fn shared(&self, feed: Feed) -> Option<&Arc<Tile>> {
         match feed {
-            crate::studio::Feed::Chat => self.chat.as_ref(),
-            crate::studio::Feed::Alerts => self.alerts.as_ref(),
+            Feed::Chat => self.chat.as_ref(),
+            Feed::Alerts => self.alerts.as_ref(),
         }
+    }
+
+    pub fn get(&self, feed: Feed) -> Option<&Tile> {
+        self.shared(feed).map(Arc::as_ref)
     }
 }
 

@@ -451,20 +451,26 @@ impl Preview {
                 redraw = true;
             }
         }
-        let mut feed_changed = ui.chat_preview_tick(now);
+        let chat_changed = ui.chat_preview_tick(now);
+        let mut changes = [false; 2];
         if let Some(feed) = &self.feed {
             if let Ok(tiles) = feed.tiles.try_lock() {
                 if ui.live_tiles.as_ref().map(Arc::as_ptr) != tiles.as_ref().map(Arc::as_ptr) {
+                    changes = capture_studio::audience::Tiles::changes(
+                        ui.live_tiles.as_deref(),
+                        tiles.as_deref(),
+                    );
                     ui.live_tiles.clone_from(&tiles);
                     self.live_frame = self.live_frame.wrapping_add(1);
-                    feed_changed = true;
                 }
             }
         }
+        changes[capture_studio::studio::Feed::Chat as usize] |= chat_changed;
+        let feed_changed = changes.contains(&true);
         // Never hold the capture feed mutex while rasterising a preview.
         // Keep the existing fallback to a full layout on geometry changes.
         if feed_changed && !redraw && self.animation.is_none() {
-            redraw = self.refresh_feeds(ui).is_err();
+            redraw = self.refresh_feeds(ui, changes).is_err();
         }
         if redraw {
             self.layout = None;
@@ -724,7 +730,7 @@ impl Picture {
 }
 
 impl Preview {
-    fn refresh_feeds(&mut self, ui: &Editor) -> Result<()> {
+    fn refresh_feeds(&mut self, ui: &Editor, changes: [bool; 2]) -> Result<()> {
         let layout = self.layout.as_mut().ok_or(E_FAIL)?;
         if self.pending.is_some()
             || ui.simulation.is_some()
@@ -733,8 +739,12 @@ impl Preview {
         {
             return Err(E_FAIL.into());
         }
-        for feed in &mut self.feeds {
-            feed.refresh(ui, &self.context)?;
+        for surface in &mut self.feeds {
+            if let Source::Audience(feed) = layout.layers[surface.index].source {
+                if changes[feed as usize] {
+                    surface.refresh(ui, &self.context)?;
+                }
+            }
         }
         layout.overlay_frame.0 = self.live_frame;
         layout.overlay_frame.2 = ui.audience.chat_frame();
