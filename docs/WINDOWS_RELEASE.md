@@ -2,6 +2,8 @@
 
 - After a slowdown, streams can regain picture detail sooner. Capture Studio waits five seconds before raising the bitrate, then checks whether all live uploads using the same encoder are keeping up. When the queues stay clear it can raise the bitrate more often. A single late frame can delay an early increase until the write finishes without restarting the whole wait.
 - If an encoder keeps sending more video than a reduced upload budget allows, Capture Studio can ask it to slow down a little more to avoid skipping frames. Your saved bitrate and recording settings stay the same.
+- When every upload sharing an encoder is nearly full, the app can skip a frame before encoding it so later pictures stay decodable. This check preserves scheduled keyframes and leaves shared recordings and delayed streams alone.
+- Each audio mix has room to ride out a short capture stall, even when all six mixes are active. New streams and changed routes exclude earlier buffered sound. The **Performance** text report now separates audio lost before routing from losses on recording, replay and live outputs.
 - The editor and preview can use fewer CPU instructions to prepare colours for Windows, especially on PCs with AVX2. Text, artwork and transparency keep the same appearance.
 
 ### Also included from 0.1.75
