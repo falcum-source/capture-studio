@@ -1,4 +1,4 @@
-name: Check dock height and Sources scrolling
+name: Check Sources scrolling and dock height on Windows
 on:
   push:
     branches: [fix/sources-wheel-scroll-checks]
@@ -8,13 +8,39 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: be9fdb1180931b14bba254ec23aca585fd351b76
+          ref: 24660a2c1889fbde6697f8fe73c7cb6f36f37729
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check both release branches and merge parents
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "24660a2c1889fbde6697f8fe73c7cb6f36f37729"
+          test "$(git rev-list --parents -1 HEAD | wc -w)" -eq 3
+          git merge-base --is-ancestor origin/main HEAD
+          git merge-base --is-ancestor origin/windows-stable HEAD
+          git diff --check origin/main HEAD
+          cmp README.md docs/STUDIO.md
+          git diff --stat origin/main HEAD
+      - run: python tools/test-windows-release.py
       - run: cargo fmt --all -- --check
         working-directory: windows
-      - run: cargo test --locked --test panels --test audience_docks
+        id: format
+        continue-on-error: true
+      - run: cargo test --locked --test panels
         working-directory: windows
+      - run: cargo test --locked
+        working-directory: windows
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+        working-directory: windows
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        working-directory: windows
+      - name: Confirm clean build
+        shell: bash
+        run: test -z "$(git status --porcelain)"
+      - if: steps.format.outcome == 'failure'
+        run: exit 1
