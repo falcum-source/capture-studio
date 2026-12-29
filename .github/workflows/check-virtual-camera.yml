@@ -1,0 +1,70 @@
+name: Check Windows virtual camera
+on:
+  push:
+    branches: [feature/virtual-camera-checks]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a487e3a4c3b4957389ca722c77ca4604b89391ab
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check both release tips and reproduce the integration merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git status -sb
+          git remote get-url origin
+          git worktree list
+          git log --graph --oneline -10
+          test "$(git rev-parse HEAD^1)" = "66e08483937d28617d307695e970208c38863e23"
+          test "$(git rev-parse HEAD^2)" = "3875984377c80d5b5bafd49ef141baf695966515"
+          for ref in origin/main origin/windows-stable; do
+            git merge-base --is-ancestor "$ref" HEAD
+          done
+          test "$(git rev-parse HEAD:README.md)" = "$(git rev-parse HEAD:docs/STUDIO.md)"
+          git diff --check HEAD^1 HEAD
+          git worktree add --detach ../integration HEAD^1
+          git -C ../integration -c user.name="Capture Studio CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" merge --no-ff --no-edit 3875984377c80d5b5bafd49ef141baf695966515
+          test "$(git -C ../integration rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^{tree})"
+          git diff --stat HEAD^1 HEAD
+          test -z "$(git status --porcelain)"
+      - run: python3 tools/test-windows-release.py
+      - run: cargo fmt --all -- --check
+        working-directory: windows
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [tests, clippy, release]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a487e3a4c3b4957389ca722c77ca4604b89391ab
+          persist-credentials: false
+      - name: Run Windows tests
+        if: matrix.check == 'tests'
+        working-directory: windows
+        run: cargo test --locked
+      - name: Check all Windows targets
+        if: matrix.check == 'clippy'
+        working-directory: windows
+        run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - name: Build Windows x64 release
+        if: matrix.check == 'release'
+        working-directory: windows
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - if: matrix.check == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capture-Studio-Windows-x64
+          retention-days: 7
+          if-no-files-found: error
+          path: windows/target/x86_64-pc-windows-msvc/release/capture-studio.exe
