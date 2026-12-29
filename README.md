@@ -248,7 +248,7 @@ For a direct connection you need a **server URL** and **stream key** from [TikTo
 
 **Using Restream for video?** Connect your TikTok account in [Restream](https://restream.io/) and check that Restream can publish to it. Open Restream’s encoder setup and copy the RTMP server URL and key. In Capture Studio choose **TikTok LIVE → No TikTok key? → Use Custom RTMP** for the lightweight preset, or add **Custom RTMP** directly. Paste the Restream URL and key into separate fields and save. Check the enabled channels in Restream so each destination receives the stream only once. Restream and TikTok control eligibility and plan requirements.
 
-Windows Credential Manager keeps each key tied to its output and server. If TikTok changes the server or expires the key, open **Multistream → Edit**, check both fields and paste the current key. For chat in Capture Studio, [link TikFinity](#tiktok-chat-through-tikfinity). Manage TikTok viewer stats in LIVE Center.
+Windows Credential Manager keeps each key tied to its output and server. If TikTok changes the server or expires the key, open **Multistream → Edit**, check both fields and paste the current key. For chat in Capture Studio, [connect your TikTok username](#tiktok-live-chat). Manage TikTok viewer stats in LIVE Center.
 
 For a lighter workload, **Use defaults** selects H.264 at 720p and 30 fps with AAC audio. Vertical video is 720 × 1280. Video uses 3 Mbps on Normal and Strong PCs, or 2.5 Mbps on Potato. If the stream stutters, check **Performance**. Try a lower bitrate if the dropped frame count rises, or disable preview if the GPU is busy. A separate wide stream needs a second encoder.
 
@@ -426,14 +426,20 @@ Opening a dock or detaching it starts your configured feeds, including before a 
 
 Choose **Accounts** while idle to connect your channels. You can also use **Tools → Chat and events → Accounts**. Audience connections work independently of the stream destinations and keys.
 
-### TikTok chat through TikFinity
+### TikTok LIVE chat
 
-1. Open [TikFinity Desktop](https://tikfinity.zerody.one/) on the same PC and connect it to your TikTok LIVE. Leave it running while reading chat.
-2. While Capture Studio is idle, open **Tools → Chat and events → TikFinity → Connect and test**. You can also open **Windows → Chat**, choose the **TikTok** tab and click **TikFinity** at the bottom.
-3. **Waiting for chat** means Capture Studio reached TikFinity. Send a new comment from TikTok during a LIVE and check for **Receiving chat**. If the status says **Offline · retrying**, check that TikFinity Desktop’s local WebSocket server is available at `ws://127.0.0.1:21213/`. Capture Studio reconnects automatically.
-4. Choose **Windows → Chat → All** for combined chat or **TikTok** for just that channel. To unlink, return to **TikFinity** while idle and click **Disconnect TikFinity**.
+You can read public TikTok LIVE comments in Capture Studio without running TikFinity, a browser or LIVE Studio. Video and chat are independent. If you use Restream, link TikTok there for video and enter the same TikTok username here for chat.
 
-TikFinity works on its own, alongside Streamer.bot, or with direct Twitch and YouTube accounts. It needs no stream key or TikTok password in Capture Studio. You can use Restream for the video. TikTok comments are read-only and stay out of public chat overlays. Keep private chat windows off any captured display. Reply and moderate in TikTok. This connection reads comments only and skips gifts, alerts and viewer counts.
+1. While idle, choose **Tools → Chat and events → TikTok**. You can also open **Windows → Chat → TikTok → Set up**.
+2. Enter your **@username** and click **Connect and test**. Use the public account name shown in your TikTok profile link. Capture Studio saves the name on your PC. You do not need a password, cookie, stream key or developer key for chat.
+3. **Waiting for LIVE** means the reader will check again. **Waiting for chat** means it has connected. During a public LIVE, send a new comment from TikTok and check for **Receiving chat**.
+4. Choose **Windows → Chat → All** for combined chat or **TikTok** for just that channel. To unlink, return to **TikTok** in the Audience dialog while idle and click **Disconnect**.
+
+The optional username reader uses the unofficial [TikTokLiveConnectorRust](https://crates.io/crates/tiktok-live-connector-rust/0.2.0) library ([license and credits](https://github.com/falcum-source/capture-studio/blob/main/windows/assets/TikTokLiveConnectorRust-LICENSE.txt)). It contacts TikTok and [Euler Stream](https://www.eulerstream.com/) to connect to the public channel. They can see connection information such as your IP address and public channel identifiers. The reader starts during a connection test, while the combined chat dock is open, or during a stream. To stop it while idle, end the test and close the dock. Free usage limits apply. If you see **Chat rate limited**, leave the connection open and wait for the retry. If access is unavailable, check the spelling, make sure your LIVE is public and try connecting again. Changes at TikTok or Euler Stream can interrupt this unofficial integration.
+
+**Optional TikFinity connection.** If you already run [TikFinity Desktop](https://tikfinity.zerody.one/) on the same PC, connect it to your TikTok LIVE, then choose **Tools → Chat and events → TikTok → Use TikFinity**. This switches the chat source to its local WebSocket server at `ws://127.0.0.1:21213/`. Keep TikFinity running in this mode. If the status says **Offline · retrying**, check the local server. To switch back, enter your username and click **Connect and test**.
+
+Either source works on its own, alongside Streamer.bot, or with direct Twitch and YouTube accounts. TikTok comments are read-only and stay out of public chat overlays. Keep private chat windows off any captured display. Reply and moderate in TikTok. Only new comments appear. TikTok gifts, alerts and viewer counts are outside this integration.
 
 ### Streamer.bot on this PC
 

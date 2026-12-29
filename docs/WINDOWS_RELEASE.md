@@ -1,6 +1,7 @@
 # Capture Studio 0.1.68 for Windows
 
-- Read TikTok comments alongside Twitch and YouTube in **Windows → Chat → All**. Run TikFinity Desktop on the same PC and choose **Tools → Chat and events → TikFinity → Connect and test**. The **TikTok** tab isolates that feed. Comments stay private and read-only.
+- Read public TikTok LIVE comments alongside Twitch and YouTube without running TikFinity. While idle, choose **Tools → Chat and events → TikTok**, enter your **@username** and click **Connect and test**. Open **Windows → Chat → All** for combined chat or choose **TikTok** to see only that feed.
+- The optional username reader uses an unofficial connection through TikTok and Euler Stream. They receive public channel and connection information. Free usage limits and service changes can affect access. Chat stays private and read-only. You can also choose **Use TikFinity** to read comments from a local TikFinity Desktop connection.
 - Using Restream for video? Link TikTok in Restream, then choose **TikTok LIVE → No TikTok key? → Use Custom RTMP** and enter the server URL and key from Restream. Check that your account can publish to TikTok through Restream.
 - Stream directly to TikTok LIVE with a server URL and stream key from TikTok. Open **Settings → Multistream**, select **Vertical 9:16** or **Wide 16:9**, then choose **Add output → TikTok LIVE**.
 - Click **Open LIVE Center** while idle to sign in on TikTok’s website. Your account needs access to external streaming software. Copy both values into Capture Studio and save. Windows protects the key for that server.
