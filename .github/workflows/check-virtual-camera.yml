@@ -1,0 +1,27 @@
+name: Check Windows virtual camera
+on:
+  push:
+    branches: [feature/virtual-camera-checks]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python tools/test-windows-release.py
+      - run: cargo fmt --all -- --check
+        working-directory: windows
+        id: format
+        continue-on-error: true
+      - run: cargo test --locked
+        working-directory: windows
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+        working-directory: windows
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        working-directory: windows
+      - if: steps.format.outcome == 'failure'
+        run: exit 1
