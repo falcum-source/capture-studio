@@ -175,50 +175,54 @@ pub struct Mixes(Vec<TrackMix>);
 
 struct TrackMix {
     track: usize,
-    sum: [i64; SAMPLES],
-    scale: Scale,
+    total_gain: i32,
+    sum: [i32; SAMPLES],
+    wide: [i64; SAMPLES],
 }
 
-#[derive(Default)]
-enum Scale {
-    #[default]
-    Silent,
-    Unity,
-    Weighted,
-}
-
-const UNITY: i64 = 100 * 100;
+const UNITY: i32 = 100 * 100;
+// A signed 16-bit sample can be scaled by 65536 exactly in i32. The
+// nonnegative sum of the two-percentage products bounds every sample.
+const I32_GAIN_LIMIT: i32 = 1 << 16;
 
 impl TrackMix {
-    fn add(&mut self, pcm: &[i16; SAMPLES], factor: i64) {
-        if factor == UNITY && !matches!(self.scale, Scale::Weighted) {
-            self.scale = Scale::Unity;
-            for (sum, &sample) in self.sum.iter_mut().zip(pcm) {
-                *sum += i64::from(sample);
+    fn add(&mut self, pcm: &[i16; SAMPLES], factor: i32) {
+        // A single product is at most 255 * 255. Overwrite the first
+        // contribution after draining so we never have to clear either block.
+        let next = self.total_gain.saturating_add(factor);
+        if next <= I32_GAIN_LIMIT {
+            if self.total_gain == 0 {
+                for (sum, &v) in self.sum.iter_mut().zip(pcm) {
+                    *sum = i32::from(v) * factor;
+                }
+            } else {
+                for (sum, &v) in self.sum.iter_mut().zip(pcm) {
+                    *sum += i32::from(v) * factor;
+                }
             }
-            return;
-        }
-        // Promote the existing sum only when a fractional gain actually
-        // joins this track. Never clip or round individual sources.
-        if matches!(self.scale, Scale::Unity) {
-            for sum in &mut self.sum {
-                *sum *= UNITY;
+        } else if self.total_gain <= I32_GAIN_LIMIT {
+            // Move to the wider buffer once for large mixes, before any
+            // overflow. Round and clip only when every source has contributed.
+            for ((wide, &sum), &v) in self.wide.iter_mut().zip(&self.sum).zip(pcm) {
+                *wide = i64::from(sum) + i64::from(i32::from(v) * factor);
+            }
+        } else {
+            for (sum, &v) in self.wide.iter_mut().zip(pcm) {
+                *sum += i64::from(i32::from(v) * factor);
             }
         }
-        self.scale = Scale::Weighted;
-        for (sum, &sample) in self.sum.iter_mut().zip(pcm) {
-            *sum += i64::from(sample) * factor;
-        }
+        self.total_gain = next;
     }
 
     fn drain(&mut self) -> (usize, [i16; SAMPLES]) {
-        let clip = |v: i64| v.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
-        let block = match std::mem::take(&mut self.scale) {
-            Scale::Silent => [0; SAMPLES],
-            Scale::Unity => std::array::from_fn(|i| clip(std::mem::take(&mut self.sum[i]))),
-            Scale::Weighted => {
-                std::array::from_fn(|i| clip(std::mem::take(&mut self.sum[i]) / UNITY))
+        let block = match std::mem::take(&mut self.total_gain) {
+            0 => [0; SAMPLES],
+            1..=I32_GAIN_LIMIT => {
+                std::array::from_fn(|i| (self.sum[i] / UNITY).clamp(-32768, 32767) as i16)
             }
+            _ => std::array::from_fn(|i| {
+                (self.wide[i] / i64::from(UNITY)).clamp(-32768, 32767) as i16
+            }),
         };
         (self.track, block)
     }
@@ -232,7 +236,8 @@ impl Mixes {
                 .map(|&track| TrackMix {
                     track,
                     sum: [0; SAMPLES],
-                    scale: Scale::Silent,
+                    total_gain: 0,
+                    wide: [0; SAMPLES],
                 })
                 .collect(),
         )
@@ -245,7 +250,7 @@ impl Mixes {
     // Keep both percentages at full resolution until the final sum. Up to
     // four process trees per app can contribute to the same stereo track.
     pub(super) fn add_scaled(&mut self, mask: u8, pcm: &[i16; SAMPLES], gain: u8, trim: u8) {
-        let factor = i64::from(gain) * i64::from(trim);
+        let factor = i32::from(gain) * i32::from(trim);
         if factor == 0 || mask == 0 {
             return;
         }
@@ -267,8 +272,8 @@ fn silent_unity_and_weighted_tracks_match_the_full_precision_mix_across_ticks() 
     let mut mixes = Mixes::new(&tracks);
     for tick in 0..96 {
         let mut reference = [[0i64; SAMPLES]; 3];
-        for source in 0..(tick % 6) {
-            let mask = [0x03, 0x21, 0x23, 0x20, 0x01][source];
+        for source in 0..(tick % 30) {
+            let mask = [0x03, 0x21, 0x23, 0x20, 0x01][source % 5];
             let (gain, trim) = match (tick + source) % 5 {
                 0 => (37, 91),
                 1 => (0, 100),
@@ -289,6 +294,26 @@ fn silent_unity_and_weighted_tracks_match_the_full_precision_mix_across_ticks() 
             assert_eq!(pcm, sums.map(|v| (v / 10_000).clamp(-32768, 32767) as i16));
         }
     }
+}
+
+#[test]
+fn full_scale_sources_cancel_exactly_across_the_wide_accumulator_boundary() {
+    let mut mixes = Mixes::new(&[0]);
+    for sources in [4, 8, 0, 4] {
+        for i in 0..sources {
+            let sample = if i < 4 { i16::MIN } else { i16::MAX };
+            mixes.add_scaled(1, &[sample; SAMPLES], 128, 128);
+        }
+        let expected = match sources {
+            4 => i16::MIN, // 4 * 128 * 128 is the exact i32 boundary.
+            8 => -6,       // (-32768 + 32767) * 65536 / 10000.
+            _ => 0,
+        };
+        assert_eq!(mixes.drain().next().unwrap().1, [expected; SAMPLES]);
+    }
+    mixes.add_scaled(1, &[i16::MIN; SAMPLES], 255, 255);
+    mixes.add_scaled(1, &[i16::MAX; SAMPLES], 255, 255);
+    assert_eq!(mixes.drain().next().unwrap().1, [-6; SAMPLES]);
 }
 
 /// Process loopback includes descendants. Collapse browser helpers under

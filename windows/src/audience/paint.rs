@@ -293,7 +293,15 @@ pub fn to_bgra(bitmap: &mut Pixmap) {
     // unpremultiply translucent text/glass without three divisions per pixel.
     let (blocks, tail) = bitmap.data_mut().as_chunks_mut::<64>();
     for block in blocks {
-        if *block != [0; 64] {
+        if *block == [0; 64] {
+            continue;
+        }
+        let pixels = block.as_chunks_mut::<4>().0;
+        if pixels.iter().all(|p| p[3] == 255) {
+            for pixel in pixels {
+                pixel.swap(0, 2);
+            }
+        } else {
             straight_bgra(block);
         }
     }
