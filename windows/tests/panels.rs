@@ -187,6 +187,44 @@ fn floating_controls_share_the_session_and_keep_separate_hit_maps() {
 }
 
 #[test]
+fn wheel_scrolls_only_the_source_rows_of_the_active_canvas() {
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    for i in 0..8 {
+        ui.doc.add_layer(Source::Text(format!("Layer {i}")));
+    }
+    ui.doc.scene_mut().layers[0].keep_side(0);
+    ui.select_source(SourceId::Layer(0));
+    let mut c = Canvas::new(1380, 840, 1.5);
+    ui.render(&mut c);
+    let eye = target(&ui, None, Action::Visible(0));
+    let (x, y) = (eye.cx(), eye.cy());
+    let scenes = ui.panel_row.slots[Scenes as usize].unwrap();
+    assert!(!ui.scroll_sources(None, scenes.cx(), y, -120));
+    assert!(!ui.scroll_sources(None, x, y, -60));
+    assert_eq!(ui.source_offset, 0);
+    assert!(ui.scroll_sources(None, x, y, -60));
+    assert_eq!(ui.source_offset, 1);
+    ui.render(&mut c);
+    assert!(ui.area(Action::Visible(0)).is_none());
+    assert_eq!(ui.hit(x, y), Some(Action::Visible(1)));
+    assert_eq!(ui.selected, Some(SourceId::Layer(0)));
+    assert!(ui.scroll_sources(None, x, y, -240));
+    assert_eq!(ui.source_offset, 3);
+    assert!(ui.scroll_sources(None, x, y, 1200));
+    assert_eq!(ui.source_offset, 0);
+    assert!(!ui.scroll_sources(None, x, y, 120));
+
+    ui.action(Action::CanvasSide(1), "");
+    ui.render(&mut c);
+    assert!(ui.scroll_sources(None, x, y, -1200));
+    assert_eq!(ui.source_offset, ui.doc.scene().order(1).len() - ui.rows);
+    assert!(!ui.scroll_sources(None, x, y, -120));
+    ui.open(Page::AddSource);
+    assert!(!ui.scroll_sources(None, x, y, 120));
+}
+
+#[test]
 fn detached_source_rows_keep_their_own_scroll_and_drag_coordinates() {
     let mut ui = Editor::new(Studio::default());
     for i in 0..8 {
@@ -203,13 +241,22 @@ fn detached_source_rows_keep_their_own_scroll_and_drag_coordinates() {
     assert_eq!(rows, ui.rows);
     let scroll = Action::Scroll(false, 1);
     target(&ui, Some(Sources), scroll);
+    let eye = target(&ui, Some(Sources), Action::Visible(0));
+    let (x, y) = (eye.cx(), eye.cy());
     ui.action(scroll, "");
+    assert_eq!(ui.source_offset, 1);
+    assert!(!ui.scroll_sources(None, x, y, 120));
+    assert!(!ui.scroll_sources(Some(Mixer), x, y, 120));
+    assert!(ui.scroll_sources(Some(Sources), x, y, 120));
+    assert_eq!(ui.source_offset, 0);
+    assert!(ui.scroll_sources(Some(Sources), x, y, -120));
     assert_eq!(ui.source_offset, 1);
     ui.render_panel(Sources, &mut list);
     let item = Action::Select(SourceId::Layer(1));
     let row = target(&ui, Some(Sources), item);
     let next = target(&ui, Some(Sources), Action::Select(SourceId::Layer(2)));
     assert!(ui.press_in(Some(Sources), item, row.cx(), row.cy()));
+    assert!(!ui.scroll_sources(Some(Sources), x, y, 120));
     ui.motion(next.cx(), next.b() - 1.);
     assert_eq!(
         ui.finish_source_drag(next.cx(), next.b() - 1.),

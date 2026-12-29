@@ -1,6 +1,6 @@
 use super::*;
 use capture_studio::audience::{controls::Control, network::Shared};
-use capture_studio::panels::{Position, FEEDS};
+use capture_studio::panels::Position;
 use std::sync::{
     mpsc::{self, Receiver},
     Arc,
@@ -166,30 +166,6 @@ impl Window {
                 self.ui.audience.feeds[panel.feed().unwrap()].notice = status.into();
             }
             self.redraw();
-        }
-    }
-
-    pub(super) unsafe fn feed_wheel(&mut self, h: HWND, w: WPARAM, l: LPARAM) {
-        if self.ui.page != Page::Studio {
-            return;
-        }
-        let mut cursor = POINT {
-            x: l.0 as i16 as i32,
-            y: (l.0 >> 16) as i16 as i32,
-        };
-        let _ = ScreenToClient(h, &mut cursor);
-        let panel = self.panel_for(h).or_else(|| {
-            FEEDS.into_iter().find(|&p| {
-                self.ui.panel_row.slots[p as usize].is_some_and(|r| {
-                    r.contains(cursor.x as f32 / self.scale, cursor.y as f32 / self.scale)
-                })
-            })
-        });
-        if let Some(p) = panel.filter(|p| *p != Panel::Stats && p.feed().is_some()) {
-            self.act(Action::FeedControl(
-                p,
-                Control::Scroll(if (w.0 >> 16) as i16 > 0 { 2 } else { -2 }),
-            ));
         }
     }
 }

@@ -163,6 +163,57 @@ fn resize(
 }
 
 #[test]
+fn bottom_grip_resizes_the_whole_dock_without_moving_chat() {
+    use capture_studio::panels::{Divider, Panel::*};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    ui.doc.panels.apply(Command::Dock(Chat));
+    let mut c = Canvas::new(1800, 1170, 1.25);
+    ui.render(&mut c);
+    let initial = ui.panel_row;
+    let rows = ui.rows;
+    let chat = initial.slots[Chat as usize].unwrap();
+    let action = Action::Divider(Divider::Bottom);
+    let grip = ui.area(action).unwrap();
+    assert_eq!(grip.y, ui.preview_area.b());
+    assert_eq!(grip.b(), initial.area.y);
+    assert!(grip.r() <= chat.x);
+    for p in Panel::ALL {
+        let r = initial.slots[p as usize].unwrap();
+        assert_eq!(ui.hit(r.cx(), grip.cy()), Some(action));
+    }
+
+    resize(&mut ui, &mut c, Divider::Bottom, 55., -112.);
+    let taller = ui.panel_row;
+    assert!(ui.rows > rows);
+    assert_eq!(taller.slots[Chat as usize], Some(chat));
+    for p in Panel::ALL {
+        let r = taller.slots[p as usize].unwrap();
+        assert_eq!(r.h, initial.area.h + 112.);
+        assert_eq!(r.b(), initial.area.b());
+    }
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    let restored = Studio::read(&saved, || panic!());
+    let small = restored.panels.row(rect(0., 0., 1200., 520.));
+    assert!(small.area.h < taller.area.h);
+    assert!(small.top() >= 220.);
+    assert_eq!(restored.panels.row(c.bounds()).slots, taller.slots);
+
+    resize(&mut ui, &mut c, Divider::Bottom, 0., 5000.);
+    assert!(ui.panel_row.area.h < initial.area.h);
+    assert!(ui.panel_row.area.h >= 156.);
+    ui.doc.panels.apply(Command::Reset);
+    ui.render(&mut c);
+    assert_eq!(ui.panel_row.area.h, initial.area.h);
+    for p in Panel::ALL {
+        ui.doc.panels.apply(Command::Toggle(p));
+    }
+    ui.render(&mut c);
+    assert!(ui.area(action).is_none());
+    assert_eq!(ui.preview_area.b(), ui.panel_row.area.b());
+}
+
+#[test]
 fn stack_targets_share_width_and_keep_the_split_when_reopened() {
     use capture_studio::panels::{Divider, Panel::*};
     let mut ui = Editor::new(Studio::default());

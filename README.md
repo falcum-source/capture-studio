@@ -28,7 +28,7 @@ Wait until capture ends to run the PC or audio tests, connect accounts, import f
 
 ## Share or duplicate a source
 
-In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it.
+In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it. To see more sources, move the pointer over the list and scroll with the mouse wheel or two fingers on a touchpad. This also works when Sources is in a separate window.
 
 - To use the same camera, title or overlay in both layouts, select **Vertical → Add source → Use from Horizontal**. Click **Link** beside the source. Changing its input, text or effects on either canvas updates both. A stacked layers icon marks linked sources.
 - To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100% and turns blur off.
@@ -65,6 +65,8 @@ Try a short recording with both transitions. Check the preview and play back the
 ## Arrange studio windows
 
 Look for **Windows** beside **Settings** at the top. If the menu is missing, check the version in the upper right. The public 0.1.37 release predates these panels. **Backup copy** means automatic updates are paused for that executable. After installing the new build, open its `capture-studio.exe` and point your shortcut there.
+
+Drag the horizontal handle above the bottom row up to show more scenes and sources, or down for more preview space. All five panels resize together. Side panels keep their height. Press **Esc** during the drag to cancel. **Windows → Reset layout** restores automatic sizing.
 
 Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions** or **Controls** along the bottom row. Release at the highlighted line to place the panel there. Drag outside the row or click the arrow beside **×** to open a separate, resizable window. You can move it to another monitor. Drag it back to the row or click its dock icon to return it. Press **Esc** during a drag to cancel.
 
