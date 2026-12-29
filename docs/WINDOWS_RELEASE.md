@@ -1,4 +1,10 @@
-# Capture Studio 0.1.71 for Windows
+# Capture Studio 0.1.72 for Windows
+
+- When a live upload slows down and video starts queuing up, Capture Studio can lower the bitrate sooner to keep motion smooth. It raises the bitrate in steps as the connection recovers. Your saved settings stay the same.
+- The encoder now gets an earlier warning during sustained bursts of high motion. If a hardware driver declines to ease its workload during heat or repeated delays, Capture Studio tries again.
+- The editor reuses the shapes of recently drawn letters and draws flat panels with less CPU work. Text, theme colours and transparency keep their appearance.
+
+### Also included from 0.1.71
 
 - Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
 - Drag the horizontal handle above **Scenes** through **Controls** up or down to resize the bottom row. Side panels stay in place. Capture Studio remembers the height. **Windows → Reset layout** restores automatic sizing.
