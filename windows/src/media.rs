@@ -43,6 +43,9 @@ pub struct Counters {
     pub pressure: AtomicBool,
     /// One throughput sample from a growing TCP send queue. Zero when idle.
     pub congested_bps: AtomicU64,
+    /// Unsent bytes at the last socket sample. MAX disables quicker recovery
+    /// if the platform cannot report the size of its send queue.
+    pub tcp_unsent: AtomicU64,
     pub request_key: AtomicBool,
     pub save: AtomicBool,
     pub buffered: AtomicU64,
@@ -162,6 +165,15 @@ enum VideoState {
     Recovering,
 }
 
+/// When streams share an encoder, the least certain observation wins.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum UploadFlow {
+    #[default]
+    Unknown,
+    Queued,
+    Clear,
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
@@ -206,6 +218,31 @@ impl Sink {
         };
         let key = ready && self.stats.request_key.swap(false, Relaxed);
         (busy, key, bps)
+    }
+
+    fn upload_flow(&self, us: u64, sent: u64, budget: u32, large: bool) -> UploadFlow {
+        let unsent = self.stats.tcp_unsent.load(Relaxed);
+        // The delivery checkpoints normally span 150–300 ms. An empty
+        // queue during an encoder stall or reconnect says little about
+        // capacity. Require fresh progress since the older checkpoint.
+        if self.video != VideoState::Playing
+            || unsent == u64::MAX
+            || !self.delivery.previous.is_some_and(|(at, bytes)| {
+                (at..at.saturating_add(400_000)).contains(&us) && sent > bytes
+            })
+        {
+            return UploadFlow::Unknown;
+        }
+        // Allow about 1/12 second of video in TCP, with room for one
+        // 16 KiB TLS record. A blocked application write still counts.
+        if large
+            || self.outstanding[1].load(Relaxed) != 0
+            || unsent >= u64::from((budget / 96).max(16 * 1024))
+        {
+            UploadFlow::Queued
+        } else {
+            UploadFlow::Clear
+        }
     }
 
     fn observe_upload(&mut self, us: u64, duration: u32) {
@@ -370,6 +407,7 @@ impl Fanout {
         let (mut busy, mut key, mut slow) = (false, false, false);
         let budget = rate.upload_budget();
         let mut ceiling = budget;
+        let mut flow: Option<UploadFlow> = None;
         for sink in &mut self.sinks {
             let (blocked, request, bps) = sink.feedback();
             busy |= blocked;
@@ -377,25 +415,33 @@ impl Fanout {
             if sink.writer == Writer::Upload {
                 if sink.stats.live.load(Relaxed) && !sink.stats.failed.load(Relaxed) {
                     let large = sink.outstanding[2].load(Relaxed) != 0;
+                    let sent = sink.stats.sent.load(Relaxed);
+                    if budget < rate.target && !hot {
+                        let sample = sink.upload_flow(us, sent, budget, large);
+                        flow = Some(flow.map_or(sample, |prior| prior.min(sample)));
+                    }
                     if !large && us >= sink.delivery.settle_until && Delivery::slow(bps, budget) {
                         // Only the socket can distinguish new writes from
                         // bytes still buffered by the operating system.
                         ceiling = ceiling.min(bps as u32);
                         slow = true;
                     }
-                    slow |= sink.delivery.falling_behind(
-                        us,
-                        sink.stats.sent.load(Relaxed),
-                        blocked && !large,
-                        budget,
-                    );
+                    slow |= sink
+                        .delivery
+                        .falling_behind(us, sent, blocked && !large, budget);
                 } else {
                     sink.delivery = Delivery::default();
                 }
             }
         }
         (
-            rate.update_measured(us, busy, hot, slow.then_some(ceiling)),
+            rate.update_measured(
+                us,
+                busy,
+                hot,
+                slow.then_some(ceiling),
+                flow.unwrap_or_default(),
+            ),
             key,
         )
     }
@@ -1183,12 +1229,15 @@ fn rejected_rate_is_retried_without_hammering_the_driver() {
 
 /// Congestion affects the shared format only. Keep cuts a second apart
 /// unless confirmed slow delivery threatens the half-second upload queue.
-/// All healthy outputs climb back together after five quiet seconds.
+/// Recovery starts after five quiet seconds. An active upload can take
+/// smaller steps more often while every live queue stays clear.
 pub struct Bandwidth {
     target: u32,
     network: u32,
     last_raise: u64,
     last_cut: Option<u64>,
+    last_queued: u64,
+    probing: bool,
 }
 impl Bandwidth {
     pub fn new(target: u32) -> Self {
@@ -1197,17 +1246,28 @@ impl Bandwidth {
             network: target,
             last_raise: 0,
             last_cut: None,
+            last_queued: 0,
+            probing: false,
         }
     }
     pub fn upload_budget(&self) -> u32 {
         self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
-        self.update_measured(us, busy, hot, None)
+        self.update_measured(us, busy, hot, None, UploadFlow::Unknown)
     }
-    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, ceiling: Option<u32>) -> u32 {
+    fn update_measured(
+        &mut self,
+        us: u64,
+        busy: bool,
+        hot: bool,
+        ceiling: Option<u32>,
+        flow: UploadFlow,
+    ) -> u32 {
         if busy {
+            self.probing = false;
             self.last_raise = us;
+            self.last_queued = us;
             let interval = if ceiling.is_some() {
                 150_000
             } else {
@@ -1224,15 +1284,44 @@ impl Bandwidth {
                 self.network = cut.max(self.target.min(MIN_UPLOAD_BPS));
                 self.last_cut = Some(us);
             }
-        } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
-            self.network = (self.network * 5 / 4).min(self.target);
-            self.last_raise = us;
+        } else if self.network < self.target {
+            self.recover(us, flow);
         }
         self.network.min(if hot {
             self.target * 7 / 10
         } else {
             self.target
         })
+    }
+
+    fn recover(&mut self, us: u64, flow: UploadFlow) {
+        if flow != UploadFlow::Clear {
+            self.last_queued = us;
+        }
+        if flow == UploadFlow::Unknown {
+            self.probing = false;
+        }
+        let clear = us.saturating_sub(self.last_queued) >= 1_000_000;
+        let interval = if self.probing && clear {
+            1_250_000
+        } else {
+            5_000_000
+        };
+        if us.saturating_sub(self.last_raise) < interval {
+            return;
+        }
+        // Keep the five-second 25% step when delivery is unknown.
+        // Otherwise try 10% first. A single ordinary 20% cut can
+        // still be undone in one step after a clear interval.
+        let full_step = self.network.saturating_add(self.network / 4);
+        let next = if flow == UploadFlow::Unknown || (clear && full_step >= self.target) {
+            full_step
+        } else {
+            self.network.saturating_add(self.network / 10)
+        };
+        self.network = next.min(self.target);
+        self.probing = flow != UploadFlow::Unknown;
+        self.last_raise = us;
     }
 }
 #[test]
@@ -1254,6 +1343,146 @@ mod fanout_tests {
         stats.live.store(true, Relaxed);
         let rx = output.add(stats.clone());
         (stats, rx)
+    }
+
+    #[test]
+    fn a_clear_upload_probes_once_then_restores_detail_in_small_steps() {
+        for fps in [30u64, 60] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            let mut rate = Bandwidth::new(6_000_000);
+            fan.send(Kind::Key, 0, (1_000_000 / fps) as u32, &[1]);
+            drop(rx.try_recv().unwrap());
+            live.congested_bps.store(3_000_000, Relaxed);
+            let step = (5 * fps).div_ceil(4);
+            for tick in 0..=10 * fps {
+                let us = tick * 1_000_000 / fps;
+                live.sent.store(us / 2, Relaxed);
+                let expected = if tick < 5 * fps {
+                    3_840_000
+                } else {
+                    match (tick - 5 * fps) / step {
+                        0 => 4_224_000,
+                        1 => 4_646_400,
+                        2 => 5_111_040,
+                        _ => 6_000_000,
+                    }
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "{fps} fps at {us}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_live_socket_and_in_flight_frame_must_clear_before_a_quick_raise() {
+        for size in [8000, 170_000] {
+            let mut fan = Fanout::new(6_000_000);
+            let (a, first) = connect(&mut fan);
+            let (b, second) = connect(&mut fan);
+            let disk = Arc::<Counters>::default();
+            disk.live.store(true, Relaxed);
+            let _file = fan.add_disk(disk, 0);
+            let _spool = fan.subscribe(Arc::default(), 0, None, true);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(first.try_recv().unwrap());
+            drop(second.try_recv().unwrap());
+            let mut rate = Bandwidth::new(6_000_000);
+            a.congested_bps.store(3_000_000, Relaxed);
+            let mut pending = None;
+            for ms in (0u64..=8500).step_by(50) {
+                let us = ms * 1000;
+                for stats in [&a, &b] {
+                    stats.sent.store(us / 2, Relaxed);
+                }
+                // A single backed-up socket interrupts the clear interval.
+                b.tcp_unsent
+                    .store(if ms == 5500 { 44_000 } else { 0 }, Relaxed);
+                if ms == 7000 {
+                    fan.send(Kind::Video, us, 16_666, &vec![2; size]);
+                    drop(first.try_recv().unwrap());
+                    pending = Some(second.try_recv().unwrap());
+                }
+                if ms == 7300 {
+                    drop(pending.take().unwrap());
+                }
+                let expected = match ms {
+                    0..5000 => 3_840_000,
+                    5000..6500 => 4_224_000,
+                    6500..8250 => 4_646_400,
+                    _ => 5_111_040,
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "frame size {size} at {ms} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_progress_cancels_the_quick_probe_schedule() {
+        for reason in [
+            "stalled",
+            "hot",
+            "disconnected",
+            "missing counter",
+            "new pressure",
+        ] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            let mut rate = Bandwidth::new(6_000_000);
+            live.congested_bps.store(3_000_000, Relaxed);
+            for ms in (0u64..=9750).step_by(50) {
+                let us = ms * 1000;
+                if reason != "stalled" || !(5100..5800).contains(&ms) {
+                    live.sent.store(us / 2, Relaxed);
+                }
+                let interrupt = ms == 5500;
+                live.live
+                    .store(!interrupt || reason != "disconnected", Relaxed);
+                live.tcp_unsent.store(
+                    if interrupt && reason == "missing counter" {
+                        u64::MAX
+                    } else {
+                        0
+                    },
+                    Relaxed,
+                );
+                live.pressure
+                    .store(interrupt && reason == "new pressure", Relaxed);
+                fan.update_upload(us, interrupt && reason == "hot", &mut rate);
+                if ms >= 5000 {
+                    let expected = if ms >= 5500 && reason == "new pressure" {
+                        3_379_200
+                    } else {
+                        4_224_000
+                    };
+                    assert_eq!(rate.upload_budget(), expected, "{reason} at {ms} ms");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_cut_can_still_clear_after_five_seconds() {
+        let mut fan = Fanout::new(6_000_000);
+        let (live, rx) = connect(&mut fan);
+        fan.send(Kind::Key, 0, 16_666, &[1]);
+        drop(rx.try_recv().unwrap());
+        live.pressure.store(true, Relaxed);
+        let mut rate = Bandwidth::new(6_000_000);
+        for ms in (0u64..=5000).step_by(50) {
+            live.sent.store(ms * 500, Relaxed);
+            let expected = if ms < 5000 { 4_800_000 } else { 6_000_000 };
+            assert_eq!(fan.update_upload(ms * 1000, false, &mut rate).0, expected);
+        }
     }
 
     #[test]
