@@ -171,11 +171,71 @@ use super::SAMPLES;
 
 /// Allocate accumulators only when the subscribed tracks change. Keep the
 /// gain products wide until all sources have contributed, then saturate once.
-pub struct Mixes(Vec<(usize, [i64; SAMPLES])>);
+pub struct Mixes(Vec<TrackMix>);
+
+struct TrackMix {
+    track: usize,
+    sum: [i64; SAMPLES],
+    scale: Scale,
+}
+
+#[derive(Default)]
+enum Scale {
+    #[default]
+    Silent,
+    Unity,
+    Weighted,
+}
+
+const UNITY: i64 = 100 * 100;
+
+impl TrackMix {
+    fn add(&mut self, pcm: &[i16; SAMPLES], factor: i64) {
+        if factor == UNITY && !matches!(self.scale, Scale::Weighted) {
+            self.scale = Scale::Unity;
+            for (sum, &sample) in self.sum.iter_mut().zip(pcm) {
+                *sum += i64::from(sample);
+            }
+            return;
+        }
+        // Promote the existing sum only when a fractional gain actually
+        // joins this track. Never clip or round individual sources.
+        if matches!(self.scale, Scale::Unity) {
+            for sum in &mut self.sum {
+                *sum *= UNITY;
+            }
+        }
+        self.scale = Scale::Weighted;
+        for (sum, &sample) in self.sum.iter_mut().zip(pcm) {
+            *sum += i64::from(sample) * factor;
+        }
+    }
+
+    fn drain(&mut self) -> (usize, [i16; SAMPLES]) {
+        let clip = |v: i64| v.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+        let block = match std::mem::take(&mut self.scale) {
+            Scale::Silent => [0; SAMPLES],
+            Scale::Unity => std::array::from_fn(|i| clip(std::mem::take(&mut self.sum[i]))),
+            Scale::Weighted => {
+                std::array::from_fn(|i| clip(std::mem::take(&mut self.sum[i]) / UNITY))
+            }
+        };
+        (self.track, block)
+    }
+}
 
 impl Mixes {
     pub fn new(tracks: &[usize]) -> Self {
-        Self(tracks.iter().map(|&track| (track, [0; SAMPLES])).collect())
+        Self(
+            tracks
+                .iter()
+                .map(|&track| TrackMix {
+                    track,
+                    sum: [0; SAMPLES],
+                    scale: Scale::Silent,
+                })
+                .collect(),
+        )
     }
 
     pub fn add(&mut self, mask: u8, pcm: &[i16; SAMPLES], gain: u8) {
@@ -186,26 +246,48 @@ impl Mixes {
     // four process trees per app can contribute to the same stereo track.
     pub(super) fn add_scaled(&mut self, mask: u8, pcm: &[i16; SAMPLES], gain: u8, trim: u8) {
         let factor = i64::from(gain) * i64::from(trim);
-        if factor == 0 {
+        if factor == 0 || mask == 0 {
             return;
         }
-        for (i, mix) in &mut self.0 {
-            if mask & (1 << *i) != 0 {
-                for (sum, &sample) in mix.iter_mut().zip(pcm) {
-                    *sum += i64::from(sample) * factor;
-                }
+        for mix in &mut self.0 {
+            if mask & (1 << mix.track) != 0 {
+                mix.add(pcm, factor);
             }
         }
     }
 
     pub fn drain(&mut self) -> impl Iterator<Item = (usize, [i16; SAMPLES])> + '_ {
-        self.0.iter_mut().map(|(track, mix)| {
-            let block = std::array::from_fn(|i| {
-                (std::mem::take(&mut mix[i]) / 10_000).clamp(i16::MIN as i64, i16::MAX as i64)
-                    as i16
-            });
-            (*track, block)
-        })
+        self.0.iter_mut().map(TrackMix::drain)
+    }
+}
+
+#[test]
+fn silent_unity_and_weighted_tracks_match_the_full_precision_mix_across_ticks() {
+    let tracks = [0, 1, 5];
+    let mut mixes = Mixes::new(&tracks);
+    for tick in 0..96 {
+        let mut reference = [[0i64; SAMPLES]; 3];
+        for source in 0..(tick % 6) {
+            let mask = [0x03, 0x21, 0x23, 0x20, 0x01][source];
+            let (gain, trim) = match (tick + source) % 5 {
+                0 => (37, 91),
+                1 => (0, 100),
+                _ => (100, 100),
+            };
+            let pcm = std::array::from_fn(|i| (i * 197 + tick * 773 + source * 8191) as i16);
+            mixes.add_scaled(mask, &pcm, gain, trim);
+            for (&track, sums) in tracks.iter().zip(&mut reference) {
+                if mask & (1 << track) != 0 {
+                    for (sum, &sample) in sums.iter_mut().zip(&pcm) {
+                        *sum += i64::from(sample) * i64::from(gain) * i64::from(trim);
+                    }
+                }
+            }
+        }
+        for ((track, pcm), (want, sums)) in mixes.drain().zip(tracks.into_iter().zip(reference)) {
+            assert_eq!(track, want);
+            assert_eq!(pcm, sums.map(|v| (v / 10_000).clamp(-32768, 32767) as i16));
+        }
     }
 }
 
