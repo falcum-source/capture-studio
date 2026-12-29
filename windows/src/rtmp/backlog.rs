@@ -12,7 +12,7 @@ pub(super) struct SocketQueue {
     accepted: u64,
     next: Option<Instant>,
     threshold: u64,
-    baseline: Option<(Instant, u64)>,
+    baseline: Option<(Instant, u64, u64)>,
 }
 
 impl SocketQueue {
@@ -46,26 +46,39 @@ impl SocketQueue {
             return;
         };
         self.next = Some(now + Duration::from_millis(50));
-        if self.growing(now, queued) {
-            stats.pressure.store(true, Relaxed);
+        match self.growing(now, queued) {
+            Some(0) => stats.pressure.store(true, Relaxed),
+            Some(bps) => stats.congested_bps.store(bps, Relaxed),
+            None => {}
         }
     }
 
-    fn growing(&mut self, now: Instant, queued: u64) -> bool {
+    // Report the wire rate only while the unsent queue is growing.
+    // A long gap between observations can include an idle encoder.
+    fn growing(&mut self, now: Instant, queued: u64) -> Option<u64> {
         if queued < self.threshold {
             self.baseline = None;
-            return false;
+            return None;
         }
-        let (start, before) = *self.baseline.get_or_insert((now, queued));
+        let current = (now, queued, self.accepted);
+        let (start, before, accepted) = *self.baseline.get_or_insert(current);
         let elapsed = now.duration_since(start);
         // Allow a single large frame to drain. Require further growth
         // beyond normal fluctuations before signalling another reduction.
-        let rising = elapsed >= Duration::from_millis(250)
-            && queued.saturating_sub(before) > self.threshold / 3;
-        if rising || (elapsed >= Duration::from_secs(1) && queued <= before) {
-            self.baseline = Some((now, queued));
+        let growth = queued.saturating_sub(before);
+        if elapsed >= Duration::from_millis(250) && growth > self.threshold / 3 {
+            self.baseline = Some(current);
+            if elapsed > Duration::from_secs(1) {
+                return Some(0);
+            }
+            // Both the accepted bytes and the queue include TLS framing.
+            let sent = (self.accepted - accepted).saturating_sub(growth);
+            return Some(sent.saturating_mul(8_000_000) / elapsed.as_micros() as u64);
         }
-        rising
+        if elapsed >= Duration::from_secs(1) && queued <= before {
+            self.baseline = Some(current);
+        }
+        None
     }
 }
 
@@ -124,11 +137,17 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            assert!(!queue.growing(start + Duration::from_millis(100 * i as u64), pending));
+            assert_eq!(
+                queue.growing(start + Duration::from_millis(100 * i as u64), pending),
+                None
+            );
         }
         for i in 0..30 {
             let pending = 220_000 + 25_000 * (i % 2);
-            assert!(!queue.growing(start + Duration::from_millis(500 + i * 100), pending));
+            assert_eq!(
+                queue.growing(start + Duration::from_millis(500 + i * 100), pending),
+                None
+            );
         }
     }
 
@@ -136,15 +155,21 @@ mod tests {
     fn sustained_growth_signals_before_the_application_queue_is_blocked() {
         let mut queue = SocketQueue::new(6_000_000);
         let start = Instant::now();
-        let mut observe = |ms, bytes| queue.growing(start + Duration::from_millis(ms), bytes);
-        assert!(!observe(0, 180_000));
-        assert!(!observe(50, 200_000));
-        assert!(!observe(200, 290_000));
-        assert!(observe(300, 300_000));
-        assert!(!observe(350, 370_000));
-        assert!(observe(550, 385_000));
-        assert!(!observe(700, 0));
-        assert!(!observe(1000, 400_000));
+        let mut observe = |ms, bytes| {
+            // The application feeds the socket at 6 Mbps.
+            queue.accepted = 250_000 + ms * 750;
+            queue.growing(start + Duration::from_millis(ms), bytes)
+        };
+        assert_eq!(observe(0, 180_000), None);
+        assert_eq!(observe(50, 200_000), None);
+        assert_eq!(observe(200, 290_000), None);
+        assert_eq!(observe(300, 300_000), Some(2_800_000));
+        assert_eq!(observe(350, 370_000), None);
+        assert_eq!(observe(550, 385_000), Some(3_280_000));
+        assert_eq!(observe(700, 0), None);
+        assert_eq!(observe(1000, 400_000), None);
+        // A long pause allows a normal warning but no rapid cut.
+        assert_eq!(observe(2500, 500_000), Some(0));
     }
 
     #[cfg(any(windows, target_os = "linux"))]

@@ -40,6 +40,8 @@ pub struct Counters {
     pub dropped: AtomicU64,
     pub sent: AtomicU64,
     pub pressure: AtomicBool,
+    /// One throughput sample from a growing TCP send queue. Zero when idle.
+    pub congested_bps: AtomicU64,
     pub request_key: AtomicBool,
     pub save: AtomicBool,
     pub buffered: AtomicU64,
@@ -108,6 +110,12 @@ struct Delivery {
 }
 
 impl Delivery {
+    fn slow(bps: u64, budget: u32) -> bool {
+        // Include audio and framing. A trickle of headers alone cannot
+        // establish the capacity of an upload.
+        bps >= 200_000 && bps.saturating_mul(100) < u64::from(budget) * 85
+    }
+
     fn falling_behind(&mut self, us: u64, sent: u64, busy: bool, budget: u32) -> bool {
         let (at, bytes) = *self.recent.get_or_insert((us, sent));
         if us < at || us - at > 300_000 || sent < bytes {
@@ -137,9 +145,7 @@ impl Delivery {
         };
         let elapsed = us - then;
         let bps = (sent - before).saturating_mul(8_000_000) / elapsed;
-        // Include audio in the measurement. Ignore a trickle of headers.
-        // Combined throughput must be well below the current video budget.
-        bps >= 200_000 && bps * 100 < u64::from(budget) * 85
+        Self::slow(bps, budget)
     }
 }
 
@@ -157,15 +163,16 @@ struct Sink {
 }
 
 impl Sink {
-    fn feedback(&self) -> (bool, bool) {
+    fn feedback(&self) -> (bool, bool, u64) {
         if self.stats.failed.load(Relaxed) {
-            return (false, false);
+            return (false, false, 0);
         }
-        let busy = self.stats.pressure.swap(false, Relaxed);
+        let bps = self.stats.congested_bps.swap(0, Relaxed);
+        let busy = self.stats.pressure.swap(false, Relaxed) || bps != 0;
         // Leave the request pending until a stalled writer can catch up.
         let key =
             (!self.waiting || self.tx.len() < 6) && self.stats.request_key.swap(false, Relaxed);
-        (busy, key)
+        (busy, key, bps)
     }
 
     fn observe_upload(&mut self, us: u64, duration: u32) {
@@ -316,7 +323,7 @@ impl Fanout {
         self.sinks
             .iter()
             .map(Sink::feedback)
-            .fold((false, false), |(busy, key), (blocked, request)| {
+            .fold((false, false), |(busy, key), (blocked, request, _)| {
                 (busy || blocked, key || request)
             })
     }
@@ -326,24 +333,36 @@ impl Fanout {
     /// measure how quickly new encoder output is reaching the network.
     pub fn update_upload(&mut self, us: u64, hot: bool, rate: &mut Bandwidth) -> (u32, bool) {
         let (mut busy, mut key, mut slow) = (false, false, false);
+        let budget = rate.upload_budget();
+        let mut ceiling = budget;
         for sink in &mut self.sinks {
-            let (blocked, request) = sink.feedback();
+            let (blocked, request, bps) = sink.feedback();
             busy |= blocked;
             key |= request;
             if sink.writer == Writer::Upload {
                 if sink.stats.live.load(Relaxed) && !sink.stats.failed.load(Relaxed) {
+                    let large = sink.outstanding[2].load(Relaxed) != 0;
+                    if !large && us >= sink.delivery.settle_until && Delivery::slow(bps, budget) {
+                        // Only the socket can distinguish new writes from
+                        // bytes still buffered by the operating system.
+                        ceiling = ceiling.min(bps as u32);
+                        slow = true;
+                    }
                     slow |= sink.delivery.falling_behind(
                         us,
                         sink.stats.sent.load(Relaxed),
-                        blocked && sink.outstanding[2].load(Relaxed) == 0,
-                        rate.upload_budget(),
+                        blocked && !large,
+                        budget,
                     );
                 } else {
                     sink.delivery = Delivery::default();
                 }
             }
         }
-        (rate.update_measured(us, busy, hot, slow), key)
+        (
+            rate.update_measured(us, busy, hot, slow.then_some(ceiling)),
+            key,
+        )
     }
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
         self.distribute(kind, us, duration, bytes, 0)
@@ -928,17 +947,25 @@ impl Bandwidth {
         self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
-        self.update_measured(us, busy, hot, false)
+        self.update_measured(us, busy, hot, None)
     }
-    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, slow: bool) -> u32 {
+    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, ceiling: Option<u32>) -> u32 {
         if busy {
             self.last_raise = us;
-            let interval = if slow { 150_000 } else { 1_000_000 };
+            let interval = if ceiling.is_some() {
+                150_000
+            } else {
+                1_000_000
+            };
             if self
                 .last_cut
                 .is_none_or(|last| us.saturating_sub(last) >= interval)
             {
-                self.network = (self.network * 4 / 5).max(self.target.min(450_000));
+                // Aim toward measured throughput, bounded to one or two
+                // ordinary 20% steps even on a very slow sample.
+                let next = self.network * 4 / 5;
+                let cut = ceiling.map_or(next, |bps| bps.clamp(next * 4 / 5, next));
+                self.network = cut.max(self.target.min(450_000));
                 self.last_cut = Some(us);
             }
         } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
@@ -971,6 +998,63 @@ mod fanout_tests {
         stats.live.store(true, Relaxed);
         let rx = output.add(stats.clone());
         (stats, rx)
+    }
+
+    #[test]
+    fn a_growing_socket_can_report_the_slower_of_two_live_connections_once() {
+        let mut output = Fanout::new(6_000_000);
+        let (first, _rx1) = connect(&mut output);
+        let (second, _rx2) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        first.congested_bps.store(4_200_000, Relaxed);
+        second.congested_bps.store(4_600_000, Relaxed);
+        assert_eq!(output.update_upload(0, false, &mut budget).0, 4_200_000);
+        assert_eq!(
+            output.update_upload(300_000, false, &mut budget).0,
+            4_200_000
+        );
+        // A single outlier cannot take the whole stream down to 300 kbps.
+        second.congested_bps.store(300_000, Relaxed);
+        assert_eq!(
+            output.update_upload(550_000, false, &mut budget).0,
+            2_688_000
+        );
+        assert_eq!(
+            output.update_upload(5_550_000, false, &mut budget).0,
+            3_360_000
+        );
+    }
+
+    #[test]
+    fn only_a_fresh_direct_upload_can_lower_the_budget_to_a_measured_rate() {
+        let mut output = Fanout::new(6_000_000);
+        let (large, _rx1) = connect(&mut output);
+        let (failed, _rx2) = connect(&mut output);
+        let delayed = Arc::<Counters>::default();
+        let _delay = output.subscribe(delayed.clone(), 0, None, true);
+        output.sinks[0].delivery.settle_until = 750_000;
+        failed.failed.store(true, Relaxed);
+        delayed.live.store(true, Relaxed);
+        let mut budget = Bandwidth::new(6_000_000);
+        for stats in [&large, &failed, &delayed] {
+            stats.congested_bps.store(900_000, Relaxed);
+        }
+        assert_eq!(output.update_upload(0, false, &mut budget).0, 4_800_000);
+        large.congested_bps.store(900_000, Relaxed);
+        assert_eq!(
+            output.update_upload(500_000, false, &mut budget).0,
+            4_800_000
+        );
+        large.congested_bps.store(100_000, Relaxed);
+        assert_eq!(
+            output.update_upload(800_000, false, &mut budget).0,
+            4_800_000
+        );
+        large.congested_bps.store(3_900_000, Relaxed);
+        assert_eq!(
+            output.update_upload(900_000, false, &mut budget).0,
+            3_840_000
+        );
     }
 
     #[test]
