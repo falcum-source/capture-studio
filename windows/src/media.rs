@@ -499,6 +499,8 @@ pub struct RateCap {
     step: usize,
     stepped: u64,
     last_low: u64,
+    interval_bits: u64,
+    burst_ticks: u8,
     trimming: bool,
     limit: u32,
     local: bool,
@@ -529,13 +531,26 @@ impl RateCap {
             50.. => 1,
             _ => 0,
         };
+        // A hardware rate change can take several more frames to appear.
+        // If non-key data has run over twice the budget for three consecutive
+        // input ticks, ask for the emergency rate with half the queue left.
+        // A batch counts once. A keyframe or a changed budget resets the run.
+        if !self.local && !changed && drained != 0 && self.interval_bits > drained * 2 {
+            self.burst_ticks = self.burst_ticks.saturating_add(1);
+            if self.burst_ticks >= 3 && self.level >= room / 2 {
+                want = want.max(3);
+            }
+        } else {
+            self.burst_ticks = 0;
+        }
+        self.interval_bits = 0;
         if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= 250000 {
             want = (self.step + 1).min(5);
         }
         if want > self.step {
             self.step = want;
             self.stepped = now_us;
-        } else if percent < 25 {
+        } else if percent < 25 && want == 0 {
             self.step = 0;
         }
         // A driver running a few percent high can build up real debt over
@@ -560,6 +575,12 @@ impl RateCap {
     pub fn sent(&mut self, size: usize, key: bool) {
         let bits = size as u64 * 8;
         self.level += bits;
+        if key {
+            self.interval_bits = 0;
+            self.burst_ticks = 0;
+        } else {
+            self.interval_bits += bits;
+        }
         self.pressure += if key && self.pressure < self.room() / 10 {
             bits.min(self.room() * 4 / 10)
         } else {
@@ -678,6 +699,69 @@ mod tests {
         upload.sent(400_000, false);
         assert!(!upload.allow(3_016_667, target));
         assert!(upload.ceiling(target) <= 2_100_000);
+    }
+
+    #[test]
+    fn persistent_motion_bursts_leave_time_for_a_delayed_encoder_to_respond() {
+        // Repeated half-second bursts at 3x the usual inter-frame size.
+        // The driver applies requests three inputs later.
+        let target = 6_000_000;
+        for fps in [30u64, 60] {
+            let mut cap = RateCap::new(true);
+            let mut pending = [target; 3];
+            let mut total = 0;
+            for i in 0..16 * fps {
+                let us = i * 1_000_000 / fps;
+                assert!(cap.allow(us, target), "{fps} fps at {us}");
+                let request = cap.ceiling(target);
+                let rate = std::mem::replace(&mut pending[i as usize % 3], request);
+                let key = i.is_multiple_of(2 * fps);
+                let delta = 1_350_000 / (2 * fps - 1);
+                let size = if key {
+                    150_000
+                } else if i % (4 * fps) < fps / 2 {
+                    3 * delta
+                } else {
+                    delta
+                };
+                let bytes = (size * u64::from(rate) + 3_000_000) / 6_000_000;
+                total += bytes * 8;
+                cap.sent(bytes as usize, key);
+            }
+            assert!((5_900_000..=6_100_000).contains(&(total / 16)));
+            assert!(cap.allow(17_000_000, target));
+            assert_eq!(cap.ceiling(target), target);
+        }
+    }
+
+    #[test]
+    fn short_batches_and_keys_cannot_trip_the_sustained_burst_response() {
+        let target = 6_000_000;
+        for local in [true, false] {
+            let mut cap = RateCap::new(!local);
+            assert!(cap.allow(0, target));
+            cap.sent(150_000, true);
+            assert!(cap.allow(16_667, target));
+            assert_eq!(cap.burst_ticks, 0);
+            for i in 2..=3 {
+                cap.sent(15_000, false);
+                cap.sent(15_000, false);
+                assert!(cap.allow(i * 16_667, target));
+                assert_eq!(cap.ceiling(target), target);
+            }
+            assert_eq!(cap.burst_ticks, if local { 0 } else { 2 });
+            cap.sent(14_000, false);
+            assert!(cap.allow(66_668, target));
+            assert_eq!(cap.burst_ticks, 0);
+            cap.sent(35_000, false);
+            assert!(cap.allow(83_335, target));
+            cap.sent(40_000, true);
+            assert_eq!(cap.burst_ticks, 0);
+            assert!(cap.allow(100_002, target));
+            cap.sent(35_000, false);
+            assert!(cap.allow(116_669, 5_800_000));
+            assert_eq!(cap.burst_ticks, 0);
+        }
     }
 
     #[test]
