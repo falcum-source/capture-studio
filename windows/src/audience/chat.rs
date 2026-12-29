@@ -507,7 +507,7 @@ pub struct Preview {
     gallery: Option<render::Gallery>,
     started: Option<Instant>,
     lines: Vec<LineRef>,
-    replay: Option<(Instant, Vec<LineRef>)>,
+    replay: Option<(Option<Instant>, Vec<LineRef>)>,
 }
 impl Preview {
     // Post one more sample to the existing stack. Keep the previous rows
@@ -522,7 +522,9 @@ impl Preview {
             return;
         };
         let now = Instant::now();
-        self.replay = Some((now, self.lines.clone()));
+        // Start on the first rendered frame. Repainting the whole editor
+        // after a click can otherwise consume the entire preview animation.
+        self.replay = Some((None, self.lines.clone()));
         let mut next = (*self.lines.remove(index)).clone();
         next.received = now;
         self.lines.insert(0, std::sync::Arc::new(next));
@@ -620,10 +622,9 @@ impl Preview {
             .cloned()
             .collect();
         let now = Instant::now();
-        let age = self
-            .replay
-            .as_ref()
-            .map_or(ENTRY_DURATION, |(t, _)| now.duration_since(*t));
+        let age = self.replay.as_mut().map_or(ENTRY_DURATION, |(t, _)| {
+            now.duration_since(*t.get_or_insert(now))
+        });
         let motion = Motion::at(style, &lines, now.duration_since(start), age);
         if !motion.entering() {
             self.replay = None;
