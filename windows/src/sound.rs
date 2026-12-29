@@ -1,5 +1,6 @@
 //! Fixed 10 ms chunks of interleaved stereo PCM16 at 48 kHz. Destinova's
 //! loopback_mix.rs accumulator and saturating finish, with per-input gains.
+pub mod packets;
 pub mod routing;
 use crate::studio::Studio;
 use sha2::{Digest, Sha256};

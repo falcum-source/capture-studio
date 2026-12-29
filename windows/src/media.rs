@@ -43,6 +43,9 @@ pub struct Counters {
     pub pressure: AtomicBool,
     /// One throughput sample from a growing TCP send queue. Zero when idle.
     pub congested_bps: AtomicU64,
+    /// Unsent bytes at the last socket sample. MAX disables quicker recovery
+    /// if the platform cannot report the size of its send queue.
+    pub tcp_unsent: AtomicU64,
     pub request_key: AtomicBool,
     pub save: AtomicBool,
     pub buffered: AtomicU64,
@@ -58,17 +61,20 @@ pub struct Counters {
 // every consumer has finished with it. Separate size classes prevent a
 // single large keyframe from inflating every ordinary frame or audio slot.
 #[derive(Default)]
-struct Pool(Vec<Arc<Vec<u8>>>);
+pub(crate) struct Pool(Vec<Arc<Vec<u8>>>);
 impl Pool {
     fn copy(&mut self, data: &[u8]) -> Arc<Vec<u8>> {
-        let index = self
-            .0
-            .iter()
-            .position(|v| Arc::strong_count(v) == 1)
-            .unwrap_or_else(|| {
+        self.try_copy(data, usize::MAX).unwrap()
+    }
+    pub(crate) fn try_copy(&mut self, data: &[u8], limit: usize) -> Option<Arc<Vec<u8>>> {
+        let index = match self.0.iter().position(|v| Arc::strong_count(v) == 1) {
+            Some(i) => i,
+            None if self.0.len() >= limit => return None,
+            None => {
                 self.0.push(Arc::new(Vec::new()));
                 self.0.len() - 1
-            });
+            }
+        };
         let slot = &mut self.0[index];
         // No weak references are handed to consumers. Only this producer
         // can share the next copy of a slot.
@@ -78,7 +84,7 @@ impl Pool {
             bytes.reserve_exact(data.len().next_power_of_two());
         }
         bytes.extend_from_slice(data);
-        slot.clone()
+        Some(slot.clone())
     }
 }
 
@@ -89,13 +95,24 @@ enum Writer {
     Upload,
 }
 
-// Half a second of video at 60 fps. Keep the existing pressure signal
-// at 50 small packets, but let audio bridge one full two-second GOP
-// (48 kHz AAC, 1024 samples per packet) on each active track.
+// Half a second of video at 60 fps. Keep signalling pressure at
+// 50 small packets. Allow two seconds of AAC per mix plus half a
+// second for the network writer to absorb a burst during catch-up.
 const UPLOAD_VIDEO: usize = 30;
 const UPLOAD_RESUME: usize = 18;
 const AUDIO_PRESSURE: usize = 50;
-const UPLOAD_AUDIO: usize = 96;
+pub(crate) const AUDIO_PACKETS: usize = 96;
+const UPLOAD_AUDIO: usize = AUDIO_PACKETS + 24;
+const MIN_UPLOAD_BPS: u32 = 450_000;
+
+impl Writer {
+    fn limits(self) -> (usize, usize) {
+        match self {
+            Writer::Upload => (UPLOAD_VIDEO, UPLOAD_AUDIO),
+            Writer::Disk | Writer::Delay => (12, AUDIO_PACKETS),
+        }
+    }
+}
 
 struct Backlog {
     since: u64,
@@ -120,11 +137,11 @@ impl Delivery {
         bps >= 200_000 && bps.saturating_mul(100) < u64::from(budget) * 85
     }
 
-    fn falling_behind(&mut self, us: u64, sent: u64, busy: bool, budget: u32) -> bool {
+    fn slow_rate(&mut self, us: u64, sent: u64, busy: bool, budget: u32) -> Option<u32> {
         let (at, bytes) = *self.recent.get_or_insert((us, sent));
         if us < at || us - at > 300_000 || sent < bytes {
             *self = Self::default();
-            return false;
+            return None;
         }
         if us - at >= 150_000 {
             self.previous = self.recent;
@@ -132,7 +149,7 @@ impl Delivery {
         }
         if !busy || us < self.settle_until {
             self.pressure = None;
-            return false;
+            return None;
         }
         // Isolated pressure signals, a stalled encoder and the initial
         // wait for a keyframe are not reliable capacity measurements.
@@ -142,14 +159,12 @@ impl Delivery {
         }
         *last = us;
         if us.saturating_sub(*start) < 100_000 {
-            return false;
+            return None;
         }
-        let Some((then, before)) = self.previous else {
-            return false;
-        };
+        let (then, before) = self.previous?;
         let elapsed = us - then;
         let bps = (sent - before).saturating_mul(8_000_000) / elapsed;
-        Self::slow(bps, budget)
+        Self::slow(bps, budget).then_some(bps as u32)
     }
 }
 
@@ -161,9 +176,20 @@ enum VideoState {
     Recovering,
 }
 
+/// When streams share an encoder, the least certain observation wins.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum UploadFlow {
+    #[default]
+    Unknown,
+    Queued,
+    Writing,
+    Clear,
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
+    audio_from: [u64; 2],
     tx: Sender<Packet>,
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
@@ -205,6 +231,31 @@ impl Sink {
         };
         let key = ready && self.stats.request_key.swap(false, Relaxed);
         (busy, key, bps)
+    }
+
+    fn upload_flow(&self, us: u64, sent: u64, budget: u32, large: bool) -> UploadFlow {
+        let unsent = self.stats.tcp_unsent.load(Relaxed);
+        // The delivery checkpoints normally span 150–300 ms. An empty
+        // queue during an encoder stall or reconnect says little about
+        // capacity. Require fresh progress since the older checkpoint.
+        if self.video != VideoState::Playing
+            || unsent == u64::MAX
+            || !self.delivery.previous.is_some_and(|(at, bytes)| {
+                (at..at.saturating_add(400_000)).contains(&us) && sent > bytes
+            })
+        {
+            return UploadFlow::Unknown;
+        }
+        // Allow about 1/12 second of video in TCP, with room for one
+        // 16 KiB TLS record. A blocked application write still counts.
+        let frames = self.outstanding[1].load(Relaxed);
+        if large || frames > 1 || unsent >= u64::from((budget / 96).max(16 * 1024)) {
+            UploadFlow::Queued
+        } else if frames == 1 {
+            UploadFlow::Writing
+        } else {
+            UploadFlow::Clear
+        }
     }
 
     fn observe_upload(&mut self, us: u64, duration: u32) {
@@ -254,12 +305,16 @@ pub struct Fanout {
     sinks: Vec<Sink>,
     pools: [Pool; 3],
     limits: [usize; 3],
+    submitted: [u64; 6],
+    last_output: u64,
 }
 impl Fanout {
     pub fn new(bitrate: u32) -> Self {
         Self {
             sinks: Vec::new(),
             pools: Default::default(),
+            submitted: [0; 6],
+            last_output: 0,
             limits: [
                 8192,
                 (bitrate as usize / 8 / 12).clamp(128 * 1024, 512 * 1024),
@@ -308,16 +363,15 @@ impl Fanout {
         vod: Option<usize>,
         writer: Writer,
     ) -> Receiver<Packet> {
-        let (tx, rx) = bounded(if writer == Writer::Upload {
-            // Routing can change in place. Reserve space for both tracks
-            // and two header/key pairs, allocating payloads only on demand.
-            UPLOAD_VIDEO + 2 * UPLOAD_AUDIO + 4
-        } else {
-            36
-        });
+        let (video, audio) = writer.limits();
+        // A live or delayed stream can gain a VOD mix in place. Reserve
+        // two more pairs of slots for configuration and keyframes.
+        let tracks = if writer == Writer::Disk { 1 } else { 2 };
+        let (tx, rx) = bounded(video + audio * tracks + 4);
         self.sinks.push(Sink {
             track,
             vod,
+            audio_from: [0; 2],
             tx,
             stats,
             outstanding: Default::default(),
@@ -333,13 +387,32 @@ impl Fanout {
     pub fn attach(&mut self, mut staged: Self) {
         self.sinks.append(&mut staged.sinks);
     }
+    /// A new destination must not receive audio captured before it joined.
+    pub fn attach_at(&mut self, mut staged: Self, us: u64) {
+        for sink in &mut staged.sinks {
+            sink.audio_from = [us; 2];
+        }
+        self.attach(staged);
+    }
     /// Closing a single queue lets that writer finish already accepted
     /// packets, without interrupting other consumers of the same encoder.
     pub fn remove(&mut self, stats: &Arc<Counters>) {
         self.sinks.retain(|s| !Arc::ptr_eq(&s.stats, stats));
     }
     pub fn route(&mut self, stats: &Arc<Counters>, track: usize, vod: Option<usize>) {
+        self.route_at(stats, track, vod, 0);
+    }
+
+    /// Never replay buffered audio from a different mix into a new route.
+    /// An unchanged live or VOD mix keeps its original timeline.
+    pub fn route_at(&mut self, stats: &Arc<Counters>, track: usize, vod: Option<usize>, us: u64) {
         if let Some(sink) = self.sinks.iter_mut().find(|s| Arc::ptr_eq(&s.stats, stats)) {
+            if sink.track != track {
+                sink.audio_from[0] = us;
+            }
+            if sink.vod != vod {
+                sink.audio_from[1] = us;
+            }
             sink.track = track;
             sink.vod = vod;
         }
@@ -369,6 +442,7 @@ impl Fanout {
         let (mut busy, mut key, mut slow) = (false, false, false);
         let budget = rate.upload_budget();
         let mut ceiling = budget;
+        let mut flow: Option<UploadFlow> = None;
         for sink in &mut self.sinks {
             let (blocked, request, bps) = sink.feedback();
             busy |= blocked;
@@ -376,30 +450,92 @@ impl Fanout {
             if sink.writer == Writer::Upload {
                 if sink.stats.live.load(Relaxed) && !sink.stats.failed.load(Relaxed) {
                     let large = sink.outstanding[2].load(Relaxed) != 0;
+                    let sent = sink.stats.sent.load(Relaxed);
+                    if budget < rate.target && !hot {
+                        let sample = sink.upload_flow(us, sent, budget, large);
+                        flow = Some(flow.map_or(sample, |prior| prior.min(sample)));
+                    }
                     if !large && us >= sink.delivery.settle_until && Delivery::slow(bps, budget) {
                         // Only the socket can distinguish new writes from
                         // bytes still buffered by the operating system.
                         ceiling = ceiling.min(bps as u32);
                         slow = true;
                     }
-                    slow |= sink.delivery.falling_behind(
-                        us,
-                        sink.stats.sent.load(Relaxed),
-                        blocked && !large,
-                        budget,
-                    );
+                    // Skipping an input leaves a tick with no new packet to
+                    // refresh pressure. Continue a measured slowdown only
+                    // while the publisher still holds a deep video queue.
+                    let deep = sink.outstanding[1].load(Relaxed) >= UPLOAD_RESUME;
+                    let continuing = deep && !large && sink.delivery.pressure.is_some();
+                    busy |= continuing;
+                    if let Some(sent_bps) =
+                        sink.delivery
+                            .slow_rate(us, sent, (blocked || continuing) && !large, budget)
+                    {
+                        slow = true;
+                        if deep {
+                            ceiling = ceiling.min(sent_bps);
+                        }
+                    }
                 } else {
                     sink.delivery = Delivery::default();
                 }
             }
         }
         (
-            rate.update_measured(us, busy, hot, slow.then_some(ceiling)),
+            rate.update_measured(
+                us,
+                busy,
+                hot,
+                slow.then_some(ceiling),
+                flow.unwrap_or_default(),
+            ),
             key,
         )
     }
+    /// Keep a small window of accepted driver inputs. Comparing timestamps
+    /// also retires an input when the encoder silently drops it.
+    pub fn video_submitted(&mut self, us: u64) {
+        self.submitted.rotate_right(1);
+        self.submitted[0] = us;
+    }
+
+    /// Omit a predicted frame before it becomes a reference if every
+    /// destination is running out of video slots. Keyframes and their
+    /// configuration have separate slots. Never delay their schedule.
+    pub fn defer_video(&self, key_due: bool) -> bool {
+        if key_due || self.sinks.is_empty() {
+            return false;
+        }
+        let pending = self
+            .submitted
+            .iter()
+            .take_while(|&&t| t > self.last_output)
+            .count();
+        if self.sinks.iter().any(|sink| {
+            sink.writer != Writer::Upload
+                || sink.video != VideoState::Playing
+                || sink.outstanding[1].load(Relaxed) < UPLOAD_VIDEO - pending
+                || !sink.stats.live.load(Relaxed)
+                || sink.stats.failed.load(Relaxed)
+        }) {
+            return false;
+        }
+        for sink in &self.sinks {
+            sink.stats.pressure.store(true, Relaxed);
+        }
+        true
+    }
+
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
+        if matches!(kind, Kind::Key | Kind::Video) {
+            self.last_output = us;
+        }
         self.distribute(kind, us, duration, bytes, 0)
+    }
+    pub fn audio_backlog(&self) -> bool {
+        self.sinks
+            .iter()
+            .any(|s| s.outstanding[0].load(Relaxed) >= 8)
     }
     pub fn audio(&mut self, track: usize, us: u64, bytes: &[u8]) -> usize {
         self.distribute(Kind::Audio, us, 21_333, bytes, track)
@@ -434,6 +570,9 @@ impl Fanout {
             if vod && s.vod != Some(track) {
                 continue;
             }
+            if kind == Kind::Audio && us < s.audio_from[usize::from(vod)] {
+                continue;
+            }
             if s.writer == Writer::Upload && matches!(kind, Kind::Video | Kind::Key) {
                 s.observe_upload(us, duration);
                 // A large frame can occupy the half-second queue by itself.
@@ -458,21 +597,13 @@ impl Fanout {
             // Keep space for a fresh configuration and key even under load.
             let count = &s.outstanding[class];
             let pending = count.load(Relaxed);
-            let (small, video, backlog) = if s.writer == Writer::Upload {
-                if kind == Kind::Audio && pending >= AUDIO_PRESSURE {
-                    s.stats.pressure.store(true, Relaxed);
-                }
-                // Allow two in-flight small packets in addition to the
-                // audio queue. Reserve two more slots for decoder headers.
-                let audio = UPLOAD_AUDIO * (1 + usize::from(s.vod.is_some()));
-                (
-                    audio + if sync { 4 } else { 2 },
-                    UPLOAD_VIDEO,
-                    audio + UPLOAD_VIDEO,
-                )
-            } else {
-                (22, 12, 30)
-            };
+            if s.writer == Writer::Upload && kind == Kind::Audio && pending >= AUDIO_PRESSURE {
+                s.stats.pressure.store(true, Relaxed);
+            }
+            let (video, packets) = s.writer.limits();
+            let audio = packets * (1 + usize::from(s.vod.is_some()));
+            let small = audio + if sync { 4 } else { 2 };
+            let backlog = audio + video;
             let max = [small, video, if sync { 2 } else { 1 }][class];
             let ok = bytes.len() <= self.limits[class]
                 && (sync || s.tx.len() < backlog)
@@ -654,6 +785,8 @@ pub struct RateCap {
     local: bool,
 }
 impl RateCap {
+    const STEP_US: u64 = 250_000;
+
     /// Uploads retain the strict half-second burst budget. A local-only
     /// encoder need not shed frames over a single large IDR. Allow up to
     /// two seconds of headroom while still bounding sustained overshoot.
@@ -692,7 +825,8 @@ impl RateCap {
             self.burst_ticks = 0;
         }
         self.interval_bits = 0;
-        if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= 250000 {
+        if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= Self::STEP_US
+        {
             want = (self.step + 1).min(5);
         }
         if want > self.step {
@@ -736,14 +870,31 @@ impl RateCap {
         };
     }
     pub fn ceiling(&self, target: u32) -> u32 {
-        // Network and thermal limits already constrain admission. Apply
-        // the tighter correction once, against the original encoder target.
-        let percent = if self.trimming {
-            90
+        // Percentages of the configured target and current upload budget.
+        let (target_pct, budget_pct) = if self.trimming {
+            (90, 95)
         } else {
-            [100, 70, 50, 35, 25, 15][self.step]
+            [(100, 100), (70, 95), (50, 85), (35, 65), (25, 50), (15, 35)][self.step]
         };
-        self.limit.min((target as u64 * percent / 100) as u32)
+        let request = self
+            .limit
+            .min((u64::from(target) * target_pct / 100) as u32);
+        if self.local || self.limit >= target || budget_pct == 100 {
+            return request;
+        }
+        // At 3 Mbps on a 6 Mbps profile, the first two burst ceilings
+        // would still ask for all 3 Mbps. Leave a little room to drain the
+        // excess while the driver catches up. Take the lower ceiling once.
+        // If the second step persists, allow one more correction before
+        // the hard cap has to start skipping input frames.
+        let budget_pct =
+            if self.step == 2 && self.last.saturating_sub(self.stepped) >= Self::STEP_US {
+                65
+            } else {
+                budget_pct
+            };
+        let reduced = (u64::from(self.limit) * budget_pct / 100) as u32;
+        request.min(reduced.max(MIN_UPLOAD_BPS))
     }
 }
 #[cfg(test)]
@@ -850,12 +1001,12 @@ mod tests {
                 assert_eq!(stats.audio_dropped.load(Relaxed), 0);
             }
         }
-        assert_eq!(tx.audio(0, 100, &[4]), 0);
+        assert_eq!(tx.audio(0, 130, &[4]), 0);
         assert_eq!(stats.audio_dropped.load(Relaxed), 1);
         assert_eq!(stats.dropped.load(Relaxed), 0);
         assert_eq!(tx.feedback(), (true, true));
-        assert_eq!(tx.send(Kind::Config, 101, 0, &[7]), 1);
-        assert_eq!(tx.send(Kind::Key, 101, 1, &[1]), 1);
+        assert_eq!(tx.send(Kind::Config, 131, 0, &[7]), 1);
+        assert_eq!(tx.send(Kind::Key, 131, 1, &[1]), 1);
         assert_eq!(rx.len(), UPLOAD_AUDIO + 4);
     }
 
@@ -977,6 +1128,79 @@ mod tests {
                 assert_eq!(cap.ceiling(target), target);
             }
         }
+    }
+
+    #[test]
+    fn a_reduced_live_budget_can_drain_driver_overrun_without_skipping() {
+        let target = 6_000_000;
+        let limit = 3_000_000;
+        for fps in [30u64, 60] {
+            for excess in [0, 2, 5, 10, 15] {
+                let mut cap = RateCap::new(true);
+                let mut pending = [limit; 3];
+                let mut minimum = limit;
+                let mut bits = 0;
+                for i in 0..60 * fps {
+                    let now = i * 1_000_000 / fps;
+                    assert!(cap.allow(now, limit), "{fps} fps, +{excess}% at {now}");
+                    let request = cap.ceiling(target);
+                    assert!(request <= limit);
+                    minimum = minimum.min(request);
+                    let applied = std::mem::replace(&mut pending[i as usize % 3], request);
+                    let bytes = (u64::from(applied) * (100 + excess) + 400 * fps) / (800 * fps);
+                    cap.sent(bytes as usize, false);
+                    bits += bytes * 8;
+                }
+                assert_eq!(minimum < limit, excess > 0);
+                assert!((2_970_000..=3_030_000).contains(&(bits / 60)));
+                assert!(cap.allow(62_000_000, limit));
+                assert_eq!(cap.ceiling(target), limit);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sustained_burst_gets_more_room_to_drain_before_the_hard_limit() {
+        let mut cap = RateCap::new(true);
+        let limit = 3_000_000;
+        let target = 6_000_000;
+        assert!(cap.allow(0, limit));
+        cap.sent(160_000, false);
+        assert!(cap.allow(16_667, limit));
+        assert_eq!(cap.ceiling(target), 2_550_000);
+        // Output is still filling the whole reduced budget. The driver
+        // should get time to respond before the next request.
+        cap.sent(90_000, false);
+        assert!(cap.allow(256_667, limit));
+        assert_eq!(cap.ceiling(target), 2_550_000);
+        cap.sent(3_750, false);
+        assert!(cap.allow(266_667, limit));
+        assert_eq!(cap.ceiling(target), 1_950_000);
+        // No change to a full rate profile's existing 50% ceiling.
+        assert_eq!(cap.ceiling(limit), 1_500_000);
+        assert!(cap.allow(600_000, limit));
+        assert_eq!(cap.ceiling(target), limit);
+    }
+
+    #[test]
+    fn extra_headroom_preserves_the_floor_local_files_and_normal_keyframes() {
+        let target = 6_000_000;
+        let mut upload = RateCap::new(true);
+        let mut local = RateCap::new(false);
+        for cap in [&mut upload, &mut local] {
+            assert!(cap.allow(0, 3_000_000));
+            cap.sent(105_000, true);
+            assert!(cap.allow(16_667, 3_000_000));
+            assert_eq!(cap.ceiling(target), 3_000_000);
+            // A full queue still enforces the hard limit.
+            cap.sent(130_000, false);
+        }
+        assert!(!upload.allow(33_333, 3_000_000));
+        assert!(upload.ceiling(target) < 3_000_000);
+        assert!(local.allow(33_333, 3_000_000));
+        assert_eq!(local.ceiling(target), 3_000_000);
+        assert!(!upload.allow(50_000, MIN_UPLOAD_BPS));
+        assert_eq!(upload.ceiling(target), MIN_UPLOAD_BPS);
     }
 
     #[test]
@@ -1123,12 +1347,16 @@ fn rejected_rate_is_retried_without_hammering_the_driver() {
 
 /// Congestion affects the shared format only. Keep cuts a second apart
 /// unless confirmed slow delivery threatens the half-second upload queue.
-/// All healthy outputs climb back together after five quiet seconds.
+/// Recovery starts after five quiet seconds. An active upload can take
+/// smaller steps more often while every live queue stays clear.
 pub struct Bandwidth {
     target: u32,
     network: u32,
     last_raise: u64,
     last_cut: Option<u64>,
+    last_queued: u64,
+    probing: bool,
+    writing: bool,
 }
 impl Bandwidth {
     pub fn new(target: u32) -> Self {
@@ -1137,17 +1365,30 @@ impl Bandwidth {
             network: target,
             last_raise: 0,
             last_cut: None,
+            last_queued: 0,
+            probing: false,
+            writing: false,
         }
     }
     pub fn upload_budget(&self) -> u32 {
         self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
-        self.update_measured(us, busy, hot, None)
+        self.update_measured(us, busy, hot, None, UploadFlow::Unknown)
     }
-    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, ceiling: Option<u32>) -> u32 {
+    fn update_measured(
+        &mut self,
+        us: u64,
+        busy: bool,
+        hot: bool,
+        ceiling: Option<u32>,
+        flow: UploadFlow,
+    ) -> u32 {
         if busy {
+            self.probing = false;
+            self.writing = false;
             self.last_raise = us;
+            self.last_queued = us;
             let interval = if ceiling.is_some() {
                 150_000
             } else {
@@ -1161,18 +1402,56 @@ impl Bandwidth {
                 // ordinary 20% steps even on a very slow sample.
                 let next = self.network * 4 / 5;
                 let cut = ceiling.map_or(next, |bps| bps.clamp(next * 4 / 5, next));
-                self.network = cut.max(self.target.min(450_000));
+                self.network = cut.max(self.target.min(MIN_UPLOAD_BPS));
                 self.last_cut = Some(us);
             }
-        } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
-            self.network = (self.network * 5 / 4).min(self.target);
-            self.last_raise = us;
+        } else if self.network < self.target {
+            self.recover(us, flow);
         }
         self.network.min(if hot {
             self.target * 7 / 10
         } else {
             self.target
         })
+    }
+
+    fn recover(&mut self, us: u64, flow: UploadFlow) {
+        // A worker can wake one frame late on a busy PC. Defer a quick
+        // raise until the write finishes, but only restart the quiet
+        // interval if it spans two ticks or a real backlog is visible.
+        let writing = flow == UploadFlow::Writing;
+        if flow < UploadFlow::Writing || (writing && self.writing) {
+            self.last_queued = us;
+        }
+        self.writing = writing;
+        if flow == UploadFlow::Unknown {
+            self.probing = false;
+        }
+        let clear = flow == UploadFlow::Clear && us.saturating_sub(self.last_queued) >= 1_000_000;
+        let interval = if self.probing && clear {
+            1_250_000
+        } else {
+            5_000_000
+        };
+        if us.saturating_sub(self.last_raise) < interval {
+            return;
+        }
+        // Keep the five-second 25% step when delivery is unknown.
+        // Otherwise try 10% first. A single ordinary 20% cut can
+        // still be undone in one step after a clear interval.
+        let full_step = self.network.saturating_add(self.network / 4);
+        let next = if flow == UploadFlow::Unknown || (clear && full_step >= self.target) {
+            full_step
+        } else if self.probing && clear && self.network < self.target / 2 {
+            // After a deep cut, a successful first probe and a full
+            // quiet interval let us recover in slightly larger steps.
+            self.network.saturating_add(self.network / 8)
+        } else {
+            self.network.saturating_add(self.network / 10)
+        };
+        self.network = next.min(self.target);
+        self.probing = flow != UploadFlow::Unknown;
+        self.last_raise = us;
     }
 }
 #[test]
@@ -1189,11 +1468,353 @@ fn heat_and_congestion_recover_separately() {
 #[cfg(test)]
 mod fanout_tests {
     use super::*;
+    #[test]
+    fn headroom_counts_driver_inputs_and_never_uses_the_next_key_slot() {
+        for lag in [0usize, 1, 3, 6, 9] {
+            let mut fan = Fanout::new(6_000_000);
+            let (stats, rx) = connect(&mut fan);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            for n in 1..=UPLOAD_VIDEO - lag.min(6) {
+                let t = n as u64 * 16_666;
+                assert!(!fan.defer_video(false));
+                fan.video_submitted(t);
+                assert_eq!(fan.send(Kind::Video, t, 16_666, &[2]), 1);
+            }
+            for n in 0..lag {
+                fan.video_submitted(600_000 + n as u64 * 16_666);
+            }
+            assert!(fan.defer_video(false));
+            assert!(stats.pressure.load(Relaxed));
+            assert!(!fan.defer_video(true));
+            assert_eq!(fan.send(Kind::Config, 800_000, 0, &[3]), 1);
+            assert_eq!(fan.send(Kind::Key, 800_000, 16_666, &[4]), 1);
+            // The new key also retires any unreported inputs.
+            assert_eq!(fan.defer_video(false), lag == 0);
+            drop(rx.try_recv().unwrap());
+            assert!(!fan.defer_video(false));
+            assert_eq!(fan.send(Kind::Video, 816_666, 16_666, &[5]), 1);
+            assert_eq!(stats.dropped.load(Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn only_a_full_set_of_playing_uploads_can_defer_an_input() {
+        let mut fan = Fanout::new(6_000_000);
+        let (one, stalled) = connect(&mut fan);
+        let (two, healthy) = connect(&mut fan);
+        fan.send(Kind::Key, 0, 16_666, &[1]);
+        drop(stalled.try_recv().unwrap());
+        drop(healthy.try_recv().unwrap());
+        for i in 1..=UPLOAD_VIDEO {
+            fan.send(Kind::Video, i as u64 * 16_666, 16_666, &[1]);
+        }
+        assert!(fan.defer_video(false));
+        two.live.store(false, Relaxed);
+        assert!(!fan.defer_video(false));
+        two.live.store(true, Relaxed);
+        drop(healthy.try_recv().unwrap());
+        assert!(!fan.defer_video(false));
+        fan.remove(&two);
+        assert!(fan.defer_video(false));
+        for writer in [Writer::Disk, Writer::Delay] {
+            let file = Arc::<Counters>::default();
+            file.live.store(true, Relaxed);
+            let _rx = fan.add_writer(file.clone(), 0, None, writer);
+            assert!(!fan.defer_video(false));
+            fan.remove(&file);
+        }
+        assert!(fan.defer_video(false));
+        fan.wait_for_key();
+        assert!(!fan.defer_video(false));
+        fan.remove(&one);
+        assert!(!fan.defer_video(false));
+    }
+
+    #[test]
+    fn a_full_queue_retains_feedback_while_skips_leave_no_new_packet() {
+        for (depth, expected) in [(UPLOAD_RESUME - 1, 4_800_000), (UPLOAD_RESUME, 3_072_000)] {
+            let mut fan = Fanout::new(6_000_000);
+            let (stats, rx) = connect(&mut fan);
+            let mut rate = Bandwidth::new(6_000_000);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            for i in 1..=depth {
+                fan.send(Kind::Video, i as u64 * 16_666, 16_666, &[2]);
+            }
+            assert_eq!(fan.update_upload(350_000, false, &mut rate).0, 6_000_000);
+            stats.pressure.store(true, Relaxed);
+            for ms in [400, 450, 500, 550] {
+                stats.sent.store((ms - 350) * 250, Relaxed);
+                fan.update_upload(ms * 1_000, false, &mut rate);
+            }
+            assert_eq!(rate.upload_budget(), expected);
+            while rx.try_recv().is_ok() {}
+            stats.sent.store(100_000, Relaxed);
+            assert_eq!(fan.update_upload(750_000, false, &mut rate).0, expected);
+        }
+    }
+
+    #[test]
+    fn changing_one_track_does_not_replay_queued_audio_or_interrupt_an_unchanged_mix() {
+        let mut fan = Fanout::new(6_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = fan.add_routed(stats.clone(), 0, Some(1));
+        fan.send(Kind::Key, 0, 16_666, &[9]);
+        drop(rx.try_recv().unwrap());
+
+        fan.route_at(&stats, 2, Some(1), 200_000);
+        fan.route_at(&stats, 2, Some(1), 250_000);
+        assert_eq!(fan.audio(0, 190_000, &[0]), 0);
+        assert_eq!(fan.audio(2, 199_999, &[2]), 0);
+        assert_eq!(fan.audio(1, 180_000, &[1]), 1);
+        assert_eq!(fan.audio(2, 200_000, &[2]), 1);
+        fan.route_at(&stats, 2, Some(3), 300_000);
+        assert_eq!(fan.audio(1, 280_000, &[1]), 0);
+        assert_eq!(fan.audio(3, 299_999, &[3]), 0);
+        assert_eq!(fan.audio(2, 280_000, &[2]), 1);
+        assert_eq!(fan.audio(3, 300_000, &[3]), 1);
+        let got: Vec<_> = rx.try_iter().map(|p| (p.us, p.vod, p.data[0])).collect();
+        assert_eq!(
+            got,
+            [
+                (180_000, true, 1),
+                (200_000, false, 2),
+                (280_000, false, 2),
+                (300_000, true, 3)
+            ]
+        );
+        assert_eq!(stats.audio_dropped.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_new_writer_starts_at_its_join_time_without_discarding_an_existing_writers_sound() {
+        let mut fan = Fanout::new(6_000_000);
+        let (_, live) = connect(&mut fan);
+        fan.send(Kind::Key, 0, 16_666, &[9]);
+        let mut staged = Fanout::new(6_000_000);
+        let file = Arc::<Counters>::default();
+        file.live.store(true, Relaxed);
+        let disk = staged.add_disk(file, 0);
+        let delay = staged.subscribe(Arc::default(), 0, Some(2), true);
+        let (_, new_live) = connect(&mut staged);
+        fan.attach_at(staged, 120_000);
+        fan.send(Kind::Key, 100_000, 16_666, &[8]);
+        assert_eq!(fan.audio(0, 119_999, &[1]), 1);
+        assert_eq!(fan.audio(2, 119_999, &[2]), 0);
+        assert_eq!(fan.audio(0, 120_000, &[3]), 4);
+        assert_eq!(fan.audio(2, 120_000, &[4]), 1);
+        let audio = |rx: Receiver<Packet>| {
+            rx.try_iter()
+                .filter(|p| p.kind == Kind::Audio)
+                .map(|p| (p.vod, p.data[0]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(audio(live), [(false, 1), (false, 3)]);
+        assert_eq!(audio(disk), [(false, 3)]);
+        assert_eq!(audio(new_live), [(false, 3)]);
+        assert_eq!(audio(delay), [(false, 3), (true, 4)]);
+    }
+
     fn connect(output: &mut Fanout) -> (Arc<Counters>, Receiver<Packet>) {
         let stats = Arc::<Counters>::default();
         stats.live.store(true, Relaxed);
         let rx = output.add(stats.clone());
         (stats, rx)
+    }
+
+    #[test]
+    fn a_clear_upload_probes_once_then_restores_detail_in_small_steps() {
+        for fps in [30u64, 60] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            let mut rate = Bandwidth::new(6_000_000);
+            fan.send(Kind::Key, 0, (1_000_000 / fps) as u32, &[1]);
+            drop(rx.try_recv().unwrap());
+            live.congested_bps.store(3_000_000, Relaxed);
+            let step = (5 * fps).div_ceil(4);
+            for tick in 0..=10 * fps {
+                let us = tick * 1_000_000 / fps;
+                live.sent.store(us / 2, Relaxed);
+                let expected = if tick < 5 * fps {
+                    3_840_000
+                } else {
+                    match (tick - 5 * fps) / step {
+                        0 => 4_224_000,
+                        1 => 4_646_400,
+                        2 => 5_111_040,
+                        _ => 6_000_000,
+                    }
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "{fps} fps at {us}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_deep_cut_needs_a_clear_probe_before_using_larger_recovery_steps() {
+        let mut b = Bandwidth::new(6_000_000);
+        b.network = 2_000_000;
+        b.recover(5_000_000, UploadFlow::Clear);
+        assert_eq!(b.network, 2_200_000);
+        b.recover(6_249_999, UploadFlow::Clear);
+        assert_eq!(b.network, 2_200_000);
+        b.recover(6_250_000, UploadFlow::Writing);
+        assert_eq!(b.network, 2_200_000);
+        b.recover(6_300_000, UploadFlow::Clear);
+        assert_eq!(b.network, 2_475_000);
+        b.recover(11_300_000, UploadFlow::Queued);
+        assert_eq!(b.network, 2_722_500);
+        b.network = 3_000_000;
+        b.recover(12_550_000, UploadFlow::Clear);
+        assert_eq!(b.network, 3_300_000);
+    }
+
+    #[test]
+    fn a_single_late_write_delays_the_probe_without_restarting_the_quiet_interval() {
+        for (pending, resume) in [(1, 6300), (2, 7250)] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            let mut rate = Bandwidth::new(6_000_000);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            live.congested_bps.store(3_000_000, Relaxed);
+            for ms in (0u64..=7250).step_by(50) {
+                let us = ms * 1_000;
+                live.sent.store(us / 2, Relaxed);
+                if (5250..=6250).contains(&ms) && ms % 250 == 0 {
+                    for _ in 0..pending {
+                        assert_eq!(fan.send(Kind::Video, us, 16_666, &[2; 8000]), 1);
+                    }
+                }
+                let expected = if ms < 5000 {
+                    3_840_000
+                } else if ms < resume {
+                    4_224_000
+                } else {
+                    4_646_400
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "{pending} frames at {ms} ms"
+                );
+                while rx.try_recv().is_ok() {}
+            }
+        }
+    }
+
+    #[test]
+    fn every_live_socket_and_in_flight_frame_must_clear_before_a_quick_raise() {
+        for size in [8000, 170_000] {
+            let mut fan = Fanout::new(6_000_000);
+            let (a, first) = connect(&mut fan);
+            let (b, second) = connect(&mut fan);
+            let disk = Arc::<Counters>::default();
+            disk.live.store(true, Relaxed);
+            let _file = fan.add_disk(disk, 0);
+            let _spool = fan.subscribe(Arc::default(), 0, None, true);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(first.try_recv().unwrap());
+            drop(second.try_recv().unwrap());
+            let mut rate = Bandwidth::new(6_000_000);
+            a.congested_bps.store(3_000_000, Relaxed);
+            let mut pending = None;
+            for ms in (0u64..=8500).step_by(50) {
+                let us = ms * 1000;
+                for stats in [&a, &b] {
+                    stats.sent.store(us / 2, Relaxed);
+                }
+                // A single backed-up socket interrupts the clear interval.
+                b.tcp_unsent
+                    .store(if ms == 5500 { 44_000 } else { 0 }, Relaxed);
+                if ms == 7000 {
+                    fan.send(Kind::Video, us, 16_666, &vec![2; size]);
+                    drop(first.try_recv().unwrap());
+                    pending = Some(second.try_recv().unwrap());
+                }
+                if ms == 7300 {
+                    drop(pending.take().unwrap());
+                }
+                let expected = match ms {
+                    0..5000 => 3_840_000,
+                    5000..6500 => 4_224_000,
+                    6500..8250 => 4_646_400,
+                    _ => 5_111_040,
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "frame size {size} at {ms} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_progress_cancels_the_quick_probe_schedule() {
+        for reason in [
+            "stalled",
+            "hot",
+            "disconnected",
+            "missing counter",
+            "new pressure",
+        ] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            let mut rate = Bandwidth::new(6_000_000);
+            live.congested_bps.store(3_000_000, Relaxed);
+            for ms in (0u64..=9750).step_by(50) {
+                let us = ms * 1000;
+                if reason != "stalled" || !(5100..5800).contains(&ms) {
+                    live.sent.store(us / 2, Relaxed);
+                }
+                let interrupt = ms == 5500;
+                live.live
+                    .store(!interrupt || reason != "disconnected", Relaxed);
+                live.tcp_unsent.store(
+                    if interrupt && reason == "missing counter" {
+                        u64::MAX
+                    } else {
+                        0
+                    },
+                    Relaxed,
+                );
+                live.pressure
+                    .store(interrupt && reason == "new pressure", Relaxed);
+                fan.update_upload(us, interrupt && reason == "hot", &mut rate);
+                if ms >= 5000 {
+                    let expected = if ms >= 5500 && reason == "new pressure" {
+                        3_379_200
+                    } else {
+                        4_224_000
+                    };
+                    assert_eq!(rate.upload_budget(), expected, "{reason} at {ms} ms");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_cut_can_still_clear_after_five_seconds() {
+        let mut fan = Fanout::new(6_000_000);
+        let (live, rx) = connect(&mut fan);
+        fan.send(Kind::Key, 0, 16_666, &[1]);
+        drop(rx.try_recv().unwrap());
+        live.pressure.store(true, Relaxed);
+        let mut rate = Bandwidth::new(6_000_000);
+        for ms in (0u64..=5000).step_by(50) {
+            live.sent.store(ms * 500, Relaxed);
+            let expected = if ms < 5000 { 4_800_000 } else { 6_000_000 };
+            assert_eq!(fan.update_upload(ms * 1000, false, &mut rate).0, expected);
+        }
     }
 
     #[test]
@@ -1368,12 +1989,15 @@ mod fanout_tests {
             3_840_000
         );
         let mut d = Delivery::default();
-        assert!(!d.falling_behind(0, 0, true, 6_000_000));
-        assert!(!d.falling_behind(50_000, 12_500, true, 6_000_000));
-        assert!(!d.falling_behind(100_000, 25_000, true, 6_000_000));
-        assert!(d.falling_behind(150_000, 37_500, true, 6_000_000));
-        assert!(!d.falling_behind(200_000, 0, true, 6_000_000));
-        assert!(!d.falling_behind(210_000, 100, true, 6_000_000));
+        assert_eq!(d.slow_rate(0, 0, true, 6_000_000), None);
+        assert_eq!(d.slow_rate(50_000, 12_500, true, 6_000_000), None);
+        assert_eq!(d.slow_rate(100_000, 25_000, true, 6_000_000), None);
+        assert_eq!(
+            d.slow_rate(150_000, 37_500, true, 6_000_000),
+            Some(2_000_000)
+        );
+        assert_eq!(d.slow_rate(200_000, 0, true, 6_000_000), None);
+        assert_eq!(d.slow_rate(210_000, 100, true, 6_000_000), None);
     }
 
     #[test]

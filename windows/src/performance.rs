@@ -85,6 +85,9 @@ pub struct Performance {
     pub average: u64,
     pub dropped: u64,
     pub disk_drops: u64,
+    pub audio_dropped: u64,
+    pub file_audio_drops: u64,
+    pub replay_audio_drops: u64,
     pub rate_refusals: u64,
     pub heat: Option<i32>,
     pub hot: bool,
@@ -181,6 +184,11 @@ impl Performance {
                 ""
             },
             self.buffered
+        );
+        let _ = write!(
+            text,
+            "Audio losses · {} AAC frames before routing · {} recording packets · {} replay packets\r\n",
+            self.audio_dropped, self.file_audio_drops, self.replay_audio_drops
         );
         let _ = write!(
             text,
@@ -406,6 +414,9 @@ mod tests {
         assert_eq!(percent(10_000_000, 0, 4), None);
         let mut stats = Performance::default();
         assert!(stats.report().contains("thermal zone Unavailable"));
+        stats.audio_dropped = 7;
+        stats.file_audio_drops = 3;
+        stats.replay_audio_drops = 2;
         stats.targets[1] = Destination {
             active: true,
             connected: true,
@@ -417,6 +428,9 @@ mod tests {
         let text = stats.report();
         assert!(text.contains("Output 2 · Connected · 750 kbps sent · 3 dropped"));
         assert!(text.contains("3 dropped frames · 5 dropped audio packets"));
+        assert!(
+            text.contains("7 AAC frames before routing · 3 recording packets · 2 replay packets")
+        );
         assert!(!text.contains("Output 1"));
     }
 }

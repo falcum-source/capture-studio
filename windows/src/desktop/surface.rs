@@ -240,12 +240,9 @@ pub(super) fn bgra(canvas: &mut Canvas, [l, t, r, b]: [u32; 4]) {
     let stride = canvas.pixels.width() as usize * 4;
     for y in t..b {
         let start = y as usize * stride + l as usize * 4;
-        for pixel in canvas.pixels.data_mut()[start..start + (r - l) as usize * 4]
-            .as_chunks_mut::<4>()
-            .0
-        {
-            pixel.swap(0, 2);
-        }
+        crate::bgra::swap_red_blue(
+            &mut canvas.pixels.data_mut()[start..start + (r - l) as usize * 4],
+        );
     }
 }
 

@@ -2,6 +2,8 @@
 // Running the portable tests doesn't need a Windows desktop.
 #[cfg(windows)]
 mod audio;
+#[cfg(any(windows, test))]
+mod bgra;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]

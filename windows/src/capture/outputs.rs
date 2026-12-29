@@ -320,6 +320,11 @@ impl Workers {
             }
         }
         let sessions = videos.len();
+        let now = self
+            .state
+            .clock
+            .get()
+            .map_or(0, |clock| clock.elapsed().as_micros() as u64);
         for (v, queue) in videos.iter_mut().zip(queues) {
             v.configure(doc.tier, sessions);
             if let Some(files) = self.active.files.as_ref().filter(|_| next.files.is_none()) {
@@ -345,22 +350,22 @@ impl Workers {
             {
                 v.sinks.remove(old);
             }
-            v.sinks.attach(queue);
+            v.sinks.attach_at(queue, now);
             let track = doc.outputs.record_track;
             if let Some(replay) = &next.replay {
                 replay
                     .replay_seconds
                     .store(SECONDS[doc.replay].into(), Relaxed);
-                v.sinks.route(replay, track, None);
+                v.sinks.route_at(replay, track, None, now);
             }
             if let Some(files) = &next.files {
                 for stats in &files.stats {
-                    v.sinks.route(stats, track, None);
+                    v.sinks.route_at(stats, track, None, now);
                 }
             }
             if let Some(net) = &next.network {
                 for (i, d) in doc.outputs.active() {
-                    v.sinks.route(&net.stats[i], d.track, d.vod_track());
+                    v.sinks.route_at(&net.stats[i], d.track, d.vod_track(), now);
                 }
             }
         }

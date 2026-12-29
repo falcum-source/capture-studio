@@ -42,10 +42,12 @@ impl SocketQueue {
         let Some(queued) = pending(socket, self.accepted) else {
             // A missing counter must never fail publication. Leave the
             // normal packet queue feedback in charge until reconnect.
+            stats.tcp_unsent.store(u64::MAX, Relaxed);
             self.next = None;
             return;
         };
         self.next = Some(now + Duration::from_millis(50));
+        stats.tcp_unsent.store(queued, Relaxed);
         match self.growing(now, queued) {
             Some(0) => stats.pressure.store(true, Relaxed),
             Some(bps) => stats.congested_bps.store(bps, Relaxed),
@@ -186,5 +188,11 @@ mod tests {
         client.write_all(&bytes).unwrap();
         peer.read_exact(&mut bytes).unwrap();
         assert_eq!(pending(&client, bytes.len() as u64), Some(0));
+        let stats = Counters::default();
+        stats.live.store(true, Relaxed);
+        stats.tcp_unsent.store(u64::MAX, Relaxed);
+        SocketQueue::new(6_000_000).written(&client, bytes.len(), &stats);
+        assert_eq!(stats.tcp_unsent.load(Relaxed), 0);
+        assert!(!stats.pressure.load(Relaxed));
     }
 }
