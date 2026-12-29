@@ -23,6 +23,9 @@ const MIN_CENTER: f32 = 850.;
 const MIN_HEIGHT: f32 = 210.;
 const TOP: f32 = 30.;
 const FOOTER: f32 = 36.;
+const MIN_BOTTOM_HEIGHT: f32 = 156.;
+const BOTTOM_GRIP: f32 = 8.;
+const MIN_PREVIEW_HEIGHT: f32 = 160.;
 const DEFAULT_WEIGHT: u16 = 1000;
 
 mod dividers;
@@ -126,6 +129,8 @@ pub enum Command {
 pub struct Layout {
     order: [Panel; BOTTOM],
     positions: [Position; BOTTOM],
+    // None keeps the original automatic sizing until the user drags the divider.
+    bottom_height: Option<u16>,
     // Separate arrays keep existing five-panel layouts readable.
     feeds: [Position; FEEDS.len()],
     left: [bool; FEEDS.len()],
@@ -143,6 +148,7 @@ impl Default for Layout {
         Self {
             order: Panel::ALL,
             positions: [Position::Docked; BOTTOM],
+            bottom_height: None,
             feeds: [Position::Hidden; FEEDS.len()],
             left: [false; FEEDS.len()],
             columns: FEEDS,
@@ -345,8 +351,16 @@ impl Layout {
         }
     }
 
+    fn clamp_bottom_height(bounds: Rect, height: f32) -> f32 {
+        // Leave room for preview even with both the menu and capture bar visible.
+        let max = bounds.h - FOOTER - 2. * TOP - MIN_PREVIEW_HEIGHT - BOTTOM_GRIP;
+        height.clamp(MIN_BOTTOM_HEIGHT, max.max(MIN_BOTTOM_HEIGHT))
+    }
+
     pub fn row(&self, bounds: Rect) -> Row {
-        let height = (bounds.h * 0.22).clamp(176., 204.);
+        let automatic = (bounds.h * 0.22).clamp(176., 204.);
+        let preferred = self.bottom_height.map_or(automatic, f32::from);
+        let height = Self::clamp_bottom_height(bounds, preferred);
         let y = bounds.b() - height - FOOTER;
         let mut row = Row {
             area: rect(0., y, bounds.w, height),
@@ -426,12 +440,20 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn top(&self) -> f32 {
+    fn bottom_divider(&self) -> Option<Rect> {
         if self.slots[..BOTTOM].iter().all(Option::is_none) {
-            self.area.b()
-        } else {
-            self.area.y
+            return None;
         }
+        Some(rect(
+            self.area.x + GAP,
+            self.area.y - BOTTOM_GRIP,
+            self.area.w - 2. * GAP,
+            BOTTOM_GRIP,
+        ))
+    }
+
+    pub fn top(&self) -> f32 {
+        self.bottom_divider().map_or(self.area.b(), |r| r.y)
     }
 
     pub fn guide(&self, command: Command, edge: f32) -> Rect {

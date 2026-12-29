@@ -22,7 +22,7 @@ fn field<'a>(data: &'a Value, names: &[&str]) -> &'a str {
     names
         .iter()
         .map(|name| s(&data[*name]))
-        .find(|v| !v.is_empty())
+        .find(|v| !v.trim().is_empty())
         .unwrap_or_default()
 }
 
@@ -34,12 +34,73 @@ fn identifier<'a>(data: &'a Value, names: &[&str]) -> Option<Cow<'a, str>> {
     })
 }
 
+// Keep the viewer's public name, moderation ID and badges together.
+fn sender<'a>(
+    tag: &str,
+    data: &'a Value,
+    m: &'a Value,
+) -> (&'a Value, Option<Cow<'a, str>>, &'a str) {
+    const DISPLAY: &[&str] = &["displayName", "display_name", "display", "user_name"];
+    const LOGIN: &[&str] = &["userName", "username", "userLogin", "user_login", "login"];
+    const IDS: &[&str] = &["from_broadcaster_user_id", "user_id", "userId"];
+    fn profile_name(user: &Value) -> &str {
+        [
+            field(user, DISPLAY),
+            s(&user["name"]),
+            s(user),
+            field(user, LOGIN),
+        ]
+        .into_iter()
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or_default()
+    }
+
+    let user = m
+        .get("user")
+        .filter(|v| v.is_object() || v.is_string())
+        .unwrap_or(&data["user"]);
+    // A follow can include the broadcaster as user and the follower as targetUser.
+    // On gifts the target is the recipient, never the sender.
+    let target = &data["targetUser"];
+    if tag == "Follow"
+        || (matches!(tag, "Sub" | "ReSub" | "NewSubscriber") && profile_name(user).is_empty())
+    {
+        let name = profile_name(target);
+        if !name.is_empty() {
+            return (
+                target,
+                identifier(target, &["id", "userId", "user_id"]),
+                name,
+            );
+        }
+    }
+
+    let id = identifier(m, IDS)
+        .or_else(|| identifier(user, &["id", "userId", "user_id"]))
+        .or_else(|| identifier(data, IDS));
+    let name = [
+        s(&data["from_broadcaster_user_name"]),
+        field(m, DISPLAY),
+        field(data, DISPLAY),
+        profile_name(user),
+        field(m, LOGIN),
+        field(data, LOGIN),
+        s(&data["name"]),
+    ]
+    .into_iter()
+    .find(|v| !v.trim().is_empty())
+    .unwrap_or_default();
+    (user, id, name)
+}
+
 // Older Twitch packets nest message.message, newer ones send text and user
 // alongside each other. Only use public message content, never a raw packet.
-fn message_text<'a>(data: &'a Value, m: &'a Value) -> Cow<'a, str> {
-    let text = [s(&m["message"]), s(&m["text"]), s(&data["text"])]
+fn message_text<'a>(data: &'a Value, m: &'a Value, details: &'a Value) -> Cow<'a, str> {
+    let keys = &["message", "text", "messageText", "userComment", "comment"];
+    let text = [m, data, details]
         .into_iter()
-        .find(|t| !t.trim().is_empty());
+        .map(|v| field(v, keys))
+        .find(|t| !t.is_empty());
     if let Some(text) = text {
         return Cow::Borrowed(text);
     }
@@ -205,13 +266,7 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
     } else {
         data
     };
-    let user = if m["user"].is_object() {
-        &m["user"]
-    } else {
-        &data["user"]
-    };
-    let uid = identifier(m, &["from_broadcaster_user_id", "user_id", "userId"])
-        .or_else(|| identifier(user, &["id"]));
+    let (user, uid, sender_name) = sender(tag, data, m);
     let keys = &["msgId", "messageId", "message_id", "eventId", "id"];
     let id = identifier(m, keys).or_else(|| identifier(data, keys));
     match (source, tag) {
@@ -226,29 +281,18 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
         }
         _ => {}
     }
-    let anonymous = m["isAnonymous"] == true || data["is_anonymous"] == true;
-    let name = field(
-        m,
-        &[
-            "from_broadcaster_user_name",
-            "displayName",
-            "user_name",
-            "userName",
-            "username",
-        ],
-    );
-    let name = [
-        name,
-        field(user, &["display", "displayName", "name", "login"]),
-        field(data, &["displayName", "userName", "username"]),
-    ]
-    .into_iter()
-    .find(|v| !v.trim().is_empty())
-    .unwrap_or("Someone");
+    let anonymous = [m, data, user]
+        .iter()
+        .any(|v| v["isAnonymous"] == true || v["is_anonymous"] == true);
     let name = if anonymous {
         "Anonymous".into()
     } else {
-        plain(name, 60)
+        super::who(sender_name)
+    };
+    let details = match tag {
+        "SuperChat" if data["superChat"].is_object() => &data["superChat"],
+        "SuperSticker" if data["superSticker"].is_object() => &data["superSticker"],
+        _ => data,
     };
     let count = |keys: &[&str]| {
         keys.iter()
@@ -284,7 +328,12 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
         (1.., "MembershipGift") => (8, format!("gifted {} memberships", count(&["count"])?)),
         (1.., "GiftMembershipReceived") => (8, "received a membership".into()),
         (1.., "SuperChat" | "SuperSticker") => {
-            let amount = plain(field(data, &["amount", "amountDisplayString"]), 36);
+            let amount = [data, details]
+                .into_iter()
+                .map(|v| field(v, &["amountDisplayString", "amount"]))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default();
+            let amount = plain(amount, 36);
             let item = if tag == "SuperChat" {
                 "Super Chat"
             } else {
@@ -320,7 +369,7 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
         uid.as_deref().unwrap_or_default(),
         name,
         alert,
-        &message_text(data, m),
+        &message_text(data, m, details),
         true,
     )?;
     if let Event::Message(line) = &mut e {
@@ -333,7 +382,7 @@ fn message(source: usize, tag: &str, data: &Value, packet: &Value) -> Option<Eve
                 count(&["gifts", "subBombCount", "count"]).unwrap_or(1),
             ),
             4 => count(&["bits"]).and_then(Payment::bits),
-            9 => super::super_payment(data),
+            9 => super::super_payment(details),
             _ => None,
         };
         let badge = |name: &str| {

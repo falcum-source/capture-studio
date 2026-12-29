@@ -1,4 +1,4 @@
-# Capture Studio 0.1.70 for Windows
+# Capture Studio 0.1.72 for Windows
 
 - Read public TikTok LIVE comments alongside Twitch and YouTube without running TikFinity. While idle, choose **Tools → Chat and events → TikTok**, enter your **@username** and click **Connect and test**. Open **Windows → Chat → All** for combined chat or choose **TikTok** to see only that feed.
 - The optional username reader uses an unofficial connection through TikTok and Euler Stream. They receive public channel and connection information. Free usage limits and service changes can affect access. Chat stays private and read-only. You can also choose **Use TikFinity** to read comments from a local TikFinity Desktop connection.
@@ -7,6 +7,16 @@
 - Click **Open LIVE Center** while idle to sign in on TikTok’s website. Your account needs access to external streaming software. Copy both values into Capture Studio and save. Windows protects the key for that server.
 - If you only have a LIVE Studio login, click **No TikTok key?** for connection options. A TikTok login alone cannot start a broadcast from Capture Studio.
 - TikTok starts at 720p and 30 fps to keep the workload down. The default video bitrate is 3 Mbps on Normal and Strong PCs or 2.5 Mbps on Potato.
+
+### Also included from 0.1.71
+
+- Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
+- Drag the horizontal handle above **Scenes** through **Controls** up or down to resize the bottom row. Side panels stay in place. Capture Studio remembers the height. **Windows → Reset layout** restores automatic sizing.
+
+### Also included from 0.1.70
+
+- **Stream events** now shows the viewer’s name on more Streamer.bot follows and subscriptions. Anonymous events stay anonymous.
+- In **Stream events** and **Chat → Events**, messages appear below the amount or action. You can read a Super Chat, cheer or resubscription message without switching to chat.
 
 ### Also included from 0.1.69
 
