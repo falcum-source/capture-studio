@@ -409,11 +409,10 @@ impl Video {
         if self.events.is_some() && self.need == 0 {
             self.pump()?;
         }
-        let (busy, request_key) = self.sinks.feedback();
+        let (limit, request_key) = self.sinks.update_upload(now, hot, &mut self.rate);
         if request_key {
             self.keys.request();
         }
-        let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(self.q.bitrate);
         self.meter

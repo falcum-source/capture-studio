@@ -97,6 +97,52 @@ struct Backlog {
     large_in_flight: bool,
 }
 
+// Compare completed socket writes with the current video budget. Two
+// checkpoints give a moving 150–300 ms window without retaining packets.
+#[derive(Default)]
+struct Delivery {
+    previous: Option<(u64, u64)>,
+    recent: Option<(u64, u64)>,
+    pressure: Option<(u64, u64)>,
+    settle_until: u64,
+}
+
+impl Delivery {
+    fn falling_behind(&mut self, us: u64, sent: u64, busy: bool, budget: u32) -> bool {
+        let (at, bytes) = *self.recent.get_or_insert((us, sent));
+        if us < at || us - at > 300_000 || sent < bytes {
+            *self = Self::default();
+            return false;
+        }
+        if us - at >= 150_000 {
+            self.previous = self.recent;
+            self.recent = Some((us, sent));
+        }
+        if !busy || us < self.settle_until {
+            self.pressure = None;
+            return false;
+        }
+        // Isolated pressure signals, a stalled encoder and the initial
+        // wait for a keyframe are not reliable capacity measurements.
+        let (start, last) = self.pressure.get_or_insert((us, us));
+        if us.saturating_sub(*last) > 100_000 {
+            *start = us;
+        }
+        *last = us;
+        if us.saturating_sub(*start) < 100_000 {
+            return false;
+        }
+        let Some((then, before)) = self.previous else {
+            return false;
+        };
+        let elapsed = us - then;
+        let bps = (sent - before).saturating_mul(8_000_000) / elapsed;
+        // Include audio in the measurement. Ignore a trickle of headers.
+        // Combined throughput must be well below the current video budget.
+        bps >= 200_000 && bps * 100 < u64::from(budget) * 85
+    }
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
@@ -105,11 +151,23 @@ struct Sink {
     outstanding: [Arc<AtomicUsize>; 3],
     writer: Writer,
     backlog: Option<Backlog>,
+    delivery: Delivery,
     waiting: bool,
     config_failed: bool,
 }
 
 impl Sink {
+    fn feedback(&self) -> (bool, bool) {
+        if self.stats.failed.load(Relaxed) {
+            return (false, false);
+        }
+        let busy = self.stats.pressure.swap(false, Relaxed);
+        // Leave the request pending until a stalled writer can catch up.
+        let key =
+            (!self.waiting || self.tx.len() < 6) && self.stats.request_key.swap(false, Relaxed);
+        (busy, key)
+    }
+
     fn observe_upload(&mut self, us: u64, duration: u32) {
         // Count only video. A large IDR can hold up the next 200–350 ms
         // of motion even on a healthy link. After it clears, judge whether
@@ -223,6 +281,7 @@ impl Fanout {
             outstanding: Default::default(),
             writer,
             backlog: None,
+            delivery: Delivery::default(),
             waiting: true,
             config_failed: false,
         });
@@ -254,21 +313,37 @@ impl Fanout {
         }
     }
     pub fn feedback(&self) -> (bool, bool) {
-        let mut busy = false;
-        let mut key = false;
-        for s in &self.sinks {
-            if s.stats.failed.load(Relaxed) {
-                continue;
-            }
-            let queued = s.tx.len();
-            busy |= s.stats.pressure.swap(false, Relaxed);
-            // A stalled destination must not force expensive keyframes on
-            // every tick. Leave the request pending until it can catch up.
-            if !s.waiting || queued < 6 {
-                key |= s.stats.request_key.swap(false, Relaxed);
+        self.sinks
+            .iter()
+            .map(Sink::feedback)
+            .fold((false, false), |(busy, key), (blocked, request)| {
+                (busy || blocked, key || request)
+            })
+    }
+
+    /// Drain feedback once per encoder tick. Only a persistently backed-up
+    /// live socket can accelerate a cut. Disk and time-shift queues do not
+    /// measure how quickly new encoder output is reaching the network.
+    pub fn update_upload(&mut self, us: u64, hot: bool, rate: &mut Bandwidth) -> (u32, bool) {
+        let (mut busy, mut key, mut slow) = (false, false, false);
+        for sink in &mut self.sinks {
+            let (blocked, request) = sink.feedback();
+            busy |= blocked;
+            key |= request;
+            if sink.writer == Writer::Upload {
+                if sink.stats.live.load(Relaxed) && !sink.stats.failed.load(Relaxed) {
+                    slow |= sink.delivery.falling_behind(
+                        us,
+                        sink.stats.sent.load(Relaxed),
+                        blocked && sink.outstanding[2].load(Relaxed) == 0,
+                        rate.upload_budget(),
+                    );
+                } else {
+                    sink.delivery = Delivery::default();
+                }
             }
         }
-        (busy, key)
+        (rate.update_measured(us, busy, hot, slow), key)
     }
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
         self.distribute(kind, us, duration, bytes, 0)
@@ -308,6 +383,12 @@ impl Fanout {
             }
             if s.writer == Writer::Upload && matches!(kind, Kind::Video | Kind::Key) {
                 s.observe_upload(us, duration);
+                // A large frame can occupy the half-second queue by itself.
+                // Keep the normal cut schedule until it has had time to
+                // drain and we can observe fresh, ordinary socket writes.
+                if bytes.len() > self.limits[1] {
+                    s.delivery.settle_until = us.saturating_add(750_000);
+                }
             }
             if s.waiting && !sync {
                 if kind == Kind::Video {
@@ -825,8 +906,9 @@ fn rejected_rate_is_retried_without_hammering_the_driver() {
     assert_eq!(rate.delay, 250_000);
 }
 
-/// Congestion affects the shared format only. One reduction per second at
-/// most. All of its healthy outputs climb back together after five seconds.
+/// Congestion affects the shared format only. Keep cuts a second apart
+/// unless confirmed slow delivery threatens the half-second upload queue.
+/// All healthy outputs climb back together after five quiet seconds.
 pub struct Bandwidth {
     target: u32,
     network: u32,
@@ -846,11 +928,15 @@ impl Bandwidth {
         self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
+        self.update_measured(us, busy, hot, false)
+    }
+    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, slow: bool) -> u32 {
         if busy {
             self.last_raise = us;
+            let interval = if slow { 150_000 } else { 1_000_000 };
             if self
                 .last_cut
-                .is_none_or(|last| us.saturating_sub(last) >= 1_000_000)
+                .is_none_or(|last| us.saturating_sub(last) >= interval)
             {
                 self.network = (self.network * 4 / 5).max(self.target.min(450_000));
                 self.last_cut = Some(us);
@@ -886,6 +972,130 @@ mod fanout_tests {
         let rx = output.add(stats.clone());
         (stats, rx)
     }
+
+    #[test]
+    fn a_slow_publisher_can_back_off_before_a_full_second_and_recovers_gradually() {
+        for fps in [30u64, 60] {
+            let mut output = Fanout::new(6_000_000);
+            let (fast, _first) = connect(&mut output);
+            let (slow, _second) = connect(&mut output);
+            let mut budget = Bandwidth::new(6_000_000);
+            for tick in 0..=fps * 7 / 10 {
+                let us = tick * 1_000_000 / fps;
+                fast.sent.store(us, Relaxed); // 8 Mbps
+                slow.sent.store(3_000_000 * us / 8_000_000, Relaxed);
+                slow.pressure.store(us >= 300_000, Relaxed);
+                fast.request_key.store(us == 300_000, Relaxed);
+                let (limit, request) = output.update_upload(us, false, &mut budget);
+                assert_eq!(request, us == 300_000);
+                if us < 300_000 {
+                    assert_eq!(limit, 6_000_000);
+                } else if us < 450_000 {
+                    assert_eq!(limit, 4_800_000);
+                }
+            }
+            assert_eq!(budget.upload_budget(), 3_072_000);
+            assert_eq!(
+                output.update_upload(5_699_999, false, &mut budget).0,
+                3_072_000
+            );
+            assert_eq!(
+                output.update_upload(5_700_000, false, &mut budget).0,
+                3_840_000
+            );
+            assert_eq!(
+                output.update_upload(10_700_000, true, &mut budget).0,
+                4_200_000
+            );
+            assert_eq!(budget.upload_budget(), 4_800_000);
+            assert_eq!(
+                output.update_upload(15_700_000, false, &mut budget).0,
+                6_000_000
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_current_sample_from_the_congested_socket_can_speed_up_cuts() {
+        for bps in [0u64, 100_000, 6_500_000] {
+            let mut output = Fanout::new(6_000_000);
+            let (blocked, _first) = connect(&mut output);
+            let (quiet, _second) = connect(&mut output);
+            let (offline, _third) = connect(&mut output);
+            let (failed, _fourth) = connect(&mut output);
+            let delay = Arc::<Counters>::default();
+            let _spool = output.subscribe(delay.clone(), 0, None, true);
+            let mut budget = Bandwidth::new(6_000_000);
+            for us in (0..=900_000).step_by(50_000) {
+                blocked.sent.store(bps * us / 8_000_000, Relaxed);
+                offline.live.store(us < 300_000, Relaxed);
+                failed.failed.store(us >= 300_000, Relaxed);
+                delay.live.store(true, Relaxed);
+                for stats in [&quiet, &offline, &failed, &delay] {
+                    stats.sent.store(2_000_000 * us / 8_000_000, Relaxed);
+                }
+                for stats in [&blocked, &offline, &failed, &delay] {
+                    stats.pressure.store(us >= 300_000, Relaxed);
+                }
+                output.update_upload(us, false, &mut budget);
+            }
+            assert_eq!(budget.upload_budget(), 4_800_000, "{bps}");
+        }
+    }
+
+    #[test]
+    fn a_slow_keyframe_cannot_trigger_a_second_cut_before_new_writes_are_measured() {
+        let mut output = Fanout::new(6_000_000);
+        let (stats, rx) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        output.send(Kind::Key, 0, 16_666, &vec![0; 260_000]);
+        let mut key = Some(rx.recv().unwrap());
+        for us in (0..=1_000_000).step_by(50_000) {
+            if us == 500_000 {
+                drop(key.take());
+                stats.sent.store(260_000, Relaxed);
+            } else if us > 500_000 {
+                stats.sent.fetch_add(18_750, Relaxed);
+            }
+            stats.pressure.store(us >= 400_000, Relaxed);
+            let (limit, _) = output.update_upload(us, false, &mut budget);
+            if (400_000..850_000).contains(&us) {
+                assert_eq!(limit, 4_800_000);
+            } else if us == 850_000 {
+                assert_eq!(limit, 3_840_000);
+            }
+        }
+    }
+
+    #[test]
+    fn interruptions_and_reconnects_clear_delivery_history() {
+        let mut output = Fanout::new(6_000_000);
+        let (stats, _rx) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        for us in [
+            0, 150_000, 300_000, 500_000, 550_000, 600_000, 650_000, 700_000,
+        ] {
+            stats.live.store(us != 550_000, Relaxed);
+            stats.pressure.store(us >= 300_000, Relaxed);
+            stats.sent.store(us / 4, Relaxed);
+            output.update_upload(us, false, &mut budget);
+        }
+        assert_eq!(budget.upload_budget(), 4_800_000);
+        stats.pressure.store(true, Relaxed);
+        stats.sent.store(750_000 / 4, Relaxed);
+        assert_eq!(
+            output.update_upload(750_000, false, &mut budget).0,
+            3_840_000
+        );
+        let mut d = Delivery::default();
+        assert!(!d.falling_behind(0, 0, true, 6_000_000));
+        assert!(!d.falling_behind(50_000, 12_500, true, 6_000_000));
+        assert!(!d.falling_behind(100_000, 25_000, true, 6_000_000));
+        assert!(d.falling_behind(150_000, 37_500, true, 6_000_000));
+        assert!(!d.falling_behind(200_000, 0, true, 6_000_000));
+        assert!(!d.falling_behind(210_000, 100, true, 6_000_000));
+    }
+
     #[test]
     fn twitch_keyframe_burst_preserves_motion_and_both_audio_tracks() {
         let mut output = Fanout::new(6_000_000);
@@ -932,14 +1142,16 @@ mod fanout_tests {
                     let stats = Arc::<Counters>::default();
                     stats.live.store(true, Relaxed);
                     let rx = out.add_routed(stats.clone(), 0, Some(1));
-                    let mut pending = std::collections::VecDeque::new();
+                    let mut pending = std::collections::VecDeque::<(u64, Packet)>::new();
+                    let mut budget = Bandwidth::new(6_000_000);
                     let mut due = 0u64;
                     let mut audio = 0u64;
                     let mut cut = None;
                     for i in 0..10 * fps {
                         let us = i * 1_000_000 / fps;
                         while pending.front().is_some_and(|&(end, _)| end <= us) {
-                            pending.pop_front();
+                            let (_, packet) = pending.pop_front().unwrap();
+                            stats.sent.fetch_add(packet.data.len() as u64, Relaxed);
                         }
                         let duration = (1_000_000 / fps) as u32;
                         if i % (2 * fps) == 0 {
@@ -959,7 +1171,7 @@ mod fanout_tests {
                                 + ((p.data.len() + 17) as u64 * 8_000_000).div_ceil(link);
                             pending.push_back((due, p));
                         }
-                        if out.feedback().0 {
+                        if out.update_upload(us, false, &mut budget).0 < 6_000_000 {
                             cut.get_or_insert(us);
                         }
                     }
