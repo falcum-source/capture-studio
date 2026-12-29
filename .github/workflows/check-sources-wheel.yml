@@ -1,4 +1,4 @@
-name: Check Sources scrolling and dock height on Windows
+name: Check the Sources scrollbar on Windows
 on:
   push:
     branches: [fix/sources-wheel-scroll-checks]
@@ -16,14 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 123c2fd15950c7d93c7ec9e0416b96135bcb0eb9
+          ref: 0e3950f80030bb2546d2253ac7fd79c58375423d
           fetch-depth: 0
           persist-credentials: false
       - name: Check both release branches and merge parents
         shell: bash
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = "123c2fd15950c7d93c7ec9e0416b96135bcb0eb9"
+          test "$(git rev-parse HEAD)" = "0e3950f80030bb2546d2253ac7fd79c58375423d"
           test "$(git rev-list --parents -1 HEAD | wc -w)" -eq 3
           git merge-base --is-ancestor origin/main HEAD
           git merge-base --is-ancestor origin/windows-stable HEAD
