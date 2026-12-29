@@ -1,4 +1,8 @@
-# Capture Studio 0.1.68 for Windows
+# Capture Studio 0.1.69 for Windows
+
+- Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
+
+### Also included from 0.1.68
 
 - For slides, code or desktop sharing, open **Settings → Multistream → Edit** beside Twitch and choose **Sharp text**. It uses 1080p30 on Normal and Strong PCs, or 720p30 on Potato, at 6 Mbps. Choose **Fast motion** for games. Save settings before starting the next stream.
 - YouTube now offers a bitrate for each supported resolution, frame rate and codec. Choose **Use … Mbps** to apply it. Your manual rates, keys, audio tracks and delay stay in place when you update.
