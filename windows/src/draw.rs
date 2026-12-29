@@ -240,15 +240,22 @@ impl Canvas {
             // all four premultiplied components, including transparent video.
             let rgba = [src.red(), src.green(), src.blue(), src.alpha()];
             let inv = 255 - u16::from(src.alpha());
+            // Work in groups of four pixels so the channel arithmetic
+            // can be vectorized. The last row fragment uses the same rule.
+            let blend = |channels: &mut [u8]| {
+                for (i, dst) in channels.iter_mut().enumerate() {
+                    *dst = rgba[i % 4] + ((u16::from(*dst) * inv + 255) >> 8) as u8;
+                }
+            };
             let stride = width * 4;
             for row in
                 self.pixels.data_mut()[top * stride..bottom * stride].chunks_exact_mut(stride)
             {
-                for dst in row[left * 4..right * 4].as_chunks_mut::<4>().0 {
-                    for (ch, s) in dst.iter_mut().zip(rgba) {
-                        *ch = s + ((u16::from(*ch) * inv + 255) >> 8) as u8;
-                    }
+                let (groups, tail) = row[left * 4..right * 4].as_chunks_mut::<16>();
+                for pixels in groups {
+                    blend(pixels);
                 }
+                blend(tail);
             }
         }
         true
@@ -1078,6 +1085,13 @@ mod tests {
             let mut reference = canvas.pixels.clone();
             for area in [
                 rect(4., 8., 28., 24.),
+                rect(3., 1., 1., 2.),
+                rect(3., 5., 2., 1.),
+                rect(5., 9., 3., 8.),
+                rect(1., 8., 5., 4.),
+                rect(3., 4., 6., 4.),
+                rect(9., 5., 7., 8.),
+                rect(70., 16., 8., 8.),
                 rect(16., 12., 80., 40.),
                 rect(-4., -8., 20., 16.),
                 rect(2.5, 3.25, 14., 32.),
