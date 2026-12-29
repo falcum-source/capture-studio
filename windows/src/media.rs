@@ -40,6 +40,8 @@ pub struct Counters {
     pub dropped: AtomicU64,
     pub sent: AtomicU64,
     pub pressure: AtomicBool,
+    /// One throughput sample from a growing TCP send queue. Zero when idle.
+    pub congested_bps: AtomicU64,
     pub request_key: AtomicBool,
     pub save: AtomicBool,
     pub buffered: AtomicU64,
@@ -97,6 +99,56 @@ struct Backlog {
     large_in_flight: bool,
 }
 
+// Compare completed socket writes with the current video budget. Two
+// checkpoints give a moving 150–300 ms window without retaining packets.
+#[derive(Default)]
+struct Delivery {
+    previous: Option<(u64, u64)>,
+    recent: Option<(u64, u64)>,
+    pressure: Option<(u64, u64)>,
+    settle_until: u64,
+}
+
+impl Delivery {
+    fn slow(bps: u64, budget: u32) -> bool {
+        // Include audio and framing. A trickle of headers alone cannot
+        // establish the capacity of an upload.
+        bps >= 200_000 && bps.saturating_mul(100) < u64::from(budget) * 85
+    }
+
+    fn falling_behind(&mut self, us: u64, sent: u64, busy: bool, budget: u32) -> bool {
+        let (at, bytes) = *self.recent.get_or_insert((us, sent));
+        if us < at || us - at > 300_000 || sent < bytes {
+            *self = Self::default();
+            return false;
+        }
+        if us - at >= 150_000 {
+            self.previous = self.recent;
+            self.recent = Some((us, sent));
+        }
+        if !busy || us < self.settle_until {
+            self.pressure = None;
+            return false;
+        }
+        // Isolated pressure signals, a stalled encoder and the initial
+        // wait for a keyframe are not reliable capacity measurements.
+        let (start, last) = self.pressure.get_or_insert((us, us));
+        if us.saturating_sub(*last) > 100_000 {
+            *start = us;
+        }
+        *last = us;
+        if us.saturating_sub(*start) < 100_000 {
+            return false;
+        }
+        let Some((then, before)) = self.previous else {
+            return false;
+        };
+        let elapsed = us - then;
+        let bps = (sent - before).saturating_mul(8_000_000) / elapsed;
+        Self::slow(bps, budget)
+    }
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
@@ -105,11 +157,24 @@ struct Sink {
     outstanding: [Arc<AtomicUsize>; 3],
     writer: Writer,
     backlog: Option<Backlog>,
+    delivery: Delivery,
     waiting: bool,
     config_failed: bool,
 }
 
 impl Sink {
+    fn feedback(&self) -> (bool, bool, u64) {
+        if self.stats.failed.load(Relaxed) {
+            return (false, false, 0);
+        }
+        let bps = self.stats.congested_bps.swap(0, Relaxed);
+        let busy = self.stats.pressure.swap(false, Relaxed) || bps != 0;
+        // Leave the request pending until a stalled writer can catch up.
+        let key =
+            (!self.waiting || self.tx.len() < 6) && self.stats.request_key.swap(false, Relaxed);
+        (busy, key, bps)
+    }
+
     fn observe_upload(&mut self, us: u64, duration: u32) {
         // Count only video. A large IDR can hold up the next 200–350 ms
         // of motion even on a healthy link. After it clears, judge whether
@@ -223,6 +288,7 @@ impl Fanout {
             outstanding: Default::default(),
             writer,
             backlog: None,
+            delivery: Delivery::default(),
             waiting: true,
             config_failed: false,
         });
@@ -254,21 +320,49 @@ impl Fanout {
         }
     }
     pub fn feedback(&self) -> (bool, bool) {
-        let mut busy = false;
-        let mut key = false;
-        for s in &self.sinks {
-            if s.stats.failed.load(Relaxed) {
-                continue;
-            }
-            let queued = s.tx.len();
-            busy |= s.stats.pressure.swap(false, Relaxed);
-            // A stalled destination must not force expensive keyframes on
-            // every tick. Leave the request pending until it can catch up.
-            if !s.waiting || queued < 6 {
-                key |= s.stats.request_key.swap(false, Relaxed);
+        self.sinks
+            .iter()
+            .map(Sink::feedback)
+            .fold((false, false), |(busy, key), (blocked, request, _)| {
+                (busy || blocked, key || request)
+            })
+    }
+
+    /// Drain feedback once per encoder tick. Only a persistently backed-up
+    /// live socket can accelerate a cut. Disk and time-shift queues do not
+    /// measure how quickly new encoder output is reaching the network.
+    pub fn update_upload(&mut self, us: u64, hot: bool, rate: &mut Bandwidth) -> (u32, bool) {
+        let (mut busy, mut key, mut slow) = (false, false, false);
+        let budget = rate.upload_budget();
+        let mut ceiling = budget;
+        for sink in &mut self.sinks {
+            let (blocked, request, bps) = sink.feedback();
+            busy |= blocked;
+            key |= request;
+            if sink.writer == Writer::Upload {
+                if sink.stats.live.load(Relaxed) && !sink.stats.failed.load(Relaxed) {
+                    let large = sink.outstanding[2].load(Relaxed) != 0;
+                    if !large && us >= sink.delivery.settle_until && Delivery::slow(bps, budget) {
+                        // Only the socket can distinguish new writes from
+                        // bytes still buffered by the operating system.
+                        ceiling = ceiling.min(bps as u32);
+                        slow = true;
+                    }
+                    slow |= sink.delivery.falling_behind(
+                        us,
+                        sink.stats.sent.load(Relaxed),
+                        blocked && !large,
+                        budget,
+                    );
+                } else {
+                    sink.delivery = Delivery::default();
+                }
             }
         }
-        (busy, key)
+        (
+            rate.update_measured(us, busy, hot, slow.then_some(ceiling)),
+            key,
+        )
     }
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
         self.distribute(kind, us, duration, bytes, 0)
@@ -308,6 +402,12 @@ impl Fanout {
             }
             if s.writer == Writer::Upload && matches!(kind, Kind::Video | Kind::Key) {
                 s.observe_upload(us, duration);
+                // A large frame can occupy the half-second queue by itself.
+                // Keep the normal cut schedule until it has had time to
+                // drain and we can observe fresh, ordinary socket writes.
+                if bytes.len() > self.limits[1] {
+                    s.delivery.settle_until = us.saturating_add(750_000);
+                }
             }
             if s.waiting && !sync {
                 if kind == Kind::Video {
@@ -499,6 +599,8 @@ pub struct RateCap {
     step: usize,
     stepped: u64,
     last_low: u64,
+    interval_bits: u64,
+    burst_ticks: u8,
     trimming: bool,
     limit: u32,
     local: bool,
@@ -529,13 +631,26 @@ impl RateCap {
             50.. => 1,
             _ => 0,
         };
+        // A hardware rate change can take several more frames to appear.
+        // If non-key data has run over twice the budget for three consecutive
+        // input ticks, ask for the emergency rate with half the queue left.
+        // A batch counts once. A keyframe or a changed budget resets the run.
+        if !self.local && !changed && drained != 0 && self.interval_bits > drained * 2 {
+            self.burst_ticks = self.burst_ticks.saturating_add(1);
+            if self.burst_ticks >= 3 && self.level >= room / 2 {
+                want = want.max(3);
+            }
+        } else {
+            self.burst_ticks = 0;
+        }
+        self.interval_bits = 0;
         if percent >= 100 && self.step >= 3 && now_us.saturating_sub(self.stepped) >= 250000 {
             want = (self.step + 1).min(5);
         }
         if want > self.step {
             self.step = want;
             self.stepped = now_us;
-        } else if percent < 25 {
+        } else if percent < 25 && want == 0 {
             self.step = 0;
         }
         // A driver running a few percent high can build up real debt over
@@ -560,6 +675,12 @@ impl RateCap {
     pub fn sent(&mut self, size: usize, key: bool) {
         let bits = size as u64 * 8;
         self.level += bits;
+        if key {
+            self.interval_bits = 0;
+            self.burst_ticks = 0;
+        } else {
+            self.interval_bits += bits;
+        }
         self.pressure += if key && self.pressure < self.room() / 10 {
             bits.min(self.room() * 4 / 10)
         } else {
@@ -681,6 +802,69 @@ mod tests {
     }
 
     #[test]
+    fn persistent_motion_bursts_leave_time_for_a_delayed_encoder_to_respond() {
+        // Repeated half-second bursts at 3x the usual inter-frame size.
+        // The driver applies requests three inputs later.
+        let target = 6_000_000;
+        for fps in [30u64, 60] {
+            let mut cap = RateCap::new(true);
+            let mut pending = [target; 3];
+            let mut total = 0;
+            for i in 0..16 * fps {
+                let us = i * 1_000_000 / fps;
+                assert!(cap.allow(us, target), "{fps} fps at {us}");
+                let request = cap.ceiling(target);
+                let rate = std::mem::replace(&mut pending[i as usize % 3], request);
+                let key = i.is_multiple_of(2 * fps);
+                let delta = 1_350_000 / (2 * fps - 1);
+                let size = if key {
+                    150_000
+                } else if i % (4 * fps) < fps / 2 {
+                    3 * delta
+                } else {
+                    delta
+                };
+                let bytes = (size * u64::from(rate) + 3_000_000) / 6_000_000;
+                total += bytes * 8;
+                cap.sent(bytes as usize, key);
+            }
+            assert!((5_900_000..=6_100_000).contains(&(total / 16)));
+            assert!(cap.allow(17_000_000, target));
+            assert_eq!(cap.ceiling(target), target);
+        }
+    }
+
+    #[test]
+    fn short_batches_and_keys_cannot_trip_the_sustained_burst_response() {
+        let target = 6_000_000;
+        for local in [true, false] {
+            let mut cap = RateCap::new(!local);
+            assert!(cap.allow(0, target));
+            cap.sent(150_000, true);
+            assert!(cap.allow(16_667, target));
+            assert_eq!(cap.burst_ticks, 0);
+            for i in 2..=3 {
+                cap.sent(15_000, false);
+                cap.sent(15_000, false);
+                assert!(cap.allow(i * 16_667, target));
+                assert_eq!(cap.ceiling(target), target);
+            }
+            assert_eq!(cap.burst_ticks, if local { 0 } else { 2 });
+            cap.sent(14_000, false);
+            assert!(cap.allow(66_668, target));
+            assert_eq!(cap.burst_ticks, 0);
+            cap.sent(35_000, false);
+            assert!(cap.allow(83_335, target));
+            cap.sent(40_000, true);
+            assert_eq!(cap.burst_ticks, 0);
+            assert!(cap.allow(100_002, target));
+            cap.sent(35_000, false);
+            assert!(cap.allow(116_669, 5_800_000));
+            assert_eq!(cap.burst_ticks, 0);
+        }
+    }
+
+    #[test]
     fn a_local_keyframe_burst_has_room_but_sustained_excess_is_still_bounded() {
         let mut upload = RateCap::new(true);
         let mut local = RateCap::new(false);
@@ -741,8 +925,9 @@ fn rejected_rate_is_retried_without_hammering_the_driver() {
     assert_eq!(rate.delay, 250_000);
 }
 
-/// Congestion affects the shared format only. One reduction per second at
-/// most. All of its healthy outputs climb back together after five seconds.
+/// Congestion affects the shared format only. Keep cuts a second apart
+/// unless confirmed slow delivery threatens the half-second upload queue.
+/// All healthy outputs climb back together after five quiet seconds.
 pub struct Bandwidth {
     target: u32,
     network: u32,
@@ -762,13 +947,25 @@ impl Bandwidth {
         self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
+        self.update_measured(us, busy, hot, None)
+    }
+    fn update_measured(&mut self, us: u64, busy: bool, hot: bool, ceiling: Option<u32>) -> u32 {
         if busy {
             self.last_raise = us;
+            let interval = if ceiling.is_some() {
+                150_000
+            } else {
+                1_000_000
+            };
             if self
                 .last_cut
-                .is_none_or(|last| us.saturating_sub(last) >= 1_000_000)
+                .is_none_or(|last| us.saturating_sub(last) >= interval)
             {
-                self.network = (self.network * 4 / 5).max(self.target.min(450_000));
+                // Aim toward measured throughput, bounded to one or two
+                // ordinary 20% steps even on a very slow sample.
+                let next = self.network * 4 / 5;
+                let cut = ceiling.map_or(next, |bps| bps.clamp(next * 4 / 5, next));
+                self.network = cut.max(self.target.min(450_000));
                 self.last_cut = Some(us);
             }
         } else if us.saturating_sub(self.last_raise) >= 5_000_000 {
@@ -802,6 +999,187 @@ mod fanout_tests {
         let rx = output.add(stats.clone());
         (stats, rx)
     }
+
+    #[test]
+    fn a_growing_socket_can_report_the_slower_of_two_live_connections_once() {
+        let mut output = Fanout::new(6_000_000);
+        let (first, _rx1) = connect(&mut output);
+        let (second, _rx2) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        first.congested_bps.store(4_200_000, Relaxed);
+        second.congested_bps.store(4_600_000, Relaxed);
+        assert_eq!(output.update_upload(0, false, &mut budget).0, 4_200_000);
+        assert_eq!(
+            output.update_upload(300_000, false, &mut budget).0,
+            4_200_000
+        );
+        // A single outlier cannot take the whole stream down to 300 kbps.
+        second.congested_bps.store(300_000, Relaxed);
+        assert_eq!(
+            output.update_upload(550_000, false, &mut budget).0,
+            2_688_000
+        );
+        assert_eq!(
+            output.update_upload(5_550_000, false, &mut budget).0,
+            3_360_000
+        );
+    }
+
+    #[test]
+    fn only_a_fresh_direct_upload_can_lower_the_budget_to_a_measured_rate() {
+        let mut output = Fanout::new(6_000_000);
+        let (large, _rx1) = connect(&mut output);
+        let (failed, _rx2) = connect(&mut output);
+        let delayed = Arc::<Counters>::default();
+        let _delay = output.subscribe(delayed.clone(), 0, None, true);
+        output.sinks[0].delivery.settle_until = 750_000;
+        failed.failed.store(true, Relaxed);
+        delayed.live.store(true, Relaxed);
+        let mut budget = Bandwidth::new(6_000_000);
+        for stats in [&large, &failed, &delayed] {
+            stats.congested_bps.store(900_000, Relaxed);
+        }
+        assert_eq!(output.update_upload(0, false, &mut budget).0, 4_800_000);
+        large.congested_bps.store(900_000, Relaxed);
+        assert_eq!(
+            output.update_upload(500_000, false, &mut budget).0,
+            4_800_000
+        );
+        large.congested_bps.store(100_000, Relaxed);
+        assert_eq!(
+            output.update_upload(800_000, false, &mut budget).0,
+            4_800_000
+        );
+        large.congested_bps.store(3_900_000, Relaxed);
+        assert_eq!(
+            output.update_upload(900_000, false, &mut budget).0,
+            3_840_000
+        );
+    }
+
+    #[test]
+    fn a_slow_publisher_can_back_off_before_a_full_second_and_recovers_gradually() {
+        for fps in [30u64, 60] {
+            let mut output = Fanout::new(6_000_000);
+            let (fast, _first) = connect(&mut output);
+            let (slow, _second) = connect(&mut output);
+            let mut budget = Bandwidth::new(6_000_000);
+            for tick in 0..=fps * 7 / 10 {
+                let us = tick * 1_000_000 / fps;
+                fast.sent.store(us, Relaxed); // 8 Mbps
+                slow.sent.store(3_000_000 * us / 8_000_000, Relaxed);
+                slow.pressure.store(us >= 300_000, Relaxed);
+                fast.request_key.store(us == 300_000, Relaxed);
+                let (limit, request) = output.update_upload(us, false, &mut budget);
+                assert_eq!(request, us == 300_000);
+                if us < 300_000 {
+                    assert_eq!(limit, 6_000_000);
+                } else if us < 450_000 {
+                    assert_eq!(limit, 4_800_000);
+                }
+            }
+            assert_eq!(budget.upload_budget(), 3_072_000);
+            assert_eq!(
+                output.update_upload(5_699_999, false, &mut budget).0,
+                3_072_000
+            );
+            assert_eq!(
+                output.update_upload(5_700_000, false, &mut budget).0,
+                3_840_000
+            );
+            assert_eq!(
+                output.update_upload(10_700_000, true, &mut budget).0,
+                4_200_000
+            );
+            assert_eq!(budget.upload_budget(), 4_800_000);
+            assert_eq!(
+                output.update_upload(15_700_000, false, &mut budget).0,
+                6_000_000
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_current_sample_from_the_congested_socket_can_speed_up_cuts() {
+        for bps in [0u64, 100_000, 6_500_000] {
+            let mut output = Fanout::new(6_000_000);
+            let (blocked, _first) = connect(&mut output);
+            let (quiet, _second) = connect(&mut output);
+            let (offline, _third) = connect(&mut output);
+            let (failed, _fourth) = connect(&mut output);
+            let delay = Arc::<Counters>::default();
+            let _spool = output.subscribe(delay.clone(), 0, None, true);
+            let mut budget = Bandwidth::new(6_000_000);
+            for us in (0..=900_000).step_by(50_000) {
+                blocked.sent.store(bps * us / 8_000_000, Relaxed);
+                offline.live.store(us < 300_000, Relaxed);
+                failed.failed.store(us >= 300_000, Relaxed);
+                delay.live.store(true, Relaxed);
+                for stats in [&quiet, &offline, &failed, &delay] {
+                    stats.sent.store(2_000_000 * us / 8_000_000, Relaxed);
+                }
+                for stats in [&blocked, &offline, &failed, &delay] {
+                    stats.pressure.store(us >= 300_000, Relaxed);
+                }
+                output.update_upload(us, false, &mut budget);
+            }
+            assert_eq!(budget.upload_budget(), 4_800_000, "{bps}");
+        }
+    }
+
+    #[test]
+    fn a_slow_keyframe_cannot_trigger_a_second_cut_before_new_writes_are_measured() {
+        let mut output = Fanout::new(6_000_000);
+        let (stats, rx) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        output.send(Kind::Key, 0, 16_666, &vec![0; 260_000]);
+        let mut key = Some(rx.recv().unwrap());
+        for us in (0..=1_000_000).step_by(50_000) {
+            if us == 500_000 {
+                drop(key.take());
+                stats.sent.store(260_000, Relaxed);
+            } else if us > 500_000 {
+                stats.sent.fetch_add(18_750, Relaxed);
+            }
+            stats.pressure.store(us >= 400_000, Relaxed);
+            let (limit, _) = output.update_upload(us, false, &mut budget);
+            if (400_000..850_000).contains(&us) {
+                assert_eq!(limit, 4_800_000);
+            } else if us == 850_000 {
+                assert_eq!(limit, 3_840_000);
+            }
+        }
+    }
+
+    #[test]
+    fn interruptions_and_reconnects_clear_delivery_history() {
+        let mut output = Fanout::new(6_000_000);
+        let (stats, _rx) = connect(&mut output);
+        let mut budget = Bandwidth::new(6_000_000);
+        for us in [
+            0, 150_000, 300_000, 500_000, 550_000, 600_000, 650_000, 700_000,
+        ] {
+            stats.live.store(us != 550_000, Relaxed);
+            stats.pressure.store(us >= 300_000, Relaxed);
+            stats.sent.store(us / 4, Relaxed);
+            output.update_upload(us, false, &mut budget);
+        }
+        assert_eq!(budget.upload_budget(), 4_800_000);
+        stats.pressure.store(true, Relaxed);
+        stats.sent.store(750_000 / 4, Relaxed);
+        assert_eq!(
+            output.update_upload(750_000, false, &mut budget).0,
+            3_840_000
+        );
+        let mut d = Delivery::default();
+        assert!(!d.falling_behind(0, 0, true, 6_000_000));
+        assert!(!d.falling_behind(50_000, 12_500, true, 6_000_000));
+        assert!(!d.falling_behind(100_000, 25_000, true, 6_000_000));
+        assert!(d.falling_behind(150_000, 37_500, true, 6_000_000));
+        assert!(!d.falling_behind(200_000, 0, true, 6_000_000));
+        assert!(!d.falling_behind(210_000, 100, true, 6_000_000));
+    }
+
     #[test]
     fn twitch_keyframe_burst_preserves_motion_and_both_audio_tracks() {
         let mut output = Fanout::new(6_000_000);
@@ -848,14 +1226,16 @@ mod fanout_tests {
                     let stats = Arc::<Counters>::default();
                     stats.live.store(true, Relaxed);
                     let rx = out.add_routed(stats.clone(), 0, Some(1));
-                    let mut pending = std::collections::VecDeque::new();
+                    let mut pending = std::collections::VecDeque::<(u64, Packet)>::new();
+                    let mut budget = Bandwidth::new(6_000_000);
                     let mut due = 0u64;
                     let mut audio = 0u64;
                     let mut cut = None;
                     for i in 0..10 * fps {
                         let us = i * 1_000_000 / fps;
                         while pending.front().is_some_and(|&(end, _)| end <= us) {
-                            pending.pop_front();
+                            let (_, packet) = pending.pop_front().unwrap();
+                            stats.sent.fetch_add(packet.data.len() as u64, Relaxed);
                         }
                         let duration = (1_000_000 / fps) as u32;
                         if i % (2 * fps) == 0 {
@@ -875,7 +1255,7 @@ mod fanout_tests {
                                 + ((p.data.len() + 17) as u64 * 8_000_000).div_ceil(link);
                             pending.push_back((due, p));
                         }
-                        if out.feedback().0 {
+                        if out.update_upload(us, false, &mut budget).0 < 6_000_000 {
                             cut.get_or_insert(us);
                         }
                     }

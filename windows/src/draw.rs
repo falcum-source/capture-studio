@@ -1,5 +1,6 @@
 //! CPU rasterisation for editor controls, level meters and static artwork.
 //! Capture textures never enter this module. No render loop or GPU context.
+mod masks;
 mod meters;
 use crate::studio::{Appearance, ACCENTS};
 use ab_glyph::{point, Font, FontArc, ScaleFont};
@@ -91,6 +92,7 @@ fn system_fonts() -> Option<&'static [ab_glyph::FontArc; 2]> {
 }
 
 pub struct Canvas {
+    masks: masks::Masks,
     meters: [meters::Strip; 2 + crate::sound::routing::MAX_APPS],
     pub pixels: Pixmap,
     pub scale: f32,
@@ -101,12 +103,12 @@ pub struct Canvas {
 
 // Keep wrapping and rasterisation in agreement for mixed-script messages.
 fn glyphs<'a>(
-    font: &'a FontArc,
+    font: &'static FontArc,
     text: &'a str,
     size: f32,
     chat: bool,
-) -> impl Iterator<Item = (ab_glyph::PxScaleFont<&'a FontArc>, ab_glyph::GlyphId)> {
-    let scaled = move |face: &'a FontArc| {
+) -> impl Iterator<Item = (ab_glyph::PxScaleFont<&'static FontArc>, ab_glyph::GlyphId)> + 'a {
+    let scaled = move |face: &'static FontArc| {
         face.as_scaled(size * face.height_unscaled() / face.units_per_em().unwrap())
     };
     let primary = scaled(font);
@@ -127,6 +129,7 @@ fn glyphs<'a>(
 impl Canvas {
     pub fn new(w: u32, h: u32, scale: f32) -> Self {
         Self {
+            masks: Default::default(),
             meters: Default::default(),
             pixels: Pixmap::new(w, h).unwrap(),
             scale,
@@ -207,6 +210,57 @@ impl Canvas {
     pub fn fill(&mut self, r: Rect, c: Ink) {
         self.tint(r, c, 255);
     }
+
+    // Large panels and dialog dimmers often cover whole pixel rows. Keep
+    // fractional edges, negative coordinates and hairlines on the original
+    // rasterizer, which has its own rounding rules for those cases.
+    fn aligned(&mut self, edges: [f32; 4], ink: Color, replace: bool) -> bool {
+        let edges = edges.map(|v| v * self.scale);
+        if edges[0] >= edges[2]
+            || edges[1] >= edges[3]
+            || !edges.iter().all(|v| *v >= 0. && v.fract() == 0.)
+        {
+            return false;
+        }
+        let [left, top, right, bottom] = edges.map(|v| v as usize);
+        let width = self.pixels.width() as usize;
+        let right = right.min(width);
+        let bottom = bottom.min(self.pixels.height() as usize);
+        if left >= right || top >= bottom {
+            return true;
+        }
+        let src = ink.premultiply().to_color_u8();
+        if replace || src.alpha() == 255 {
+            for row in self.pixels.pixels_mut()[top * width..bottom * width].chunks_exact_mut(width)
+            {
+                row[left..right].fill(src);
+            }
+        } else {
+            // Match tiny-skia's low-precision source-over rounding for
+            // all four premultiplied components, including transparent video.
+            let rgba = [src.red(), src.green(), src.blue(), src.alpha()];
+            let inv = 255 - u16::from(src.alpha());
+            // Work in groups of four pixels so the channel arithmetic
+            // can be vectorized. The last row fragment uses the same rule.
+            let blend = |channels: &mut [u8]| {
+                for (i, dst) in channels.iter_mut().enumerate() {
+                    *dst = rgba[i % 4] + ((u16::from(*dst) * inv + 255) >> 8) as u8;
+                }
+            };
+            let stride = width * 4;
+            for row in
+                self.pixels.data_mut()[top * stride..bottom * stride].chunks_exact_mut(stride)
+            {
+                let (groups, tail) = row[left * 4..right * 4].as_chunks_mut::<16>();
+                for pixels in groups {
+                    blend(pixels);
+                }
+                blend(tail);
+            }
+        }
+        true
+    }
+
     pub fn tint(&mut self, r: Rect, c: Ink, a: u8) {
         if let Some(area) =
             tiny_skia::Rect::from_ltrb(r.x.round(), r.y.round(), r.r().round(), r.b().round())
@@ -214,6 +268,13 @@ impl Canvas {
             let mut paint = Paint::default();
             let mut ink = colour(self.ink(c));
             ink.set_alpha(a as f32 / 255.);
+            if self.aligned(
+                [area.left(), area.top(), area.right(), area.bottom()],
+                ink,
+                false,
+            ) {
+                return;
+            }
             paint.set_color(ink);
             paint.anti_alias = false;
             self.pixels.fill_rect(area, &paint, self.transform(), None);
@@ -247,12 +308,17 @@ impl Canvas {
         self.round_alpha(r, c, radius, 255, false);
     }
     pub fn round_alpha(&mut self, r: Rect, c: Ink, radius: f32, alpha: u8, replace: bool) {
+        let mut ink = colour(self.ink(c));
+        ink.set_alpha(alpha as f32 / 255.);
+        if (radius == 0. || !self.style.rounded_controls)
+            && self.aligned([r.x, r.y, r.r(), r.b()], ink, replace)
+        {
+            return;
+        }
         let Some(p) = self.shape(r, radius) else {
             return;
         };
         let mut paint = Paint::default();
-        let mut ink = colour(self.ink(c));
-        ink.set_alpha(alpha as f32 / 255.);
         paint.set_color(ink);
         if replace {
             paint.blend_mode = tiny_skia::BlendMode::Source;
@@ -354,7 +420,7 @@ impl Canvas {
         };
         self.pixels.fill_rect(area, &paint, self.transform(), None);
     }
-    fn font(&self, bold: bool) -> &FontArc {
+    fn font(&self, bold: bool) -> &'static FontArc {
         if self.style.font == 2 {
             if let Some(fonts) = system_fonts() {
                 return &fonts[bold as usize];
@@ -407,7 +473,7 @@ impl Canvas {
         ink: impl Fn(f32, f32) -> Ink,
         clip: Rect,
     ) {
-        let font = self.font(bold).clone();
+        let font = self.font(bold);
         let mut pos = point(
             (x * self.scale).round(),
             ((y + size * 0.36) * self.scale).round(),
@@ -417,26 +483,44 @@ impl Canvas {
         let dst = self.pixels.data_mut();
         let origin = (pos.x, y * self.scale);
         let em = size * self.scale;
-        for (f, id) in glyphs(&font, text, em, self.chat_type) {
+        for (f, id) in glyphs(font, text, em, self.chat_type) {
             let glyph = id.with_scale_and_position(f.scale(), pos);
             pos.x += f.h_advance(id);
-            if let Some(outline) = f.outline_glyph(glyph) {
+            let mut blend = |x: i32, y: i32, a: u32| {
+                let index = ((y * w + x) * 4) as usize;
+                let pixel = &mut dst[index..index + 4];
+                let c = ink((x as f32 - origin.0) / em, (y as f32 - origin.1) / em);
+                let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                if a == 255 {
+                    pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                    return;
+                }
+                for k in 0..3 {
+                    pixel[k] =
+                        ((pixel[k] as u32 * (255 - a) + rgb[k] as u32 * a + 127) / 255) as u8;
+                }
+                pixel[3] = (a + (pixel[3] as u32 * (255 - a) + 127) / 255) as u8;
+            };
+            if let Some(mask) = self.masks.get(f.font, &glyph) {
+                mask.paint(&glyph, [left, top, right, bottom], blend);
+            } else if let Some(outline) = f.outline_glyph(glyph) {
                 let bounds = outline.px_bounds();
+                if (bounds.max.x as i32) <= left
+                    || (bounds.max.y as i32) <= top
+                    || bounds.min.x as i32 >= right
+                    || bounds.min.y as i32 >= bottom
+                {
+                    continue;
+                }
                 outline.draw(|gx, gy, coverage| {
                     let x = gx as i32 + bounds.min.x as i32;
                     let y = gy as i32 + bounds.min.y as i32;
-                    if x < left || y < top || x >= right || y >= bottom {
-                        return;
+                    if x >= left && y >= top && x < right && y < bottom {
+                        let a = (coverage * 255. + 0.5).clamp(0., 255.) as u32;
+                        if a != 0 {
+                            blend(x, y, a);
+                        }
                     }
-                    let i = ((y * w + x) * 4) as usize;
-                    let a = (coverage * 255. + 0.5).clamp(0., 255.) as u32;
-                    let c = ink((x as f32 - origin.0) / em, (y as f32 - origin.1) / em);
-                    let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-                    for k in 0..3 {
-                        dst[i + k] =
-                            ((dst[i + k] as u32 * (255 - a) + rgb[k] as u32 * a + 127) / 255) as u8;
-                    }
-                    dst[i + 3] = (a + (dst[i + 3] as u32 * (255 - a) + 127) / 255) as u8;
                 });
             }
         }
@@ -963,5 +1047,75 @@ impl Canvas {
             }
         }
         self.path(p, c, stroke);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_blending_matches_the_rasterizer_for_every_alpha_pair() {
+        let mut canvas = Canvas::new(256, 2, 1.);
+        let mut ramp = canvas.pixels.clone();
+        for x in 0..=255u8 {
+            ramp.pixels_mut()[x as usize] =
+                tiny_skia::PremultipliedColorU8::from_rgba(x, x / 2, 0, x).unwrap();
+            ramp.pixels_mut()[256 + x as usize] =
+                tiny_skia::PremultipliedColorU8::from_rgba(255 - x, x, 255, 255).unwrap();
+        }
+        let rect = tiny_skia::Rect::from_xywh(0., 0., 256., 2.).unwrap();
+        for a in 0..=255 {
+            canvas.pixels.clone_from(&ramp);
+            canvas.tint(canvas.bounds(), 0x8123db, a);
+            let mut reference = ramp.clone();
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(0x81, 0x23, 0xdb, a);
+            paint.anti_alias = false;
+            reference.fill_rect(rect, &paint, Transform::identity(), None);
+            assert!(canvas.pixels.data() == reference.data(), "alpha {a}");
+        }
+    }
+
+    #[test]
+    fn square_panels_preserve_clipping_and_source_replacement_at_different_scales() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut canvas = Canvas::new(73, 52, scale);
+            canvas.clear(BASE);
+            let mut reference = canvas.pixels.clone();
+            for area in [
+                rect(4., 8., 28., 24.),
+                rect(3., 1., 1., 2.),
+                rect(3., 5., 2., 1.),
+                rect(5., 9., 3., 8.),
+                rect(1., 8., 5., 4.),
+                rect(3., 4., 6., 4.),
+                rect(9., 5., 7., 8.),
+                rect(70., 16., 8., 8.),
+                rect(16., 12., 80., 40.),
+                rect(-4., -8., 20., 16.),
+                rect(2.5, 3.25, 14., 32.),
+            ] {
+                for (alpha, replace) in [(255, false), (165, false), (120, true), (0, true)] {
+                    canvas.round_alpha(area, 0x030407, 0., alpha, replace);
+                    let mut paint = Paint::default();
+                    paint.set_color_rgba8(3, 4, 7, alpha);
+                    if replace {
+                        paint.blend_mode = tiny_skia::BlendMode::Source;
+                    }
+                    reference.fill_path(
+                        &canvas.shape(area, 0.).unwrap(),
+                        &paint,
+                        FillRule::Winding,
+                        canvas.transform(),
+                        None,
+                    );
+                    assert!(
+                        canvas.pixels.data() == reference.data(),
+                        "{scale} {area:?} {alpha}"
+                    );
+                }
+            }
+        }
     }
 }

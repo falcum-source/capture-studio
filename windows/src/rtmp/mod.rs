@@ -1,5 +1,6 @@
 //! Outbound RTMP/RTMPS. H.264 + AAC uses legacy FLV tags. YouTube can
 //! additionally publish AV1 and HEVC with Enhanced RTMP video headers.
+mod backlog;
 mod delay;
 mod failure;
 mod wire;
@@ -17,7 +18,7 @@ use crate::{
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -28,7 +29,8 @@ use wire::{invalid, Reply, Socket, Wire};
 struct Transport<'a> {
     tcp: TcpStream,
     stop: &'a AtomicBool,
-    published: &'a AtomicBool,
+    stats: &'a Counters,
+    backlog: backlog::SocketQueue,
     deadline: Instant,
 }
 
@@ -37,7 +39,7 @@ impl Transport<'_> {
         if self.stop.load(Relaxed) {
             return Err(ErrorKind::ConnectionAborted.into());
         }
-        if !self.published.load(Relaxed) && Instant::now() >= self.deadline {
+        if !self.stats.live.load(Relaxed) && Instant::now() >= self.deadline {
             return Err(ErrorKind::TimedOut.into());
         }
         Ok(())
@@ -64,10 +66,12 @@ impl Read for Transport<'_> {
 impl Write for Transport<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         // A live session still sends FCUnpublish and deleteStream on stop.
-        if !self.published.load(Relaxed) {
+        if !self.stats.live.load(Relaxed) {
             self.check()?;
         }
-        self.tcp.write(data)
+        let sent = self.tcp.write(data)?;
+        self.backlog.written(&self.tcp, sent, self.stats);
+        Ok(sent)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -77,6 +81,26 @@ impl Write for Transport<'_> {
 impl Socket for Transport<'_> {
     fn readable(&self) -> io::Result<bool> {
         self.tcp.readable()
+    }
+
+    fn finish(&mut self) {
+        // An unread acknowledgement at close can reset TCP and discard
+        // the last video packets. Send FIN after deleteStream, then drain
+        // replies briefly. Bypass the live reader's longer retry loop.
+        if self.tcp.shutdown(Shutdown::Write).is_err() {
+            return;
+        }
+        let end = Instant::now() + Duration::from_millis(300);
+        let mut reply = [0; 2048];
+        for _ in 0..32 {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.tcp.set_read_timeout(Some(left)).is_err() {
+                break;
+            }
+            if !matches!(self.tcp.read(&mut reply), Ok(1..)) {
+                break;
+            }
+        }
     }
 }
 
@@ -218,7 +242,8 @@ impl Endpoint {
         let sock = Transport {
             tcp: self.socket(stop, attempt)?,
             stop,
-            published: &stats.live,
+            stats,
+            backlog: backlog::SocketQueue::new(q.bitrate),
             deadline: Instant::now() + Duration::from_secs(12),
         };
         if self.tls {
@@ -542,13 +567,65 @@ fn send_media<S: Socket>(
     let mut end = Amf::command("deleteStream", 6);
     end.null();
     end.number(id as f64);
-    let _ = end.send(&mut wire, 0);
+    if end.send(&mut wire, 0).is_ok() {
+        wire.finish();
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_drains_final_acknowledgements_even_after_stop() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let stats = Counters::default();
+        stats.live.store(true, Relaxed);
+        let mut transport = Transport {
+            tcp,
+            stop: &AtomicBool::new(true),
+            stats: &stats,
+            backlog: backlog::SocketQueue::new(6_000_000),
+            deadline: Instant::now(),
+        };
+        transport.write_all(b"last media").unwrap();
+        peer.write_all(b"acknowledged").unwrap();
+        peer.shutdown(Shutdown::Write).unwrap();
+        transport.finish();
+        let mut delivered = Vec::new();
+        peer.read_to_end(&mut delivered).unwrap();
+        assert_eq!(delivered, b"last media");
+        assert_eq!(transport.tcp.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_silent_server_cannot_keep_a_finished_output_open() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut transport = Transport {
+                    tcp,
+                    stop: &AtomicBool::new(false),
+                    stats: &Counters::default(),
+                    backlog: backlog::SocketQueue::new(6_000_000),
+                    deadline: Instant::now(),
+                };
+                transport.finish();
+                let _ = done.send(());
+            });
+            let result = finished.recv_timeout(Duration::from_secs(2));
+            drop(peer);
+            result.unwrap();
+        });
+    }
+
     #[test]
     fn stop_interrupts_silent_rtmp_and_tls_peers() {
         use std::{net::TcpListener, thread};

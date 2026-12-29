@@ -402,18 +402,17 @@ impl Video {
         }
         let now = time.us;
         let mode = self.tuning.mode(now, self.streaming, hot);
-        self.enc.set_quality(mode);
+        self.enc.set_quality(now, mode);
         self.dirty |= self.gpu.set_detail(mode == StreamMode::Detail);
         // Async drivers can signal input credit while other outputs or the
         // desktop are being polled. Recheck once, without waiting on the GPU.
         if self.events.is_some() && self.need == 0 {
             self.pump()?;
         }
-        let (busy, request_key) = self.sinks.feedback();
+        let (limit, request_key) = self.sinks.update_upload(now, hot, &mut self.rate);
         if request_key {
             self.keys.request();
         }
-        let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(self.q.bitrate);
         self.meter
