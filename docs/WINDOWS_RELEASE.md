@@ -2,9 +2,9 @@
 
 - For slides, code or desktop sharing, open **Settings → Multistream → Edit** beside Twitch and choose **Sharp text**. It uses 1080p30 on Normal and Strong PCs, or 720p30 on Potato, at 6 Mbps. Choose **Fast motion** for games. Save settings before starting the next stream.
 - YouTube now offers a bitrate for each supported resolution, frame rate and codec. Choose **Use … Mbps** to apply it. Your manual rates, keys, audio tracks and delay stay in place when you update.
-- Large keyframes can clear a healthy upload without an unnecessary bitrate cut. Moving a source no longer forces an extra keyframe. The sender combines ready packets without waiting for another frame.
+- Large keyframes can clear a healthy upload without an unnecessary bitrate cut. Small, sustained encoder overruns get a gentler correction before frames are skipped. Moving a source no longer forces an extra keyframe. The sender combines ready packets without waiting for another frame.
 - Compatible hardware can spend more time on motion detail. Strong PCs using one encoder can also filter downscaled desktop captures for clearer edges. Capture backs off this extra work during heat or repeated delays.
-- Preview updates just the changing chat and alert areas. Small changes to a captured desktop can use partial GPU copies. The mixer skips unnecessary work on silent tracks.
+- Chat and alerts update independently in preview and on stream. Small changes to a captured desktop can use partial GPU copies. The mixer skips silent tracks and handles multiple sources with less CPU work.
 - **Performance → Save text report** now separates the measured video rate, target, upload budget and bitrate requested from each encoder.
 
 ### Also included from 0.1.67

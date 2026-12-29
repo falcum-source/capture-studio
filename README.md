@@ -386,6 +386,8 @@ Open **Performance** in the bottom bar during capture or after stopping. Choose 
 
 For each encoder, compare the **average** video rate with the **target** in your profile. Static scenes may use fewer bits. A lower **video upload budget** indicates a slow connection. Heat and bitrate bursts can further reduce the rate **requested from the driver**. Some drivers decline live adjustments, which the report counts separately.
 
+When an encoder runs slightly above target for several seconds, Capture Studio can request a 10% reduction before a larger cut or a skipped frame becomes necessary. It restores the requested rate as the excess drains. A large keyframe that clears normally can keep its full bitrate.
+
 On compatible hardware, Capture Studio asks the encoder to spend more time on motion detail. When a Strong PC is running a single encoder, it can also use high-quality cubic filtering for an uncropped desktop that fills most of the canvas and needs downscaling. The filter works on retained DXGI display captures. Matching streams, recording and replay can share this work. Heat or repeated stalls suspend the extra processing.
 
 CPU shows Capture Studio’s share of the whole PC. Memory is its working set. Thermal zone is the hottest reading Windows provides. The video rate counts matching encodes once. Each active upload shows its own audio and video rate. Drops appear separately at the encoder, disk and each stream, because different outputs can lose the same frame. The display pauses when the app is in the background. After returning, the rate covers the interval since the last visible sample. For a useful comparison, save one report while playing at the default quality and one with fewer distinct formats.

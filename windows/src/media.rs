@@ -498,6 +498,8 @@ pub struct RateCap {
     last: u64,
     step: usize,
     stepped: u64,
+    last_low: u64,
+    trimming: bool,
     limit: u32,
     local: bool,
 }
@@ -513,6 +515,7 @@ impl RateCap {
     }
 
     pub fn allow(&mut self, now_us: u64, limit: u32) -> bool {
+        let changed = self.limit != limit;
         self.limit = limit;
         let drained = now_us.saturating_sub(self.last).min(60_000_000) * limit as u64 / 1_000_000;
         self.last = now_us;
@@ -535,6 +538,19 @@ impl RateCap {
         } else if percent < 25 {
             self.step = 0;
         }
+        // A driver running a few percent high can build up real debt over
+        // several GOPs, even if every keyframe qualifies for a discount.
+        // Ease it down before either a 30% cut or a missed frame. Wait for
+        // sustained occupancy so an isolated keyframe can drain normally.
+        if changed || self.step != 0 || self.level * 100 < room * 15 {
+            self.last_low = now_us;
+            self.trimming = false;
+        } else if !self.local
+            && self.level * 100 >= room * 35
+            && now_us.saturating_sub(self.last_low) >= 1_500_000
+        {
+            self.trimming = true;
+        }
         self.level <= room
     }
     fn room(&self) -> u64 {
@@ -553,8 +569,12 @@ impl RateCap {
     pub fn ceiling(&self, target: u32) -> u32 {
         // Network and thermal limits already constrain admission. Apply
         // the tighter correction once, against the original encoder target.
-        self.limit
-            .min((target as u64 * [100, 70, 50, 35, 25, 15][self.step] / 100) as u32)
+        let percent = if self.trimming {
+            90
+        } else {
+            [100, 70, 50, 35, 25, 15][self.step]
+        };
+        self.limit.min((target as u64 * percent / 100) as u32)
     }
 }
 #[cfg(test)]
@@ -604,6 +624,60 @@ mod tests {
         assert!(c.ceiling(4_000_000) < 4_000_000);
         assert!(c.allow(2000000, 4_000_000));
         assert_eq!(c.ceiling(4_000_000), 4_000_000);
+    }
+
+    #[test]
+    fn a_gradual_overrun_with_large_keys_uses_a_small_correction_without_skips() {
+        // Model a driver that follows a bitrate request after three frames.
+        // The large key at the start of each two-second GOP is legitimate.
+        let target = 6_000_000;
+        for fps in [30u64, 60] {
+            for excess in [0, 3, 5] {
+                let mut cap = RateCap::new(true);
+                let mut delayed = [target; 3];
+                let mut minimum = target;
+                let mut total = 0;
+                for i in 0..32 * fps {
+                    let tick = i * 1_000_000 / fps;
+                    assert!(cap.allow(tick, target), "{fps} fps, +{excess}% at {tick}");
+                    let request = cap.ceiling(target);
+                    minimum = minimum.min(request);
+                    let rate = std::mem::replace(&mut delayed[i as usize % 3], request);
+                    let key = i.is_multiple_of(2 * fps);
+                    let size = if key {
+                        300_000
+                    } else {
+                        (1_500_000 * (100 + excess) / 100 - 300_000) / (2 * fps - 1)
+                    };
+                    let bytes =
+                        (size * u64::from(rate) + u64::from(target) / 2) / u64::from(target);
+                    cap.sent(bytes as usize, key);
+                    total += bytes * 8;
+                }
+                assert_eq!(minimum, if excess == 0 { target } else { 5_400_000 });
+                assert!((5_900_000..=6_100_000).contains(&(total / 32)));
+                assert!(cap.allow(34_000_000, target));
+                assert_eq!(cap.ceiling(target), target);
+            }
+        }
+    }
+
+    #[test]
+    fn gradual_feedback_leaves_the_emergency_cap_and_local_recordings_intact() {
+        let target = 6_000_000;
+        let mut upload = RateCap::new(true);
+        let mut local = RateCap::new(false);
+        for cap in [&mut upload, &mut local] {
+            for i in 0..=180 {
+                assert!(cap.allow(i * 1_000_000 / 60, target));
+                cap.sent(13_500, false);
+            }
+        }
+        assert_eq!(local.ceiling(target), target);
+        assert_eq!(upload.ceiling(target), 5_400_000);
+        upload.sent(400_000, false);
+        assert!(!upload.allow(3_016_667, target));
+        assert!(upload.ceiling(target) <= 2_100_000);
     }
 
     #[test]
