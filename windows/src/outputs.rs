@@ -1,7 +1,7 @@
 //! Settings are independent of credentials and the lifetime of an encoder.
 use crate::codec::Codec;
 use crate::sound::routing::TRACKS;
-use crate::studio::{Quality, Studio, SITES};
+use crate::studio::{Quality, Studio, SITES, TIKTOK};
 use serde::{Deserialize, Serialize};
 
 pub const SLOTS: usize = 3;
@@ -9,6 +9,11 @@ pub const RECORDING: usize = SLOTS;
 pub const MAX_FILES: usize = SLOTS + 1;
 pub const MAX_DELAY_SECONDS: u32 = 600;
 pub const RESOLUTIONS: [u32; 4] = [720, 936, 1080, 1440];
+
+// Capture Studio's conservative video limits for these two presets.
+pub fn limited_profile(site: usize) -> bool {
+    matches!(site, 1 | TIKTOK)
+}
 
 /// High-motion 1440p60 presets. Keep saved manual rates and custom server
 /// budgets intact. Network presets are applied only on explicit selection.
@@ -70,6 +75,8 @@ impl Profile {
             (0, 1) => (1080, 30, 8000),
             (0, _) => (1440, 60, recommended_1440_kbps(0, Codec::H264)),
             (_, 0) => (720, 30, 2500),
+            // Keep TikTok light even when a game or a second canvas uses the GPU.
+            (TIKTOK, _) => (720, 30, 3000),
             (_, 1) => (1080, 30, 6000),
             (1, _) => {
                 return Self {
@@ -97,10 +104,12 @@ impl Profile {
         if !RESOLUTIONS.contains(&self.lines) {
             self.lines = 720;
         }
-        if site == 1 {
+        if limited_profile(site) {
             self.lines = self.lines.min(1080);
         }
-        self.kbps = self.kbps.clamp(500, if site == 1 { 6000 } else { 50000 });
+        self.kbps = self
+            .kbps
+            .clamp(500, if limited_profile(site) { 6000 } else { 50000 });
         if self.fps != 60 {
             self.fps = 30;
         }
@@ -150,6 +159,20 @@ pub struct Destination {
     pub vod: Option<usize>,
 }
 impl Destination {
+    pub fn needs_server(&self) -> bool {
+        matches!(self.site, 3 | TIKTOK)
+    }
+
+    /// Only write this blob to Credential Manager. A user-entered address
+    /// must match exactly before the publisher can reuse the saved key.
+    pub fn credential_blob(&self, key: &str) -> Vec<u8> {
+        if self.needs_server() {
+            format!("{}\n{key}", self.server).into_bytes()
+        } else {
+            key.as_bytes().to_vec()
+        }
+    }
+
     pub fn video_codec(&self) -> Codec {
         if self.site == 2 {
             self.codec
@@ -179,7 +202,7 @@ impl Destination {
         match self.site {
             1 => "rtmps://ingest.global-contribute.live-video.net/app",
             2 => "rtmps://a.rtmps.youtube.com:443/live2",
-            3 => &self.server,
+            _ if self.needs_server() => &self.server,
             _ => "",
         }
     }
@@ -383,7 +406,7 @@ impl Outputs {
             }
             d.vod = d.vod_track();
             d.profile.normalise(d.site, tier);
-            if d.site != 3 {
+            if !d.needs_server() {
                 d.server.clear();
             }
         }

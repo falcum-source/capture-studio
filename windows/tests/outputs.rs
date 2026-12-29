@@ -5,7 +5,7 @@ use capture_studio::{
     media::Counters,
     outputs::{recommended_1440_kbps, Group, Profile, RecordingSet},
     performance::{Encoder, Performance},
-    studio::Studio,
+    studio::{Studio, TIKTOK},
 };
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -374,6 +374,43 @@ fn upgrading_a_shared_twitch_encoder_does_not_open_an_extra_session() {
 }
 
 #[test]
+fn tiktok_defaults_keep_the_canvas_and_allow_one_encoder_for_other_outputs() {
+    use capture_studio::check::{check, Hardware};
+    for (tier, kbps) in [(0, 2500), (1, 3000), (2, 3000)] {
+        let mut doc = Studio::read("", || tier);
+        doc.outputs.streams[0].site = TIKTOK;
+        doc.outputs.streams[0].profile.vertical = true;
+        doc.normalise();
+        let p = doc.outputs.streams[0].profile;
+        assert_eq!((p.lines, p.fps, p.kbps), (720, 30, kbps));
+        assert!(p.vertical && p.automatic && doc.vertical);
+        assert_eq!(doc.outputs.summary(), "TikTok LIVE");
+        assert_eq!(Mode::outputs(&doc, true, true).unwrap().groups().len(), 1);
+    }
+    let mut doc = youtube();
+    doc.outputs.streams[1].site = TIKTOK;
+    doc.outputs.streams[2].site = 1;
+    doc.normalise();
+    let gpu = Hardware {
+        ram_mb: 16384,
+        cores: 8,
+        vram_mb: 8192,
+        encoder: "Hardware".into(),
+        ..Default::default()
+    };
+    let candidate = check(gpu, &doc, |groups| groups.len() == 1)
+        .suggestion
+        .unwrap();
+    assert_eq!(candidate.tier, 2);
+    doc.outputs = candidate.outputs;
+    doc.normalise();
+    assert_eq!(doc.groups().len(), 1);
+    assert_eq!(doc.groups()[0].slots, [0, 1, 2]);
+    assert_eq!(doc.quality().fps, 30);
+    assert_eq!(doc.quality().bitrate, 3_000_000);
+}
+
+#[test]
 fn destination_form_scales_without_obscuring_video_or_credentials() {
     use capture_studio::{
         draw::Canvas,
@@ -388,7 +425,7 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
         (960, 512, 1.),
     ] {
         let mut canvas = Canvas::new(width, height, scale);
-        for site in [2, 3, 1] {
+        for site in [2, 3, TIKTOK, 1] {
             ui.open(Page::Profile(0));
             ui.action(Action::Site(site), "");
             ui.render(&mut canvas);
@@ -397,6 +434,7 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
                 Action::Site(1),
                 Action::Site(2),
                 Action::Site(3),
+                Action::Site(TIKTOK),
                 Action::Field(Field::Key),
                 Action::Field(Field::Bitrate),
                 Action::Field(Field::StreamDelay),
@@ -420,8 +458,18 @@ fn destination_form_scales_without_obscuring_video_or_credentials() {
             }
             assert_eq!(ui.area(Action::Codec(Codec::Av1)).is_some(), site == 2);
             assert_eq!(ui.area(Action::Codec(Codec::Hevc)).is_some(), site == 2);
-            assert_eq!(ui.area(Action::Field(Field::Server)).is_some(), site == 3);
-            assert_eq!(ui.area(Action::Resolution(1440)).is_some(), site != 1);
+            assert_eq!(
+                ui.area(Action::Field(Field::Server)).is_some(),
+                matches!(site, 3 | TIKTOK)
+            );
+            assert_eq!(
+                ui.area(Action::OpenTikTokLiveCenter).is_some(),
+                site == TIKTOK
+            );
+            assert_eq!(
+                ui.area(Action::Resolution(1440)).is_some(),
+                !matches!(site, 1 | TIKTOK)
+            );
             assert_eq!(ui.area(Action::TwitchMotion).is_some(), site == 1);
             let bounds = canvas.bounds();
             for hit in &ui.hits {

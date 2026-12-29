@@ -1405,7 +1405,11 @@ impl View<'_> {
                     let mut labels = vec!["Custom".to_owned()];
                     let mut values = vec![None];
                     for (i, d) in out.active() {
-                        let name = if d.site == 3 { "RTMP" } else { SITES[d.site] };
+                        let name = match d.site {
+                            3 => "RTMP",
+                            TIKTOK => "TikTok",
+                            _ => SITES[d.site],
+                        };
                         labels.push(format!("{} · {name}", i + 1));
                         values.push(Some(i));
                     }

@@ -213,6 +213,8 @@ pub enum Action {
     AppMute(usize),
     StreamCanvas(bool),
     AddOutput,
+    OpenTikTokLiveCenter,
+    TikTokHelp,
     ToggleOutput(usize),
     ConfirmRemoval(Option<usize>),
     RemoveOutput(usize),
@@ -275,6 +277,7 @@ pub enum Effect {
     Targets(SourceList),
     Target(usize),
     OpenBrowser,
+    OpenTikTokLiveCenter,
     PickBrowserFile,
     RefreshBrowser(usize),
     None,
@@ -457,6 +460,7 @@ pub struct Editor {
     pub error: bool,
     pub draft: Option<Studio>,
     pub stream_vertical: bool,
+    pub(crate) tiktok_help: bool,
     pub removing_output: Option<usize>,
     pub checking: bool,
     pub repairing: Option<u8>,
@@ -650,6 +654,7 @@ impl Editor {
             error: false,
             draft: None,
             stream_vertical: false,
+            tiktok_help: false,
             removing_output: None,
             checking: false,
             repairing: None,
@@ -925,6 +930,7 @@ impl Editor {
         true
     }
     pub fn open(&mut self, page: Page) {
+        self.tiktok_help = false;
         if self.page == Page::Browser && page != Page::Browser {
             self.browser = BrowserDraft::default();
         }
@@ -1018,7 +1024,7 @@ impl Editor {
             return Ok(());
         };
         let d = &mut doc.outputs.streams[slot];
-        let (limit, message) = if d.site == 1 {
+        let (limit, message) = if crate::outputs::limited_profile(d.site) {
             (6000, "Enter 500 to 6,000 kbps.")
         } else {
             (50000, "Enter 500 to 50,000 kbps.")
@@ -1796,6 +1802,19 @@ impl Editor {
             StreamCanvas(_) | AddOutput | ToggleOutput(_) | ConfirmRemoval(_) | RemoveOutput(_) => {
                 return Effect::None
             }
+            OpenTikTokLiveCenter | TikTokHelp => {
+                if !draft
+                    || self.live.is_some()
+                    || !matches!(self.page, Page::Profile(i @ 0..=2) if doc.outputs.streams[i].site == TIKTOK)
+                {
+                    return Effect::None;
+                }
+                if action == OpenTikTokLiveCenter {
+                    return Effect::OpenTikTokLiveCenter;
+                }
+                self.tiktok_help = !self.tiktok_help;
+                return Effect::Redraw;
+            }
             Site(i) => {
                 if let Page::Profile(slot @ 0..=2) = self.page {
                     let d = &mut doc.outputs.streams[slot];
@@ -1805,6 +1824,13 @@ impl Editor {
                             return Effect::Redraw;
                         };
                         d.key_id = Some(id);
+                        // Keep the lightweight video profile when following
+                        // the relay setup instructions into Custom RTMP.
+                        if self.tiktok_help && i == 3 {
+                            d.profile.automatic = false;
+                        }
+                        self.tiktok_help = false;
+                        d.server.clear();
                         d.site = i;
                     }
                 }

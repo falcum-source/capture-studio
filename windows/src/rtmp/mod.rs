@@ -624,8 +624,8 @@ mod tests {
     }
 }
 
-/// Resolve all credentials before opening any output. Custom keys are bound
-/// to the exact saved endpoint, so changing a server requires a new key.
+/// Resolve all credentials before opening any output. Bind keys to the
+/// exact saved endpoint so changing a server requires a new key.
 pub fn routes(
     doc: &crate::studio::Studio,
     mut read: impl FnMut(&str) -> Option<Vec<u8>>,
@@ -633,10 +633,18 @@ pub fn routes(
     let mut result: [Option<Endpoint>; crate::outputs::SLOTS] = Default::default();
     for (slot, d) in doc.outputs.active() {
         let n = slot + 1;
-        let bad = || format!("Enter a stream key for output {n} in Settings.");
+        let bad = || {
+            if d.site == crate::studio::TIKTOK {
+                format!(
+                    "Check the server URL and stream key from TikTok LIVE Center for output {n}."
+                )
+            } else {
+                format!("Enter a stream key for output {n} in Settings.")
+            }
+        };
         let mut bytes = read(&d.credential(slot)).ok_or_else(bad)?;
         let target = std::str::from_utf8(&bytes).ok().and_then(|s| {
-            let key = if d.site == 3 {
+            let key = if d.needs_server() {
                 let (bound, key) = s.split_once('\n')?;
                 if bound != d.server {
                     return None;

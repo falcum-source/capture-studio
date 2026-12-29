@@ -77,12 +77,7 @@ fn write(doc: &Studio) -> std::io::Result<()> {
 }
 
 unsafe fn save_key(slot: usize, doc: &Destination, key: &str) -> Result<()> {
-    // Bind custom credentials to their exact endpoint to avoid sending an old key to a new host.
-    let mut blob = if doc.site == 3 {
-        format!("{}\n{}", doc.server, key).into_bytes()
-    } else {
-        key.as_bytes().to_vec()
-    };
+    let mut blob = doc.credential_blob(key);
     crate::secrets::write(&doc.credential(slot), &mut blob)
 }
 
@@ -1526,7 +1521,7 @@ impl Window {
             .outputs
             .streams
             .iter()
-            .any(|d| d.site == 3 && (d.server.len() > 2048 || !valid_server(&d.server)))
+            .any(|d| d.needs_server() && (d.server.len() > 2048 || !valid_server(&d.server)))
         {
             self.ui.notice(
                 "Enter the server with its app path, for example rtmps://example.com/live.",
@@ -1882,6 +1877,20 @@ impl Window {
                 let _ = PostMessageW(self.h, BROWSER_PICK, WPARAM(0), LPARAM(0));
             }
             Effect::OpenBrowser => self.open_browser(&input),
+            Effect::OpenTikTokLiveCenter => {
+                let result = windows::Win32::UI::Shell::ShellExecuteW(
+                    self.h,
+                    w!("open"),
+                    w!("https://livecenter.tiktok.com/"),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+                if result.0 as usize <= 32 {
+                    self.ui
+                        .notice("Open livecenter.tiktok.com in your browser.", true);
+                }
+            }
             Effect::RefreshBrowser(id) => {
                 if let Some((_, Some(browser))) = self.sessions.get(&id) {
                     if browser.refresh().is_err() {

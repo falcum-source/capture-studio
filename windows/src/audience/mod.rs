@@ -482,7 +482,7 @@ pub fn simulcast(doc: &crate::studio::Studio) -> bool {
     doc.outputs.active().count() > 1
         && doc.outputs.active().any(|(_, dest)| {
             dest.site == 1
-                || (dest.site == 3
+                || (dest.needs_server()
                     && url::Url::parse(&dest.server).is_ok_and(|url| {
                         let Some(host) = url.host_str() else {
                             return false;
