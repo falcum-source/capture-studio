@@ -2371,6 +2371,20 @@ impl Window {
         }
         true
     }
+    unsafe fn finish_pointer_drag(&mut self) {
+        // The scroll position belongs to the view, not to the saved scene.
+        let scrolling = matches!(
+            self.ui.drag,
+            Some(Drag::Control {
+                action: Action::SourceScrollbar,
+                ..
+            })
+        );
+        if self.ui.finish_drag() && self.ui.draft.is_none() && !scrolling {
+            self.persist();
+        }
+    }
+
     unsafe fn cancel_drag(&mut self) {
         self.cancel_panel_drag();
         self.ui.pressed = None;
@@ -2378,8 +2392,8 @@ impl Window {
             self.ui.drag = None;
             let _ = KillTimer(self.h, SOURCE_SCROLL_TIMER);
             self.redraw();
-        } else if self.ui.finish_drag() && self.ui.draft.is_none() {
-            self.persist();
+        } else if self.ui.drag.is_some() {
+            self.finish_pointer_drag();
             self.redraw();
         }
     }
@@ -2478,10 +2492,7 @@ impl Window {
                     }
                 } else if self.ui.drag.is_some() {
                     self.ui.motion(x, y);
-                    self.ui.finish_drag();
-                    if self.ui.draft.is_none() {
-                        self.persist();
-                    }
+                    self.finish_pointer_drag();
                 }
                 if GetCapture() == hwnd {
                     let _ = ReleaseCapture();
