@@ -8,14 +8,7 @@ fn s(value: &Value) -> &str {
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| s(value).parse().ok())
 }
-fn super_payment(data: &Value) -> Option<Payment> {
-    let details = if data["superChat"].is_object() {
-        &data["superChat"]
-    } else if data["superSticker"].is_object() {
-        &data["superSticker"]
-    } else {
-        data
-    };
+fn super_payment(details: &Value) -> Option<Payment> {
     let mut code = s(&details["currency"]);
     if code.is_empty() {
         code = s(&details["currencyCode"]);
@@ -49,8 +42,8 @@ fn super_payment(data: &Value) -> Option<Payment> {
     Payment::youtube(code, amount)
 }
 
-fn who(value: &Value) -> String {
-    let n = plain(s(value), 60);
+fn who(value: &str) -> String {
+    let n = plain(value, 60);
     if n.is_empty() {
         "Someone".into()
     } else {
@@ -166,7 +159,7 @@ pub fn youtube(body: &Value, source: usize, history: bool) -> Page {
     for row in body["items"].as_array().into_iter().flatten().take(200) {
         let snippet = &row["snippet"];
         let author = &row["authorDetails"];
-        let name = who(&author["displayName"]);
+        let name = who(s(&author["displayName"]));
         let id = s(&row["id"]);
         let user = s(&author["channelId"]);
         let line = |alert: String, text: &str| {
@@ -328,7 +321,10 @@ pub fn twitch(msg: &Value) -> Option<Event> {
     let name = if e["is_anonymous"] == true {
         "Anonymous".into()
     } else {
-        who(&e["user_name"])
+        who(e["user_name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| s(&e["user_login"])))
     };
     let msg_id = s(&meta["message_id"]);
     let line = |alert: String, text: &str| {
@@ -341,7 +337,7 @@ pub fn twitch(msg: &Value) -> Option<Event> {
             0,
             s(&e["message_id"]),
             s(&e["chatter_user_id"]),
-            who(&e["chatter_user_name"]),
+            who(s(&e["chatter_user_name"])),
             String::new(),
             s(&e["message"]["text"]),
             true,
@@ -361,7 +357,7 @@ pub fn twitch(msg: &Value) -> Option<Event> {
             0,
             msg_id,
             s(&e["from_broadcaster_user_id"]),
-            who(&e["from_broadcaster_user_name"]),
+            who(s(&e["from_broadcaster_user_name"])),
             format!("raided with {} viewers", count("viewers")),
             "",
             true,
