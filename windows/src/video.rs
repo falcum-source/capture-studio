@@ -4,6 +4,7 @@ use crate::{
     gpu::Processor,
     hardware::Encoder,
     samples::{self, Output},
+    visual_stack::ChangedLayers,
 };
 use capture_studio::editor::Artwork;
 use capture_studio::{
@@ -378,14 +379,16 @@ impl Video {
         &mut self,
         tick: CaptureTick,
         tracks: &[crate::screen::Track<Option<crate::screen::Screen>>],
-        changed: bool,
+        changed: ChangedLayers,
         hot: bool,
         switch: Option<(&Switch, f32)>,
     ) -> Result<()> {
         if self.sinks.all_failed() {
             return Ok(());
         }
-        self.dirty |= changed || switch.is_some();
+        // Latch changes even on the intervening 60 Hz tick of a 30 fps
+        // encoder, or while the driver still holds every output surface.
+        self.dirty |= switch.is_some() || changed.affects(&self.layer);
         let fps = if hot { 30 } else { self.q.fps };
         let Some(time) = self.cadence.take(tick, fps) else {
             return Ok(());

@@ -1,5 +1,29 @@
 //! Layer ordering for DirectComposition preview and D3D11 video output.
 //! Keep both paths testable without a window or a screen capture.
+use capture_studio::{editor::Artwork, studio::MAX_LAYERS};
+
+/// One reader may supply several layers, but not every output uses them.
+/// A pending change remains on the encoder until it submits a fresh frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChangedLayers(u32);
+
+const _: () = assert!(MAX_LAYERS <= u32::BITS as usize);
+
+impl ChangedLayers {
+    pub fn mark(&mut self, layers: &[usize]) {
+        for &i in layers {
+            self.0 |= 1 << i;
+        }
+    }
+
+    pub fn affects(self, artwork: &[Artwork]) -> bool {
+        self.0 != 0
+            && artwork
+                .iter()
+                .any(|layer| matches!(layer, Artwork::Video(i, ..) if self.0 & (1 << i) != 0))
+    }
+}
+
 pub(crate) fn attach<V, E>(
     base: &V,
     foreground: Option<&V>,
@@ -68,6 +92,22 @@ pub(crate) fn passes(mut remaining: usize, limit: usize) -> impl Iterator<Item =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_only_invalidates_canvases_that_use_its_layers() {
+        use capture_studio::studio::Placement;
+        let video = |i| Artwork::Video(i, Placement::FIT, Default::default());
+        let wide = [video(0), video(3)];
+        let tall = [video(MAX_LAYERS - 1)];
+        let mut changes = ChangedLayers::default();
+        assert!(!changes.affects(&wide));
+        changes.mark(&[1, 3]);
+        assert!(changes.affects(&wide));
+        assert!(!changes.affects(&tall));
+        changes.mark(&[0, MAX_LAYERS - 1]);
+        assert!(changes.affects(&wide) && changes.affects(&tall));
+        assert!(!changes.affects(&[]));
+    }
 
     #[test]
     fn game_camera_and_chat_fit_a_two_input_processor_in_order() {

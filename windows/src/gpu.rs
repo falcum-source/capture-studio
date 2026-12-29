@@ -133,6 +133,7 @@ pub struct Processor {
     mirror: Option<ID3D11VideoContext1>,
     rotation: bool,
     orientations: [Orientation; MAX_INPUTS],
+    regions: [Option<(RECT, RECT)>; MAX_INPUTS],
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     cache: Vec<CachedView>,
@@ -258,6 +259,7 @@ impl Processor {
                     None
                 },
                 orientations: [Orientation::IDENTITY; MAX_INPUTS],
+                regions: [None; MAX_INPUTS],
                 vc,
                 saturation: enumerator
                     .GetVideoProcessorFilterRange(D3D11_VIDEO_PROCESSOR_FILTER_SATURATION)
@@ -552,10 +554,16 @@ impl Processor {
                 }
                 *previous = layer.orientation;
             }
-            self.vc
-                .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
-            self.vc
-                .VideoProcessorSetStreamDestRect(&self.processor, slot, true, Some(dest));
+            // Rectangles are persistent state on the processor, independent
+            // of the rotating textures and output surfaces.
+            let region = &mut self.regions[slot as usize];
+            if *region != Some((*src, *dest)) {
+                self.vc
+                    .VideoProcessorSetStreamSourceRect(&self.processor, slot, true, Some(src));
+                self.vc
+                    .VideoProcessorSetStreamDestRect(&self.processor, slot, true, Some(dest));
+                *region = Some((*src, *dest));
+            }
         }
     }
 
