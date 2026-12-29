@@ -3,6 +3,8 @@
 //! texture is shared across outputs. Screen pixels never leave the GPU.
 mod blur;
 mod detail;
+#[cfg(test)]
+mod test_device;
 use crate::{
     samples::Inputs,
     screen::{Screen, Track},
