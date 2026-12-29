@@ -731,14 +731,26 @@ fn loopback(
         let rx = outputs[group].add(counters.clone());
         let profile = groups[group].quality;
         let handle = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(400));
-            target.publish(profile, &rx, &stats, &AtomicBool::new(false))
+            // Connecting as a readiness probe would consume FFmpeg's only
+            // session. Retry the actual publisher while the server starts.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match target.publish(profile, &rx, &stats, &AtomicBool::new(false)) {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::ConnectionRefused
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(100))
+                    }
+                    result => break result,
+                }
+            }
         });
         sinks.push((counters, handle));
     }
     let start = Instant::now();
     for (p, h) in &sinks {
-        while !h.is_finished() && !p.live.load(Relaxed) && start.elapsed() < Duration::from_secs(8)
+        while !h.is_finished() && !p.live.load(Relaxed) && start.elapsed() < Duration::from_secs(25)
         {
             thread::sleep(Duration::from_millis(10));
         }

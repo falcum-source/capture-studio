@@ -37,9 +37,9 @@ impl View<'_> {
                 "offer sign-in for your account. That access stays in that app.",
             ),
             (
-                "Already connected through a relay?",
-                "If a relay can stream to your TikTok account, use its server and key.",
-                "Switching to Custom RTMP clears these fields and keeps your video settings.",
+                "Using Restream or another relay?",
+                "Link TikTok there first. Use the relay’s server URL and key.",
+                "Custom RTMP clears both fields and keeps your video settings.",
             ),
         ]
         .into_iter()
