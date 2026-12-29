@@ -1,6 +1,7 @@
 # Capture Studio 0.1.69 for Windows
 
-- Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
+- Choose **Virtual camera → Start horizontal** or **Start vertical**, then select **OBS Virtual Camera** in your video app. Install OBS Studio for Windows with its virtual camera driver first. OBS can stay closed.
+- The camera sends one layout at a time at 30 fps, even with preview off. Use **Camera on → Stop virtual camera** to keep an active stream or recording running. Choose a microphone in your video app.
 
 ### Also included from 0.1.68
 
