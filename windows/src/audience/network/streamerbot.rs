@@ -1,16 +1,16 @@
 //! Read-only client for Streamer.bot's local WebSocket server.
 //! https://docs.streamer.bot/api/websocket/guide/authentication
-use super::{read_socket, socket_config, value, Connection, Failure, Result, Shared, Worker};
+use super::{local_socket, read_socket, value, Connection, Failure, Result, Shared, Worker};
 use crate::audience::events::streamerbot::Feeds;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    net::{Ipv4Addr, TcpStream},
+    net::TcpStream,
     time::{Duration, Instant},
 };
-use tungstenite::{client::client_with_config, Message, WebSocket};
+use tungstenite::{Message, WebSocket};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StreamerBot {
@@ -144,20 +144,7 @@ fn subscribe(socket: &mut Socket, worker: &Worker, password: Option<&str>) -> Re
 }
 
 fn session(worker: &Worker, bot: &StreamerBot, password: Option<&str>) -> Result<()> {
-    let addr = (Ipv4Addr::LOCALHOST, bot.port).into();
-    let timeout = Duration::from_secs(3);
-    let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(|_| Failure::Network)?;
-    tcp.set_write_timeout(Some(timeout))
-        .map_err(|_| Failure::Network)?;
-    tcp.set_read_timeout(Some(timeout))
-        .map_err(|_| Failure::Network)?;
-    let url = format!("ws://{addr}{}", bot.endpoint);
-    let (mut socket, _) =
-        client_with_config(url, tcp, Some(socket_config())).map_err(|_| Failure::Invalid)?;
-    socket
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .map_err(|_| Failure::Network)?;
+    let mut socket = local_socket(bot.port, &bot.endpoint)?;
     let mut feeds = subscribe(&mut socket, worker, password)?;
     send(
         &mut socket,

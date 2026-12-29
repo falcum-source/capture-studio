@@ -161,7 +161,11 @@ impl<'a> Layout<'a> {
         let mut rows = vec![];
         let twitch = l.source == 0;
         if s.indicator != 0 {
-            let colour = if twitch { 0x9146ff } else { 0xff3345 };
+            let colour = match l.source {
+                0 => 0x9146ff,
+                crate::audience::TIKTOK_CHAT => 0x25f4ee,
+                _ => 0xff3345,
+            };
             let icon = (s.indicator == 1).then_some(if twitch { Icon::Chat } else { Icon::Stream });
             row.push(
                 Item::Badge(colour, icon),

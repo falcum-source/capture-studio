@@ -20,7 +20,7 @@ pub(super) const SERVICES: [(usize, &str, &str); 4] = [
 ];
 
 impl View<'_> {
-    fn service_icon(&mut self, x: f32, y: f32, site: usize, size: f32) {
+    pub(super) fn service_icon(&mut self, x: f32, y: f32, site: usize, size: f32) {
         let half = size / 2.;
         let brand = match site {
             1 => 0x9146ff,

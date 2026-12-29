@@ -10,10 +10,10 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn read(board: &mut Board, at: Instant, counts: [Option<u64>; 3]) {
-    board.channels = counts.map(|count| Channel {
+    board.channels[..3].copy_from_slice(&counts.map(|count| Channel {
         count,
         status: "Live",
-    });
+    }));
     board.sample_viewers(at);
 }
 

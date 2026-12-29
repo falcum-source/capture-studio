@@ -59,7 +59,12 @@ impl Window {
             self.ui.audience.owners =
                 std::array::from_fn(|i| watch::owner(i).map_or_else(String::new, |o| o.name));
         }
-        let accounts = |page| matches!(page, Page::Audience(Tab::Accounts | Tab::Direct));
+        let accounts = |page| {
+            matches!(
+                page,
+                Page::Audience(Tab::Accounts | Tab::Direct | Tab::TikFinity)
+            )
+        };
         if matches!(old, Page::Audience(_)) && !matches!(self.ui.page, Page::Audience(_)) {
             self.set_test(false);
         }
@@ -173,6 +178,17 @@ impl Window {
             return;
         }
         if self.capture.is_some() {
+            return;
+        }
+        if cmd == ToggleTikFinity && self.ui.page == Page::Audience(Tab::TikFinity) {
+            let enabled = !self.ui.doc.audience.tikfinity;
+            self.ui.doc.audience.tikfinity = enabled;
+            self.ui.audience.reset_listener();
+            if enabled {
+                self.ui.open(Page::Audience(Tab::Chat));
+            }
+            self.persist();
+            self.set_test(enabled);
             return;
         }
         if cmd == Test && matches!(self.ui.page, Page::Audience(Tab::Chat | Tab::Alerts)) {

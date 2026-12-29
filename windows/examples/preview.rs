@@ -76,6 +76,12 @@ fn main() {
             Page::Audience(capture_studio::audience::Tab::Chat),
         ),
         (
+            "tikfinity",
+            980,
+            600,
+            Page::Audience(capture_studio::audience::Tab::TikFinity),
+        ),
+        (
             "accounts",
             920,
             560,
@@ -151,6 +157,7 @@ fn main() {
                     count: Some(900),
                     status: "Connected",
                 },
+                Channel::default(),
             ];
         }
         if name == "sources" {

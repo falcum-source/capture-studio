@@ -431,3 +431,39 @@ fn add_emote(line: &mut Line, code: &str, id: &str) {
         line.emotes.push((code.into(), id.into()));
     }
 }
+
+pub(super) fn tikfinity(packet: &Value) -> Option<Event> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    if packet["event"] != "chat" {
+        return None;
+    }
+    let data = &packet["data"];
+    let field = |key: &str| {
+        [&data[key], &data["user"][key]]
+            .into_iter()
+            .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+    };
+    let name = field("nickname")
+        .or_else(|| field("uniqueId"))
+        .unwrap_or("Someone");
+    // Some versions omit msgId. Preserve repeated comments from the same user.
+    let id = [&data["msgId"], &data["messageId"], &packet["msgId"]]
+        .into_iter()
+        .find_map(|v| match v {
+            Value::String(s) if !s.is_empty() && s.len() <= 500 => Some(format!("id-{s}")),
+            Value::Number(n) => Some(format!("id-{n}")),
+            _ => None,
+        })
+        .unwrap_or_else(|| format!("local-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    event(
+        super::TIKTOK_CHAT,
+        &id,
+        field("uniqueId").unwrap_or(""),
+        plain(name, 60),
+        String::new(),
+        data["comment"].as_str()?,
+        false,
+    )
+}
