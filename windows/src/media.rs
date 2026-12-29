@@ -171,6 +171,7 @@ enum UploadFlow {
     #[default]
     Unknown,
     Queued,
+    Writing,
     Clear,
 }
 
@@ -235,11 +236,11 @@ impl Sink {
         }
         // Allow about 1/12 second of video in TCP, with room for one
         // 16 KiB TLS record. A blocked application write still counts.
-        if large
-            || self.outstanding[1].load(Relaxed) != 0
-            || unsent >= u64::from((budget / 96).max(16 * 1024))
-        {
+        let frames = self.outstanding[1].load(Relaxed);
+        if large || frames > 1 || unsent >= u64::from((budget / 96).max(16 * 1024)) {
             UploadFlow::Queued
+        } else if frames == 1 {
+            UploadFlow::Writing
         } else {
             UploadFlow::Clear
         }
@@ -1272,6 +1273,7 @@ pub struct Bandwidth {
     last_cut: Option<u64>,
     last_queued: u64,
     probing: bool,
+    writing: bool,
 }
 impl Bandwidth {
     pub fn new(target: u32) -> Self {
@@ -1282,6 +1284,7 @@ impl Bandwidth {
             last_cut: None,
             last_queued: 0,
             probing: false,
+            writing: false,
         }
     }
     pub fn upload_budget(&self) -> u32 {
@@ -1300,6 +1303,7 @@ impl Bandwidth {
     ) -> u32 {
         if busy {
             self.probing = false;
+            self.writing = false;
             self.last_raise = us;
             self.last_queued = us;
             let interval = if ceiling.is_some() {
@@ -1329,13 +1333,18 @@ impl Bandwidth {
     }
 
     fn recover(&mut self, us: u64, flow: UploadFlow) {
-        if flow != UploadFlow::Clear {
+        // A worker can wake one frame late on a busy PC. Defer a quick
+        // raise until the write finishes, but only restart the quiet
+        // interval if it spans two ticks or a real backlog is visible.
+        let writing = flow == UploadFlow::Writing;
+        if flow < UploadFlow::Writing || (writing && self.writing) {
             self.last_queued = us;
         }
+        self.writing = writing;
         if flow == UploadFlow::Unknown {
             self.probing = false;
         }
-        let clear = us.saturating_sub(self.last_queued) >= 1_000_000;
+        let clear = flow == UploadFlow::Clear && us.saturating_sub(self.last_queued) >= 1_000_000;
         let interval = if self.probing && clear {
             1_250_000
         } else {
@@ -1407,6 +1416,40 @@ mod fanout_tests {
                     expected,
                     "{fps} fps at {us}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_late_write_delays_the_probe_without_restarting_the_quiet_interval() {
+        for (pending, resume) in [(1, 6300), (2, 7250)] {
+            let mut fan = Fanout::new(6_000_000);
+            let (live, rx) = connect(&mut fan);
+            let mut rate = Bandwidth::new(6_000_000);
+            fan.send(Kind::Key, 0, 16_666, &[1]);
+            drop(rx.try_recv().unwrap());
+            live.congested_bps.store(3_000_000, Relaxed);
+            for ms in (0u64..=7250).step_by(50) {
+                let us = ms * 1_000;
+                live.sent.store(us / 2, Relaxed);
+                if (5250..=6250).contains(&ms) && ms % 250 == 0 {
+                    for _ in 0..pending {
+                        assert_eq!(fan.send(Kind::Video, us, 16_666, &[2; 8000]), 1);
+                    }
+                }
+                let expected = if ms < 5000 {
+                    3_840_000
+                } else if ms < resume {
+                    4_224_000
+                } else {
+                    4_646_400
+                };
+                assert_eq!(
+                    fan.update_upload(us, false, &mut rate).0,
+                    expected,
+                    "{pending} frames at {ms} ms"
+                );
+                while rx.try_recv().is_ok() {}
             }
         }
     }
