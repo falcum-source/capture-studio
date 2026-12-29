@@ -210,6 +210,50 @@ impl Canvas {
     pub fn fill(&mut self, r: Rect, c: Ink) {
         self.tint(r, c, 255);
     }
+
+    // Large panels and dialog dimmers often cover whole pixel rows. Keep
+    // fractional edges, negative coordinates and hairlines on the original
+    // rasterizer, which has its own rounding rules for those cases.
+    fn aligned(&mut self, edges: [f32; 4], ink: Color, replace: bool) -> bool {
+        let edges = edges.map(|v| v * self.scale);
+        if edges[0] >= edges[2]
+            || edges[1] >= edges[3]
+            || !edges.iter().all(|v| *v >= 0. && v.fract() == 0.)
+        {
+            return false;
+        }
+        let [left, top, right, bottom] = edges.map(|v| v as usize);
+        let width = self.pixels.width() as usize;
+        let right = right.min(width);
+        let bottom = bottom.min(self.pixels.height() as usize);
+        if left >= right || top >= bottom {
+            return true;
+        }
+        let src = ink.premultiply().to_color_u8();
+        if replace || src.alpha() == 255 {
+            for row in self.pixels.pixels_mut()[top * width..bottom * width].chunks_exact_mut(width)
+            {
+                row[left..right].fill(src);
+            }
+        } else {
+            // Match tiny-skia's low-precision source-over rounding for
+            // all four premultiplied components, including transparent video.
+            let rgba = [src.red(), src.green(), src.blue(), src.alpha()];
+            let inv = 255 - u16::from(src.alpha());
+            let stride = width * 4;
+            for row in
+                self.pixels.data_mut()[top * stride..bottom * stride].chunks_exact_mut(stride)
+            {
+                for dst in row[left * 4..right * 4].chunks_exact_mut(4) {
+                    for (ch, s) in dst.iter_mut().zip(rgba) {
+                        *ch = s + ((u16::from(*ch) * inv + 255) >> 8) as u8;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     pub fn tint(&mut self, r: Rect, c: Ink, a: u8) {
         if let Some(area) =
             tiny_skia::Rect::from_ltrb(r.x.round(), r.y.round(), r.r().round(), r.b().round())
@@ -217,6 +261,13 @@ impl Canvas {
             let mut paint = Paint::default();
             let mut ink = colour(self.ink(c));
             ink.set_alpha(a as f32 / 255.);
+            if self.aligned(
+                [area.left(), area.top(), area.right(), area.bottom()],
+                ink,
+                false,
+            ) {
+                return;
+            }
             paint.set_color(ink);
             paint.anti_alias = false;
             self.pixels.fill_rect(area, &paint, self.transform(), None);
@@ -250,12 +301,17 @@ impl Canvas {
         self.round_alpha(r, c, radius, 255, false);
     }
     pub fn round_alpha(&mut self, r: Rect, c: Ink, radius: f32, alpha: u8, replace: bool) {
+        let mut ink = colour(self.ink(c));
+        ink.set_alpha(alpha as f32 / 255.);
+        if (radius == 0. || !self.style.rounded_controls)
+            && self.aligned([r.x, r.y, r.r(), r.b()], ink, replace)
+        {
+            return;
+        }
         let Some(p) = self.shape(r, radius) else {
             return;
         };
         let mut paint = Paint::default();
-        let mut ink = colour(self.ink(c));
-        ink.set_alpha(alpha as f32 / 255.);
         paint.set_color(ink);
         if replace {
             paint.blend_mode = tiny_skia::BlendMode::Source;
@@ -984,5 +1040,68 @@ impl Canvas {
             }
         }
         self.path(p, c, stroke);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_blending_matches_the_rasterizer_for_every_alpha_pair() {
+        let mut canvas = Canvas::new(256, 2, 1.);
+        let mut ramp = canvas.pixels.clone();
+        for x in 0..=255u8 {
+            ramp.pixels_mut()[x as usize] =
+                tiny_skia::PremultipliedColorU8::from_rgba(x, x / 2, 0, x).unwrap();
+            ramp.pixels_mut()[256 + x as usize] =
+                tiny_skia::PremultipliedColorU8::from_rgba(255 - x, x, 255, 255).unwrap();
+        }
+        let rect = tiny_skia::Rect::from_xywh(0., 0., 256., 2.).unwrap();
+        for a in 0..=255 {
+            canvas.pixels.clone_from(&ramp);
+            canvas.tint(canvas.bounds(), 0x8123db, a);
+            let mut reference = ramp.clone();
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(0x81, 0x23, 0xdb, a);
+            paint.anti_alias = false;
+            reference.fill_rect(rect, &paint, Transform::identity(), None);
+            assert!(canvas.pixels.data() == reference.data(), "alpha {a}");
+        }
+    }
+
+    #[test]
+    fn square_panels_preserve_clipping_and_source_replacement_at_different_scales() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut canvas = Canvas::new(73, 52, scale);
+            canvas.clear(BASE);
+            let mut reference = canvas.pixels.clone();
+            for area in [
+                rect(4., 8., 28., 24.),
+                rect(16., 12., 80., 40.),
+                rect(-4., -8., 20., 16.),
+                rect(2.5, 3.25, 14., 32.),
+            ] {
+                for (alpha, replace) in [(255, false), (165, false), (120, true), (0, true)] {
+                    canvas.round_alpha(area, 0x030407, 0., alpha, replace);
+                    let mut paint = Paint::default();
+                    paint.set_color_rgba8(3, 4, 7, alpha);
+                    if replace {
+                        paint.blend_mode = tiny_skia::BlendMode::Source;
+                    }
+                    reference.fill_path(
+                        &canvas.shape(area, 0.).unwrap(),
+                        &paint,
+                        FillRule::Winding,
+                        canvas.transform(),
+                        None,
+                    );
+                    assert!(
+                        canvas.pixels.data() == reference.data(),
+                        "{scale} {area:?} {alpha}"
+                    );
+                }
+            }
+        }
     }
 }
