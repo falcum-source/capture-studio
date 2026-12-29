@@ -439,6 +439,7 @@ pub struct Editor {
     others: u16,
     pub scene_offset: usize,
     pub source_offset: usize,
+    source_wheel_delta: i32,
     pub(crate) source_rows: Rect,
     pub rows: usize,
     pub(crate) scene_rows: usize,
@@ -517,9 +518,11 @@ impl Editor {
     pub fn capture_vertical(&self) -> bool {
         self.doc.vertical
             || self.live.as_ref().is_some_and(|live| {
-                live.groups
-                    .iter()
-                    .any(|g| g.quality.width < g.quality.height)
+                live.camera == Some(crate::live::CameraLayout::Vertical)
+                    || live
+                        .groups
+                        .iter()
+                        .any(|g| g.quality.width < g.quality.height)
             })
     }
 
@@ -632,6 +635,7 @@ impl Editor {
             selected: None,
             others: 0,
             source_offset: 0,
+            source_wheel_delta: 0,
             source_rows: Rect::default(),
             rows: 4,
             scene_rows: 4,
@@ -1180,6 +1184,7 @@ impl Editor {
         if [Mode::Record, Mode::Stream, Mode::Buffer]
             .into_iter()
             .any(|other| other != mode && live.active(other))
+            || (live.camera.is_some() && !matches!(mode, Mode::Camera(_)))
         {
             Action::StopOutput(mode)
         } else {
@@ -1202,6 +1207,15 @@ impl Editor {
             self.hover = None;
             self.hits.clear();
             if action == Close {
+                return Effect::Redraw;
+            }
+        }
+        if let Start(Mode::Camera(layout)) = action {
+            if self.live.as_ref().is_some_and(|l| l.camera.is_some()) {
+                return Effect::None;
+            }
+            if let Err(message) = layout.check(&self.doc) {
+                self.notice(message, true);
                 return Effect::Redraw;
             }
         }
@@ -1280,7 +1294,9 @@ impl Editor {
         {
             return Effect::None;
         }
-        self.notice("", false);
+        if !matches!(action, Scroll(..)) {
+            self.notice("", false);
+        }
         if matches!(
             action,
             Action::Tier(_)
@@ -2432,6 +2448,32 @@ impl Editor {
         let target = self.source_drop();
         self.drag = None;
         target.map(|(action, _)| action)
+    }
+
+    /// Accumulate high-resolution wheel input until it adds up to a row.
+    pub fn scroll_sources(&mut self, panel: Option<Panel>, x: f32, y: f32, delta: i16) -> bool {
+        const UNITS_PER_NOTCH: i32 = 120;
+        if self.page != Page::Studio
+            || self.drag.is_some()
+            || self.dropdown.is_some()
+            || !self.in_source_list(panel, x, y)
+        {
+            self.source_wheel_delta = 0;
+            return false;
+        }
+        self.source_wheel_delta += i32::from(delta);
+        let rows = -self.source_wheel_delta / UNITS_PER_NOTCH;
+        self.source_wheel_delta %= UNITS_PER_NOTCH;
+        if rows == 0 {
+            return false;
+        }
+        let before = self.source_offset;
+        self.action(Action::Scroll(false, rows), "");
+        if self.source_offset == before {
+            return false;
+        }
+        self.hover = None;
+        true
     }
 
     pub fn scroll_source_drag(&mut self) -> bool {

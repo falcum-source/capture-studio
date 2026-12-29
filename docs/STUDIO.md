@@ -2,6 +2,19 @@
 
 The main canvas is always horizontal (16:9). Open **Controls → Settings → Preview** and choose **Wide + 9:16** to put a portrait canvas beside it. Remove it and add it again to recover the previous vertical arrangement.
 
+## Use a layout as a virtual camera on Windows
+
+1. Install [OBS Studio for Windows](https://obsproject.com/download) with its **OBS Virtual Camera** driver. Leave OBS closed or stop its virtual camera.
+2. In Capture Studio, prepare the scene you want to share. For portrait, enable **Settings → Preview → Wide + 9:16**, save, and arrange the **Vertical** canvas.
+3. In the top menu, choose **Virtual camera → Start horizontal** (1280 × 720) or **Start vertical** (720 × 1280). The menu shows **Camera on** and the active aspect ratio.
+4. In your call or video app, select **OBS Virtual Camera** as the camera. Select a microphone separately. Both layouts send video at 30 fps.
+
+The camera follows scene switches, source edits, effects and cursor settings even when Capture Studio is minimized or preview is off. As with a local recording, the feed excludes editor controls and the built-in chat and alert layers. Display capture still shows anything visible on the captured display.
+
+Starting the camera alone leaves recording, streaming and replay off. You can start or stop recording and streaming separately. Choose **Camera on → Stop virtual camera** to end just the camera. **Stop all** also ends the camera.
+
+The driver provides one device. To change layouts, stop the camera, start the other layout, then reselect the device in the receiving app. Some apps force a landscape picture or crop portrait video. If the device is missing, install or repair OBS Studio and restart the receiving app. If the camera is busy, stop the other producer. Avoid using OBS Virtual Camera as an input on the layout you send.
+
 ## Editing during capture
 
 The menus stay at the top while you stream, record or buffer replays. The timer and stream status appear just below them.
@@ -15,7 +28,7 @@ Wait until capture ends to run the PC or audio tests, connect accounts, import f
 
 ## Share or duplicate a source
 
-In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it.
+In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it. To see more sources, move the pointer over the list and scroll with the mouse wheel or two fingers on a touchpad. This also works when Sources is in a separate window.
 
 - To use the same camera, title or overlay in both layouts, select **Vertical → Add source → Use from Horizontal**. Click **Link** beside the source. Changing its input, text or effects on either canvas updates both. A stacked layers icon marks linked sources.
 - To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100% and turns blur off.
@@ -52,6 +65,8 @@ Try a short recording with both transitions. Check the preview and play back the
 ## Arrange studio windows
 
 Look for **Windows** beside **Settings** at the top. If the menu is missing, check the version in the upper right. The public 0.1.37 release predates these panels. **Backup copy** means automatic updates are paused for that executable. After installing the new build, open its `capture-studio.exe` and point your shortcut there.
+
+Drag the horizontal handle above the bottom row up to show more scenes and sources, or down for more preview space. All five panels resize together. Side panels keep their height. Press **Esc** during the drag to cancel. **Windows → Reset layout** restores automatic sizing.
 
 Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions** or **Controls** along the bottom row. Release at the highlighted line to place the panel there. Drag outside the row or click the arrow beside **×** to open a separate, resizable window. You can move it to another monitor. Drag it back to the row or click its dock icon to return it. Press **Esc** during a drag to cancel.
 
@@ -469,7 +484,7 @@ You can still use **Audience → Direct setup** without Streamer.bot. Existing c
 - **YouTube** needs a [Google Cloud API key](https://console.cloud.google.com/apis/credentials) restricted to **YouTube Data API v3**. Enable that API for the project. Enter the key and one or two public watch links or video IDs, separated by a space. Save, and replace the links when your broadcasts change. Private or members-only chats need extra authorization and are outside this version. Chat is subject to Google’s quota and polling interval.
 - For **ordinary YouTube subscribers**, choose **YouTube subs → Connect channel**. In your own Google Cloud project enable YouTube Data API v3, configure consent, add your account as a test user if needed and download an OAuth client JSON for a Desktop app. Pick that file and approve the requested access in the browser. The default is read-only. Confirm the channel, then repeat for a second channel if needed. Keep that file private. The app stores the authorization in Windows Credential Manager. Disconnect locally or revoke access in Google.
 - **Chat → Test connection** reads connected feeds without recording or broadcasting. It uses API quota. Close Audience or choose **End test** when finished. Saved feeds also connect while streaming. Subscriber checks run about once a minute per connected channel. The initial result is a baseline. Only newly reported public subscriptions can generate events. Google can delay updates, hide private subscribers or omit events after a long gap or more than 50 new subscribers between checks.
-- **Windows → Stream events** opens the events panel. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening a panel leaves the scene layers unchanged. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
+- **Windows → Stream events** opens the events panel. Move either feed beside a game or onto a second monitor. Use the wheel to review the last 200 entries. Opening a panel leaves the scene layers unchanged. Events includes permitted Twitch activity, YouTube subscribers, Super Chats, Super Stickers, gifts and memberships. Both this panel and **Chat → Events** show the viewer’s name when available and wrap their message below the action or amount. Chat has its own 200-entry list. Missing counts appear as a dash. Combined viewers sums available counts and may count one person twice.
 
 ### Send and moderate chat
 

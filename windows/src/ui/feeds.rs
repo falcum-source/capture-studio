@@ -43,7 +43,7 @@ fn local_time(at: std::time::Instant, twelve_hour: bool, seconds: bool) -> Strin
 
 fn wrap<'a>(c: &Canvas, mut text: &'a str, width: f32) -> Vec<&'a str> {
     let mut rows = Vec::new();
-    while !text.is_empty() && rows.len() < 7 {
+    while !text.is_empty() {
         let mut space = 0;
         let mut used = 0.;
         let mut end = text.len();
@@ -59,9 +59,6 @@ fn wrap<'a>(c: &Canvas, mut text: &'a str, width: f32) -> Vec<&'a str> {
         }
         rows.push(&text[..end]);
         text = text[end..].trim_start();
-    }
-    if !text.is_empty() {
-        rows.push(text)
     }
     rows
 }
@@ -330,8 +327,10 @@ impl View<'_> {
             l.alert,
             if l.source == 0 { "Twitch" } else { "YouTube" }
         );
-        let rows = wrap(self.c, &description, room.w - 55.);
-        let h = 32. + 18. * rows.len() as f32;
+        let width = room.w - 55.;
+        let summary = wrap(self.c, &description, width);
+        let message = wrap(self.c, &l.text, width);
+        let h = 32. + 18. * (summary.len() + message.len()) as f32;
         if room.h < h && i != 0 || room.h < 30. {
             return None;
         }
@@ -390,7 +389,16 @@ impl View<'_> {
             false,
             MUTED,
         );
-        for (j, text) in rows.iter().enumerate() {
+        let summary_ink = if matches!(l.kind, 4 | 9) {
+            0xffd477
+        } else {
+            WHITE
+        };
+        let rows = summary
+            .iter()
+            .map(|text| (text, summary_ink))
+            .chain(message.iter().map(|text| (text, MUTED)));
+        for (j, (text, ink)) in rows.enumerate() {
             let y = slot.y + 24. + 18. * j as f32;
             if y + 17. > slot.b() {
                 break;
@@ -400,11 +408,7 @@ impl View<'_> {
                 text,
                 14.,
                 false,
-                if matches!(l.kind, 4 | 9) {
-                    0xffd477
-                } else {
-                    WHITE
-                },
+                ink,
             );
         }
         Some(h)

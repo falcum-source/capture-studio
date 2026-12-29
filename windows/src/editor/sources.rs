@@ -51,6 +51,7 @@ impl Editor {
             self.side = side;
             self.clear_selection();
             self.source_offset = 0;
+            self.source_wheel_delta = 0;
             self.focus = None;
             self.hover = None;
         }

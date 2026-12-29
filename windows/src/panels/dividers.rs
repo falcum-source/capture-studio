@@ -6,13 +6,14 @@ use super::*;
 pub enum Divider {
     Column(Panel),
     Rows(Panel, Panel),
+    Bottom,
 }
 
 impl Row {
     /// Each column owns its edge facing the canvas. A shared divider trades
     /// space between neighbours, the innermost divider resizes the workspace.
     pub fn dividers(&self) -> impl Iterator<Item = (Divider, Rect)> + '_ {
-        FEEDS.into_iter().filter_map(|p| {
+        let feeds = FEEDS.into_iter().filter_map(|p| {
             let r = self.slots[p as usize]?;
             if r.y == TOP {
                 let x = if r.x < self.area.x {
@@ -34,7 +35,8 @@ impl Row {
                     rect(r.x + 3., r.y - GAP / 2. - 4., r.w - 6., 8.),
                 ))
             }
-        })
+        });
+        feeds.chain(self.bottom_divider().map(|r| (Divider::Bottom, r)))
     }
 }
 
@@ -63,6 +65,14 @@ impl Resize {
         layout.clone_from(&self.original);
         let slot = |p: Panel| self.row.slots[p as usize].unwrap();
         match self.divider {
+            Divider::Bottom => {
+                let delta = self.y - y;
+                if delta.abs() >= 0.5 {
+                    let requested = self.row.area.h + delta;
+                    let height = Layout::clamp_bottom_height(self.row.bounds, requested);
+                    layout.bottom_height = Some(height.round() as u16);
+                }
+            }
             Divider::Column(p) => {
                 let id = layout.column(p);
                 let r = slot(p);

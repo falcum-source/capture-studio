@@ -1,4 +1,19 @@
-# Capture Studio 0.1.68 for Windows
+# Capture Studio 0.1.71 for Windows
+
+- Scroll over the **Sources** list with the mouse wheel or two fingers on a touchpad. This works on both canvases, including when Sources is in a separate window. Scrolling keeps your selection in place.
+- Drag the horizontal handle above **Scenes** through **Controls** up or down to resize the bottom row. Side panels stay in place. Capture Studio remembers the height. **Windows → Reset layout** restores automatic sizing.
+
+### Also included from 0.1.70
+
+- **Stream events** now shows the viewer’s name on more Streamer.bot follows and subscriptions. Anonymous events stay anonymous.
+- In **Stream events** and **Chat → Events**, messages appear below the amount or action. You can read a Super Chat, cheer or resubscription message without switching to chat.
+
+### Also included from 0.1.69
+
+- Choose **Virtual camera → Start horizontal** or **Start vertical**, then select **OBS Virtual Camera** in your video app. Install OBS Studio for Windows with its virtual camera driver first. OBS can stay closed.
+- The camera sends one layout at a time at 30 fps, even with preview off. Use **Camera on → Stop virtual camera** to keep an active stream or recording running. Choose a microphone in your video app.
+
+### Also included from 0.1.68
 
 - For slides, code or desktop sharing, open **Settings → Multistream → Edit** beside Twitch and choose **Sharp text**. It uses 1080p30 on Normal and Strong PCs, or 720p30 on Potato, at 6 Mbps. Choose **Fast motion** for games. Save settings before starting the next stream.
 - YouTube now offers a bitrate for each supported resolution, frame rate and codec. Choose **Use … Mbps** to apply it. Your manual rates, keys, audio tracks and delay stay in place when you update.

@@ -123,6 +123,49 @@ fn new_feeds_share_the_simulation_and_never_target_a_live_message() {
 }
 
 #[test]
+fn paid_events_keep_the_amount_and_wrap_the_viewer_message_below_it() {
+    for panel in [Panel::Events, Panel::Chat] {
+        let render = |text: &str| {
+            let mut ui = Editor::new(Studio::default());
+            ui.feed_control(panel, Control::Filter(3));
+            let mut line = Line::example();
+            line.text = text.into();
+            ui.audience
+                .board
+                .lock()
+                .unwrap()
+                .apply(Event::Message(line));
+            let mut c = Canvas::new(240, 340, 1.);
+            ui.render_panel(panel, &mut c);
+            c.pixels
+        };
+        let empty = render("");
+        let note = render("Good luck!");
+        let long = render("Good luck! That was an incredible save. One more round?");
+        // The gold amount stays in place. Compare only the text column below it,
+        // excluding the icon, which moves to the centre of the taller row.
+        let gold = |p: &tiny_skia::Pixmap| {
+            (0..p.height()).rev().find(|&y| {
+                (50..p.width()).any(|x| {
+                    let pixel = p.pixel(x, y).unwrap();
+                    pixel.red() == 0xff && pixel.green() == 0xd4 && pixel.blue() == 0x77
+                })
+            })
+        };
+        let bottom = gold(&empty).unwrap();
+        assert_eq!(gold(&note), Some(bottom));
+        assert_eq!(gold(&long), Some(bottom));
+        let last_text = |p: &tiny_skia::Pixmap| {
+            (bottom + 1..p.height())
+                .rev()
+                .find(|&y| (50..p.width()).any(|x| p.pixel(x, y).unwrap().green() > 150))
+        };
+        assert_eq!(last_text(&empty), None);
+        assert!(last_text(&long).unwrap() > last_text(&note).unwrap());
+    }
+}
+
+#[test]
 fn detached_chat_has_its_own_hit_map_and_tabs() {
     let mut ui = Editor::new(Studio::default());
     let panel = Panel::Chat;
@@ -160,6 +203,57 @@ fn resize(
     ui.motion(x + dx, y + dy);
     assert!(ui.finish_drag());
     ui.render(canvas);
+}
+
+#[test]
+fn bottom_grip_resizes_the_whole_dock_without_moving_chat() {
+    use capture_studio::panels::{Divider, Panel::*};
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    ui.doc.panels.apply(Command::Dock(Chat));
+    let mut c = Canvas::new(1800, 1170, 1.25);
+    ui.render(&mut c);
+    let initial = ui.panel_row;
+    let rows = ui.rows;
+    let chat = initial.slots[Chat as usize].unwrap();
+    let action = Action::Divider(Divider::Bottom);
+    let grip = ui.area(action).unwrap();
+    assert_eq!(grip.y, ui.preview_area.b());
+    assert_eq!(grip.b(), initial.area.y);
+    assert!(grip.r() <= chat.x);
+    for p in Panel::ALL {
+        let r = initial.slots[p as usize].unwrap();
+        assert_eq!(ui.hit(r.cx(), grip.cy()), Some(action));
+    }
+
+    resize(&mut ui, &mut c, Divider::Bottom, 55., -112.);
+    let taller = ui.panel_row;
+    assert!(ui.rows > rows);
+    assert_eq!(taller.slots[Chat as usize], Some(chat));
+    for p in Panel::ALL {
+        let r = taller.slots[p as usize].unwrap();
+        assert_eq!(r.h, initial.area.h + 112.);
+        assert_eq!(r.b(), initial.area.b());
+    }
+    let saved = serde_json::to_string(&ui.doc).unwrap();
+    let restored = Studio::read(&saved, || panic!());
+    let small = restored.panels.row(rect(0., 0., 1200., 520.));
+    assert!(small.area.h < taller.area.h);
+    assert!(small.top() >= 220.);
+    assert_eq!(restored.panels.row(c.bounds()).slots, taller.slots);
+
+    resize(&mut ui, &mut c, Divider::Bottom, 0., 5000.);
+    assert!(ui.panel_row.area.h < initial.area.h);
+    assert!(ui.panel_row.area.h >= 156.);
+    ui.doc.panels.apply(Command::Reset);
+    ui.render(&mut c);
+    assert_eq!(ui.panel_row.area.h, initial.area.h);
+    for p in Panel::ALL {
+        ui.doc.panels.apply(Command::Toggle(p));
+    }
+    ui.render(&mut c);
+    assert!(ui.area(action).is_none());
+    assert_eq!(ui.preview_area.b(), ui.panel_row.area.b());
 }
 
 #[test]
