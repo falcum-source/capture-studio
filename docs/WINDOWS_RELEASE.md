@@ -1,4 +1,9 @@
-# Capture Studio 0.1.75 for Windows
+# Capture Studio 0.1.76 for Windows
+
+- After a slowdown, streams can regain picture detail sooner. Capture Studio waits five seconds before raising the bitrate, then checks whether all live uploads using the same encoder are keeping up. When the queues stay clear it can raise the bitrate more often.
+- If an encoder keeps sending more video than a reduced upload budget allows, Capture Studio can ask it to slow down a little more to avoid skipping frames. Your saved bitrate and recording settings stay the same.
+
+### Also included from 0.1.75
 
 - On a Strong PC using one encoder, Capture Studio can now use high-quality downscaling for compatible game windows and display captures through Windows Graphics Capture. For best results, keep the full source visible as the bottom layer without cropping, rotation, transparency or blur.
 - If video loses a reference frame during a stream, audio can continue while the encoder prepares the next keyframe. This also covers a separate Twitch VOD track. The **Performance** text report shows dropped audio packets for each active stream.
