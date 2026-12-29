@@ -420,7 +420,7 @@ For each encoder, compare the **average** video rate with the **target** in your
 
 When an encoder runs slightly above target for several seconds, Capture Studio can request a 10% reduction before a larger cut or a skipped frame becomes necessary. During sustained bursts of fast motion it can request a larger temporary cut sooner, giving the driver time to respond. A large keyframe that clears normally can keep its full bitrate.
 
-If video keeps queuing up and the live connection is sending much less than its current budget, Capture Studio can lower the bitrate more quickly. This can temporarily soften the picture to keep motion smooth. After five seconds without congestion the budget starts climbing back toward your saved target. Outputs sharing that encoder share the adjustment. A slow disk alone cannot lower the upload budget.
+When Windows reports how much video is waiting to leave your PC, Capture Studio watches for a growing queue. If the connection falls behind, the app can lower the bitrate sooner. The picture may soften temporarily to keep motion smooth. After five seconds without congestion, the budget starts climbing back toward your saved target. Outputs sharing that encoder share the adjustment. A slow disk alone cannot lower the upload budget.
 
 On compatible hardware, Capture Studio asks the encoder to spend more time on motion detail. When a Strong PC is running a single encoder, it can also use high-quality cubic filtering for an uncropped desktop that fills most of the canvas and needs downscaling. The filter works on retained DXGI display captures. Matching streams, recording and replay can share this work. Heat or repeated stalls suspend the extra processing.
 
