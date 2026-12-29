@@ -66,6 +66,8 @@ Try a short recording with both transitions. Check the preview and play back the
 
 Look for **Windows** beside **Settings** at the top. If the menu is missing, check the version in the upper right. The public 0.1.37 release predates these panels. **Backup copy** means automatic updates are paused for that executable. After installing the new build, open its `capture-studio.exe` and point your shortcut there.
 
+Drag the horizontal handle above the bottom row up to show more scenes and sources, or down for more preview space. All five panels resize together. Side panels keep their height. Press **Esc** during the drag to cancel. **Windows → Reset layout** restores automatic sizing.
+
 Drag the title of **Scenes**, **Sources**, **Audio mixer**, **Scene Transitions** or **Controls** along the bottom row. Release at the highlighted line to place the panel there. Drag outside the row or click the arrow beside **×** to open a separate, resizable window. You can move it to another monitor. Drag it back to the row or click its dock icon to return it. Press **Esc** during a drag to cancel.
 
 Click **×** to close a panel. Open **Windows** at the top and select its name to bring it back. For example, choose **Windows → Scene Transitions** to reopen the effect picker. Closing the picker keeps the selected transition. The **Windows** menu is also available while recording or streaming, including when **Controls** is closed.
