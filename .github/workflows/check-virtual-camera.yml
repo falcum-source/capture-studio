@@ -1,0 +1,96 @@
+name: Check Windows virtual camera
+on:
+  push:
+    branches: [feature/virtual-camera-checks]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2c538a7942755c3680bbae40fa9727296c6b3021
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check both release tips and reproduce the integration merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git status -sb
+          git remote get-url origin
+          git worktree list
+          git log --graph --oneline -10
+          test "$(git rev-parse HEAD^1)" = "66e08483937d28617d307695e970208c38863e23"
+          test "$(git rev-parse HEAD^2)" = "245c8b0dde04c9ff2c56152a60e18879fdb09fb0"
+          for ref in origin/main origin/windows-stable; do
+            git merge-base --is-ancestor "$ref" HEAD
+          done
+          test "$(git rev-parse HEAD:README.md)" = "$(git rev-parse HEAD:docs/STUDIO.md)"
+          git diff --check HEAD^1 HEAD
+          git worktree add --detach ../integration HEAD^1
+          git -C ../integration -c user.name="Capture Studio CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" merge --no-ff --no-edit 245c8b0dde04c9ff2c56152a60e18879fdb09fb0
+          test "$(git -C ../integration rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^{tree})"
+          git diff --stat HEAD^1 HEAD
+          test -z "$(git status --porcelain)"
+      - run: python3 tools/test-windows-release.py
+      - run: cargo fmt --all -- --check
+        working-directory: windows
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [tests, clippy, release]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2c538a7942755c3680bbae40fa9727296c6b3021
+          persist-credentials: false
+      - name: Run Windows tests
+        if: matrix.check == 'tests'
+        working-directory: windows
+        run: cargo test --locked
+      - name: Read both layouts through the OBS DirectShow driver and FFmpeg
+        if: matrix.check == 'tests'
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'OBS.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'obs-test'
+          $url = 'https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip'
+          curl.exe -fLsS --retry 2 -o $archive $url
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107') { throw 'OBS archive digest mismatch' }
+          Expand-Archive -Path $archive -DestinationPath $dir
+          $driver = (Get-ChildItem $dir -Filter 'obs-virtualcam-module64.dll' -Recurse | Select-Object -First 1).FullName
+          if (!$driver) { throw 'Missing OBS driver' }
+          python -m pip install --only-binary=:all: imageio-ffmpeg==0.6.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:FFMPEG = python -c "import imageio_ffmpeg as ff;print(ff.get_ffmpeg_exe())"
+          $install = Start-Process regsvr32.exe -ArgumentList @('/s','/i',$driver) -PassThru -Wait
+          if ($install.ExitCode) { throw "OBS virtual camera registration failed $($install.ExitCode)" }
+          try {
+            cargo test --locked --bin capture-studio another_process_receives_both_layouts -- --ignored --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Start-Process regsvr32.exe -ArgumentList @('/s','/u',$driver) -Wait
+          }
+      - name: Check all Windows targets
+        if: matrix.check == 'clippy'
+        working-directory: windows
+        run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - name: Build Windows x64 release
+        if: matrix.check == 'release'
+        working-directory: windows
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - if: matrix.check == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capture-Studio-Windows-x64
+          retention-days: 7
+          if-no-files-found: error
+          path: windows/target/x86_64-pc-windows-msvc/release/capture-studio.exe
