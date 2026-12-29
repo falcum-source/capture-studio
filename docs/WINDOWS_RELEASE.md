@@ -1,4 +1,9 @@
-# Capture Studio 0.1.68 for Windows
+# Capture Studio 0.1.69 for Windows
+
+- **Stream events** now shows the viewer’s name on more Streamer.bot follows and subscriptions. Anonymous events stay anonymous.
+- In **Stream events** and **Chat → Events**, messages appear below the amount or action. You can read a Super Chat, cheer or resubscription message without switching to chat.
+
+### Also included from 0.1.68
 
 - For slides, code or desktop sharing, open **Settings → Multistream → Edit** beside Twitch and choose **Sharp text**. It uses 1080p30 on Normal and Strong PCs, or 720p30 on Potato, at 6 Mbps. Choose **Fast motion** for games. Save settings before starting the next stream.
 - YouTube now offers a bitrate for each supported resolution, frame rate and codec. Choose **Use … Mbps** to apply it. Your manual rates, keys, audio tracks and delay stay in place when you update.
