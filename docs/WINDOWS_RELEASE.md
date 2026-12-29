@@ -1,4 +1,8 @@
-# Capture Studio 0.1.72 for Windows
+# Capture Studio 0.1.73 for Windows
+
+- **Sources** now shows a scrollbar on the right when the list is longer than the panel. Drag the thumb or click the track to move through the list. This works in the dock and in a separate Sources window.
+
+### Also included from 0.1.72
 
 - Read public TikTok LIVE comments alongside Twitch and YouTube without running TikFinity. While idle, choose **Tools → Chat and events → TikTok**, enter your **@username** and click **Connect and test**. Open **Windows → Chat → All** for combined chat or choose **TikTok** to see only that feed.
 - The optional username reader uses an unofficial connection through TikTok and Euler Stream. They receive public channel and connection information. Free usage limits and service changes can affect access. Chat stays private and read-only. You can also choose **Use TikFinity** to read comments from a local TikFinity Desktop connection.

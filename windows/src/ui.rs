@@ -479,8 +479,23 @@ impl View<'_> {
         } else {
             (ui.rows, ui.source_offset)
         };
-        let body = rect(r.x + 3., r.y + LIST_TOP, r.w - 6., r.h - LIST_TOP);
+        let mut body = rect(r.x + 3., r.y + LIST_TOP, r.w - 6., r.h - LIST_TOP);
         if !scenes {
+            let track = rect(body.r() - 14., body.y + 1., 14., body.h - 5.);
+            if let Some(thumb) = ui.source_thumb(track, n) {
+                body.w -= track.w;
+                let action = Action::SourceScrollbar;
+                let colour = if self.pressed == Some(action) {
+                    ACCENT
+                } else if self.over(action) {
+                    MUTED
+                } else {
+                    DIM
+                };
+                self.c.round(track, RAIL, 5.);
+                self.c.round(thumb, colour, 3.5);
+                self.hit(track, action);
+            }
             ui.source_rows = body;
         }
         let row_at = |k: usize| rect(body.x, body.y + k as f32 * LIST_ROW, body.w, LIST_ROW);

@@ -28,7 +28,7 @@ Wait until capture ends to run the PC or audio tests, connect accounts, import f
 
 ## Share or duplicate a source
 
-In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it. To see more sources, move the pointer over the list and scroll with the mouse wheel or two fingers on a touchpad. This also works when Sources is in a separate window.
+In **Sources**, choose **Horizontal** or **Vertical** (16:9 or 9:16 in a narrow panel). **Add source** adds a layer to that canvas. You can also click a canvas to select it. When the list is longer than the panel, a scrollbar appears on the right. Drag the thumb, click the track, or scroll with the mouse wheel or two fingers on a touchpad. This also works when Sources is in a separate window.
 
 - To use the same camera, title or overlay in both layouts, select **Vertical → Add source → Use from Horizontal**. Click **Link** beside the source. Changing its input, text or effects on either canvas updates both. A stacked layers icon marks linked sources.
 - To give a copy its own look, choose **⋯ → Duplicate** on an unlocked source. The copy starts directly above the original with the same placement and effects. Drag it into position and choose **⋯ → Effects**. Try **0% Saturation** for black and white or **50% Opacity** to see the layers underneath. **Reset** restores both settings to 100% and turns blur off.

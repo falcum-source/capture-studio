@@ -1,6 +1,17 @@
 use super::*;
 
 impl Editor {
+    /// Drawing and dragging use the same thumb, including its minimum grab size.
+    pub(crate) fn source_thumb(&self, track: Rect, total: usize) -> Option<Rect> {
+        if total <= self.rows || track.h <= 18. {
+            return None;
+        }
+        let height = (track.h * self.rows as f32 / total as f32).max(18.);
+        let travel = track.h - height;
+        let top = track.y + travel * self.source_offset as f32 / (total - self.rows) as f32;
+        Some(rect(track.cx() - 3.5, top, 7., height))
+    }
+
     pub(super) fn editable_blur(&self, index: usize) -> Option<u8> {
         if self.page != Page::SourceEffects(index)
             || self.drag.is_some()

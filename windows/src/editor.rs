@@ -260,6 +260,7 @@ pub enum Action {
     Duplicate,
     Delete,
     Scroll(bool, i32),
+    SourceScrollbar,
     Recordings,
     Repair,
     Field(Field),
@@ -873,6 +874,7 @@ impl Editor {
                     | Action::Choose(..)
                     | Action::DismissChoices
                     | Action::ChoiceScrollbar
+                    | Action::SourceScrollbar
             ) && !actions.contains(&hit.action)
             {
                 actions.push(hit.action);
@@ -1406,7 +1408,7 @@ impl Editor {
                 self.dismiss_dropdown();
                 return Effect::Redraw;
             }
-            ChoiceScrollbar => return Effect::None,
+            ChoiceScrollbar | SourceScrollbar => return Effect::None,
             Audience(cmd) => return self.audience_command(cmd),
             FeedControl(panel, control) => {
                 self.feed_control(panel, control);
@@ -2244,24 +2246,43 @@ impl Editor {
         }
         if matches!(
             a,
-            Action::Gain(_) | Action::AppGain(_) | Action::Style(_) | Action::ChoiceScrollbar
+            Action::Gain(_)
+                | Action::AppGain(_)
+                | Action::Style(_)
+                | Action::ChoiceScrollbar
+                | Action::SourceScrollbar
         ) {
             let Some(mut from) = self.area_in(panel, a) else {
                 return false;
             };
-            if a == Action::ChoiceScrollbar {
+            // Preserve the grab point on a thumb. Track clicks centre it on the pointer.
+            let grab = |top: f32, height: f32| {
+                if (0. ..=height).contains(&(y - top)) {
+                    y - top
+                } else {
+                    height / 2.
+                }
+            };
+            if a == Action::SourceScrollbar {
+                if self.page != Page::Studio || self.drag.is_some() || !from.contains(x, y) {
+                    return false;
+                }
+                let Some(thumb) = self.source_thumb(from, self.doc.scene().order(self.side).len())
+                else {
+                    return false;
+                };
+                from.y += grab(thumb.y, thumb.h);
+                from.h -= thumb.h;
+                self.source_wheel_delta = 0;
+            } else if a == Action::ChoiceScrollbar {
                 let Some(menu) = &self.dropdown else {
                     return false;
                 };
-                // Keep the grab point on the thumb. Track clicks centre it on the pointer.
                 let unit = from.h / menu.values.len() as f32;
-                let grab = y - from.y - unit * menu.first as f32;
-                let height = unit * menu.visible() as f32;
-                from.y += if (0. ..=height).contains(&grab) {
-                    grab
-                } else {
-                    height / 2.
-                };
+                from.y += grab(
+                    from.y + unit * menu.first as f32,
+                    unit * menu.visible() as f32,
+                );
             }
             self.drag = Some(Drag::Control { action: a, from });
             self.motion(x, y);
@@ -2383,6 +2404,19 @@ impl Editor {
                 }
             }
             Some(Drag::Control {
+                action: Action::SourceScrollbar,
+                from,
+            }) => {
+                let max = self
+                    .doc
+                    .scene()
+                    .order(self.side)
+                    .len()
+                    .saturating_sub(self.rows);
+                let fraction = ((y - from.y) / from.h).clamp(0., 1.);
+                self.source_offset = (fraction * max as f32).round() as usize;
+            }
+            Some(Drag::Control {
                 action: Action::ChoiceScrollbar,
                 from,
             }) => {
@@ -2489,7 +2523,10 @@ impl Editor {
         if self.page != Page::Studio
             || self.drag.is_some()
             || self.dropdown.is_some()
-            || !self.in_source_list(panel, x, y)
+            || !(self.in_source_list(panel, x, y)
+                || self
+                    .area_in(panel, Action::SourceScrollbar)
+                    .is_some_and(|r| r.contains(x, y)))
         {
             self.source_wheel_delta = 0;
             return false;
