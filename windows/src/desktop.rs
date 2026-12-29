@@ -2646,7 +2646,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 window.ui.scroll_dropdown(if (w.0 >> 16) as i16 > 0 { -3 } else { 3 });
                 window.redraw();
             } else {
-                window.feed_wheel(h,w,l);
+                window.panel_wheel(h,w,l);
             }
         }),
         WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONUP|WM_MOUSEMOVE=>with_window(|window|window.mouse(h,msg,l)),
