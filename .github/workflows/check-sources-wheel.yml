@@ -12,7 +12,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: b771f9287c8cd12f47090a8552ee7b12e9c532ee
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check both release branches and merge parents
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "b771f9287c8cd12f47090a8552ee7b12e9c532ee"
+          test "$(git rev-list --parents -1 HEAD | wc -w)" -eq 3
+          git merge-base --is-ancestor origin/main HEAD
+          git merge-base --is-ancestor origin/windows-stable HEAD
+          git diff --check origin/main HEAD
+          cmp README.md docs/STUDIO.md
+          git diff --stat origin/main HEAD
       - run: python tools/test-windows-release.py
       - run: cargo fmt --all -- --check
         working-directory: windows
@@ -26,5 +39,8 @@ jobs:
         working-directory: windows
       - run: cargo build --locked --release --target x86_64-pc-windows-msvc
         working-directory: windows
+      - name: Confirm clean build
+        shell: bash
+        run: test -z "$(git status --porcelain)"
       - if: steps.format.outcome == 'failure'
         run: exit 1
