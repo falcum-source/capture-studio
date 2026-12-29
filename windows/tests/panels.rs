@@ -225,6 +225,80 @@ fn wheel_scrolls_only_the_source_rows_of_the_active_canvas() {
 }
 
 #[test]
+fn source_scrollbar_tracks_the_active_list_without_selecting_or_reordering() {
+    let mut ui = Editor::new(Studio::default());
+    ui.doc.vertical = true;
+    for i in 0..8 {
+        ui.doc.add_layer(Source::Text(format!("Layer {i}")));
+        ui.doc.scene_mut().layers[0].keep_side(0);
+    }
+    ui.select_source(SourceId::Layer(0));
+    let original = ui.doc.scene().layers.clone();
+    let mut c = Canvas::new(1380, 840, 1.5);
+    ui.render(&mut c);
+    let action = Action::SourceScrollbar;
+    let track = target(&ui, None, action);
+    let brightness = |canvas: &Canvas, y: f32| {
+        let x = (track.cx() * canvas.scale) as u32;
+        canvas
+            .pixels
+            .pixel(x, (y * canvas.scale) as u32)
+            .unwrap()
+            .red()
+    };
+    assert!(brightness(&c, track.y + 8.) > brightness(&c, track.b() - 8.));
+    let options = target(&ui, None, Action::Open(Page::LayerOptions(0)));
+    assert!(options.r() <= track.x);
+    assert!(ui.source_context(None, track.cx(), options.cy()).is_none());
+    let max = original.len() - ui.rows;
+    let grab = track.y + 3.;
+    assert!(ui.press(action, track.cx(), grab));
+    assert_eq!(ui.source_offset, 0);
+    ui.motion(track.r() + 40., track.b() + 10.);
+    assert_eq!(ui.source_offset, max);
+    ui.render(&mut c);
+    assert!(brightness(&c, track.y + 8.) < brightness(&c, track.b() - 8.));
+    assert!(ui.area(Action::Visible(0)).is_none());
+    target(&ui, None, Action::Visible(original.len() - 1));
+    ui.motion(track.cx(), grab);
+    assert_eq!(ui.source_offset, 0);
+    ui.finish_drag();
+
+    assert!(ui.press(action, track.cx(), track.cy()));
+    ui.finish_drag();
+    assert_eq!(ui.source_offset, max.div_ceil(2));
+    assert!(ui.scroll_sources(None, track.cx(), track.cy(), -120));
+    assert_eq!(ui.source_offset, max.div_ceil(2) + 1);
+    assert_eq!(ui.selected, Some(SourceId::Layer(0)));
+    assert_eq!(ui.doc.scene().layers, original);
+    ui.action(Action::CanvasSide(1), "");
+    ui.render(&mut c);
+    assert!(ui.area(action).is_none());
+    assert_eq!(ui.source_offset, 0);
+}
+
+#[test]
+fn floating_scrollbar_disappears_when_all_sources_fit() {
+    let mut ui = Editor::new(Studio::default());
+    for i in 0..8 {
+        ui.doc.add_layer(Source::Text(format!("Layer {i}")));
+    }
+    ui.action(PanelCommand(Float(Sources, Bounds::default())), "");
+    ui.live = Some(Live::new(Mode::Record, &ui.doc));
+    let mut list = Canvas::new(333, 200, 1.);
+    ui.render_panel(Sources, &mut list);
+    let action = Action::SourceScrollbar;
+    let track = target(&ui, Some(Sources), action);
+    assert!(!ui.press(action, track.cx(), track.cy()));
+    assert!(ui.press_in(Some(Sources), action, track.cx(), track.b() - 1.));
+    ui.finish_drag();
+    assert_eq!(ui.source_offset, ui.doc.scene().layers.len() - ui.rows);
+    ui.render_panel(Sources, &mut Canvas::new(333, 400, 1.));
+    assert!(ui.area_in(Some(Sources), action).is_none());
+    assert_eq!(ui.source_offset, 0);
+}
+
+#[test]
 fn detached_source_rows_keep_their_own_scroll_and_drag_coordinates() {
     let mut ui = Editor::new(Studio::default());
     for i in 0..8 {
