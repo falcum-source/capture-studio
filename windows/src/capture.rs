@@ -482,6 +482,15 @@ impl Capture {
             );
         }
         report.dropped = self.state.stats.dropped.load(Relaxed);
+        report.audio_dropped = self.state.control.audio_dropped.load(Relaxed);
+        report.replay_audio_drops = replay.audio_dropped.load(Relaxed);
+        report.file_audio_drops = files.map_or(0, |files| {
+            files
+                .stats
+                .iter()
+                .map(|s| s.audio_dropped.load(Relaxed))
+                .sum()
+        });
         report.disk_drops = replay.dropped.load(Relaxed)
             + files.map_or(0, |files| {
                 files
@@ -753,9 +762,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         source.tracks.clear();
     }
     // More tracks may join when a stream starts during local capture.
-    let capacity = 16 * capture_studio::sound::routing::TRACKS;
-    let (audio_tx, audio_rx) = bounded(capacity);
     let ctrl = state.control.clone();
+    let (audio_tx, mut audio_rx) =
+        capture_studio::sound::packets::channel(ctrl.audio_dropped.clone());
     let notes = state.notes.clone();
     let audio_rate = groups
         .first()
@@ -933,11 +942,12 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 break 'capture;
             }
         }
-        for a in audio_rx.try_iter().take(capacity) {
+        let busy = videos.iter().any(|v| v.sinks.audio_backlog());
+        audio_rx.drain(now, busy, |track, us, data| {
             for video in &mut videos {
-                video.sinks.audio(a.track, a.us, a.bytes());
+                video.sinks.audio(track, us, data);
             }
-        }
+        });
         let changed = poll(&mut tracks, &state);
         let progress = transition.as_mut().map(|timeline| {
             let ready = tracks
@@ -1017,11 +1027,15 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let until = Instant::now() + Duration::from_millis(600);
     let mut drained = false;
     while Instant::now() < until {
-        for audio in audio_rx.try_iter() {
-            for v in &mut videos {
-                v.sinks.audio(audio.track, audio.us, audio.bytes());
-            }
-        }
+        audio_rx.drain(
+            clock.elapsed().as_micros() as u64,
+            false,
+            |track, us, data| {
+                for v in &mut videos {
+                    v.sinks.audio(track, us, data);
+                }
+            },
+        );
         for v in videos.iter_mut().filter(|v| !v.drained) {
             if v.pump().is_err() {
                 error.get_or_insert(

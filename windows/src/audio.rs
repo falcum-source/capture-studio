@@ -5,6 +5,7 @@ use crate::{
     hardware::Media,
     samples::{self, Inputs, Output},
 };
+use capture_studio::sound::packets::AacSender;
 use capture_studio::sound::routing::{app_name, AppLevels, Application, Mixes, TRACKS};
 use capture_studio::sound::{Mixer, Pcm, Peaks, Routes, Settings, SAMPLES};
 use crossbeam_channel::{bounded, Sender};
@@ -12,7 +13,7 @@ use std::{
     mem::{size_of, ManuallyDrop},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         Arc,
     },
     thread,
@@ -34,6 +35,7 @@ pub struct Control {
     pub hot: AtomicBool,
     pub settings: AtomicU32,
     pub tracks: AtomicU32,
+    pub audio_dropped: Arc<AtomicU64>,
     // At most one unconsumed device change. The sound thread owns the
     // WASAPI readers and keeps the existing AAC encoders and timeline.
     pub routes: std::sync::Mutex<Option<Routes>>,
@@ -41,17 +43,6 @@ pub struct Control {
     pub peaks: Peaks,
     pub app_levels: AppLevels,
     pub app_peaks: capture_studio::sound::AppPeaks,
-}
-pub struct AudioPacket {
-    pub track: usize,
-    pub us: u64,
-    len: usize,
-    data: [u8; 6144],
-}
-impl AudioPacket {
-    pub fn bytes(&self) -> &[u8] {
-        &self.data[..self.len]
-    }
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler)]
@@ -289,14 +280,13 @@ struct Aac {
     inputs: Inputs,
     out: Output,
     scratch: Option<IMFMediaBuffer>,
-    tx: Sender<AudioPacket>,
     pcm: [i16; 2048],
     used: usize,
     time: u64,
     previous: Option<u64>,
 }
 impl Aac {
-    fn new(track: usize, rate: u32, tx: Sender<AudioPacket>) -> Result<Self> {
+    fn new(track: usize, rate: u32) -> Result<Self> {
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_INPROC_SERVER)?;
             let pcm = MFCreateMediaType()?;
@@ -333,7 +323,6 @@ impl Aac {
                 inputs,
                 out,
                 scratch: None,
-                tx,
                 pcm: [0; 2048],
                 used: 0,
                 time: 0,
@@ -341,28 +330,21 @@ impl Aac {
             })
         }
     }
-    fn read(&mut self) -> Result<()> {
+    fn read(&mut self, tx: &mut AacSender) -> Result<()> {
         while let Some(sample) = self.out.read(&self.mft)? {
             let raw = unsafe { sample.GetSampleTime().unwrap_or((self.time * 10) as i64) };
             let us = (raw.max(0) as u64 / 10).max(self.previous.map_or(0, |t| t + 21_333));
             samples::with_bytes(&sample, &mut self.scratch, 8192, |data| {
-                if data.is_empty() || data.len() > 6144 {
+                if data.is_empty() {
                     return;
                 }
-                let mut packet = AudioPacket {
-                    track: self.track,
-                    us,
-                    len: data.len(),
-                    data: [0; 6144],
-                };
-                packet.data[..data.len()].copy_from_slice(data);
-                let _ = self.tx.try_send(packet);
+                tx.send(self.track, us, data);
                 self.previous = Some(us);
             })?;
         }
         Ok(())
     }
-    fn feed(&mut self, mut block: &[i16], mut us: u64) -> Result<()> {
+    fn feed(&mut self, mut block: &[i16], mut us: u64, tx: &mut AacSender) -> Result<()> {
         while !block.is_empty() {
             if self.used == 0 {
                 self.time = us;
@@ -377,6 +359,7 @@ impl Aac {
             }
             self.used = 0;
             let Some((_, sample)) = self.inputs.take()? else {
+                tx.missed();
                 continue;
             };
             unsafe {
@@ -390,22 +373,22 @@ impl Aac {
                 sample.SetSampleDuration(213333)?;
                 self.mft.ProcessInput(0, &sample, 0)?;
             }
-            self.read()?;
+            self.read(tx)?;
         }
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
+    fn finish(&mut self, tx: &mut AacSender) -> Result<()> {
         // The mixer supplies 480 stereo frames per tick, AAC takes 1024.
         // Keep the original timestamp and only pad an incomplete final unit.
         if self.used != 0 {
-            self.feed(&[0; 2048][..self.pcm.len() - self.used], self.time)?;
+            self.feed(&[0; 2048][..self.pcm.len() - self.used], self.time, tx)?;
         }
         unsafe {
             self.mft
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
             self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
         }
-        self.read()
+        self.read(tx)
     }
 }
 
@@ -506,14 +489,14 @@ pub fn run(
     path: &Path,
     control: Arc<Control>,
     notes: Sender<String>,
-    tx: Sender<AudioPacket>,
+    mut tx: AacSender,
 ) -> Result<()> {
     let mut listen: Option<Listen> = None;
     let _mf = Media::start()?;
     let mut encoders = route
         .tracks
         .iter()
-        .map(|&track| Aac::new(track, rate, tx.clone()))
+        .map(|&track| Aac::new(track, rate))
         .collect::<Result<Vec<_>>>()?;
     let mut mixes = Mixes::new(&route.tracks);
     let mut subscribed = route.tracks.iter().fold(0u32, |mask, &i| mask | (1 << i));
@@ -622,7 +605,7 @@ pub fn run(
             encoders.retain(|e| requested & (1 << e.track) != 0);
             for track in 0..TRACKS {
                 if requested & (1 << track) != 0 && !encoders.iter().any(|e| e.track == track) {
-                    match Aac::new(track, rate, tx.clone()) {
+                    match Aac::new(track, rate) {
                         Ok(encoder) => encoders.push(encoder),
                         Err(_) => {
                             let _ = notes.try_send(format!(
@@ -682,12 +665,12 @@ pub fn run(
             mixes.add(alert_mask, &alerts, 100);
         }
         for ((_, block), encoder) in mixes.drain().zip(&mut encoders) {
-            encoder.feed(&block, us)?;
+            encoder.feed(&block, us, &mut tx)?;
         }
         us += 10_000;
     }
     for encoder in &mut encoders {
-        encoder.finish()?;
+        encoder.finish(&mut tx)?;
     }
     Ok(())
 }

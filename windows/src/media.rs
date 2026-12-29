@@ -61,17 +61,20 @@ pub struct Counters {
 // every consumer has finished with it. Separate size classes prevent a
 // single large keyframe from inflating every ordinary frame or audio slot.
 #[derive(Default)]
-struct Pool(Vec<Arc<Vec<u8>>>);
+pub(crate) struct Pool(Vec<Arc<Vec<u8>>>);
 impl Pool {
     fn copy(&mut self, data: &[u8]) -> Arc<Vec<u8>> {
-        let index = self
-            .0
-            .iter()
-            .position(|v| Arc::strong_count(v) == 1)
-            .unwrap_or_else(|| {
+        self.try_copy(data, usize::MAX).unwrap()
+    }
+    pub(crate) fn try_copy(&mut self, data: &[u8], limit: usize) -> Option<Arc<Vec<u8>>> {
+        let index = match self.0.iter().position(|v| Arc::strong_count(v) == 1) {
+            Some(i) => i,
+            None if self.0.len() >= limit => return None,
+            None => {
                 self.0.push(Arc::new(Vec::new()));
                 self.0.len() - 1
-            });
+            }
+        };
         let slot = &mut self.0[index];
         // No weak references are handed to consumers. Only this producer
         // can share the next copy of a slot.
@@ -81,7 +84,7 @@ impl Pool {
             bytes.reserve_exact(data.len().next_power_of_two());
         }
         bytes.extend_from_slice(data);
-        slot.clone()
+        Some(slot.clone())
     }
 }
 
@@ -92,14 +95,24 @@ enum Writer {
     Upload,
 }
 
-// Half a second of video at 60 fps. Keep the existing pressure signal
-// at 50 small packets, but let audio bridge one full two-second GOP
-// (48 kHz AAC, 1024 samples per packet) on each active track.
+// Half a second of video at 60 fps. Keep signalling pressure at
+// 50 small packets. Allow two seconds of AAC per mix plus half a
+// second for the network writer to absorb a burst during catch-up.
 const UPLOAD_VIDEO: usize = 30;
 const UPLOAD_RESUME: usize = 18;
 const AUDIO_PRESSURE: usize = 50;
-const UPLOAD_AUDIO: usize = 96;
+pub(crate) const AUDIO_PACKETS: usize = 96;
+const UPLOAD_AUDIO: usize = AUDIO_PACKETS + 24;
 const MIN_UPLOAD_BPS: u32 = 450_000;
+
+impl Writer {
+    fn limits(self) -> (usize, usize) {
+        match self {
+            Writer::Upload => (UPLOAD_VIDEO, UPLOAD_AUDIO),
+            Writer::Disk | Writer::Delay => (12, AUDIO_PACKETS),
+        }
+    }
+}
 
 struct Backlog {
     since: u64,
@@ -178,6 +191,7 @@ enum UploadFlow {
 struct Sink {
     track: usize,
     vod: Option<usize>,
+    audio_from: [u64; 2],
     tx: Sender<Packet>,
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
@@ -347,16 +361,15 @@ impl Fanout {
         vod: Option<usize>,
         writer: Writer,
     ) -> Receiver<Packet> {
-        let (tx, rx) = bounded(if writer == Writer::Upload {
-            // Routing can change in place. Reserve space for both tracks
-            // and two header/key pairs, allocating payloads only on demand.
-            UPLOAD_VIDEO + 2 * UPLOAD_AUDIO + 4
-        } else {
-            36
-        });
+        let (video, audio) = writer.limits();
+        // A live or delayed stream can gain a VOD mix in place. Reserve
+        // two more pairs of slots for configuration and keyframes.
+        let tracks = if writer == Writer::Disk { 1 } else { 2 };
+        let (tx, rx) = bounded(video + audio * tracks + 4);
         self.sinks.push(Sink {
             track,
             vod,
+            audio_from: [0; 2],
             tx,
             stats,
             outstanding: Default::default(),
@@ -372,13 +385,32 @@ impl Fanout {
     pub fn attach(&mut self, mut staged: Self) {
         self.sinks.append(&mut staged.sinks);
     }
+    /// A new destination must not receive audio captured before it joined.
+    pub fn attach_at(&mut self, mut staged: Self, us: u64) {
+        for sink in &mut staged.sinks {
+            sink.audio_from = [us; 2];
+        }
+        self.attach(staged);
+    }
     /// Closing a single queue lets that writer finish already accepted
     /// packets, without interrupting other consumers of the same encoder.
     pub fn remove(&mut self, stats: &Arc<Counters>) {
         self.sinks.retain(|s| !Arc::ptr_eq(&s.stats, stats));
     }
     pub fn route(&mut self, stats: &Arc<Counters>, track: usize, vod: Option<usize>) {
+        self.route_at(stats, track, vod, 0);
+    }
+
+    /// Never replay buffered audio from a different mix into a new route.
+    /// An unchanged live or VOD mix keeps its original timeline.
+    pub fn route_at(&mut self, stats: &Arc<Counters>, track: usize, vod: Option<usize>, us: u64) {
         if let Some(sink) = self.sinks.iter_mut().find(|s| Arc::ptr_eq(&s.stats, stats)) {
+            if sink.track != track {
+                sink.audio_from[0] = us;
+            }
+            if sink.vod != vod {
+                sink.audio_from[1] = us;
+            }
             sink.track = track;
             sink.vod = vod;
         }
@@ -449,6 +481,11 @@ impl Fanout {
     pub fn send(&mut self, kind: Kind, us: u64, duration: u32, bytes: &[u8]) -> usize {
         self.distribute(kind, us, duration, bytes, 0)
     }
+    pub fn audio_backlog(&self) -> bool {
+        self.sinks
+            .iter()
+            .any(|s| s.outstanding[0].load(Relaxed) >= 8)
+    }
     pub fn audio(&mut self, track: usize, us: u64, bytes: &[u8]) -> usize {
         self.distribute(Kind::Audio, us, 21_333, bytes, track)
     }
@@ -482,6 +519,9 @@ impl Fanout {
             if vod && s.vod != Some(track) {
                 continue;
             }
+            if kind == Kind::Audio && us < s.audio_from[usize::from(vod)] {
+                continue;
+            }
             if s.writer == Writer::Upload && matches!(kind, Kind::Video | Kind::Key) {
                 s.observe_upload(us, duration);
                 // A large frame can occupy the half-second queue by itself.
@@ -506,21 +546,13 @@ impl Fanout {
             // Keep space for a fresh configuration and key even under load.
             let count = &s.outstanding[class];
             let pending = count.load(Relaxed);
-            let (small, video, backlog) = if s.writer == Writer::Upload {
-                if kind == Kind::Audio && pending >= AUDIO_PRESSURE {
-                    s.stats.pressure.store(true, Relaxed);
-                }
-                // Allow two in-flight small packets in addition to the
-                // audio queue. Reserve two more slots for decoder headers.
-                let audio = UPLOAD_AUDIO * (1 + usize::from(s.vod.is_some()));
-                (
-                    audio + if sync { 4 } else { 2 },
-                    UPLOAD_VIDEO,
-                    audio + UPLOAD_VIDEO,
-                )
-            } else {
-                (22, 12, 30)
-            };
+            if s.writer == Writer::Upload && kind == Kind::Audio && pending >= AUDIO_PRESSURE {
+                s.stats.pressure.store(true, Relaxed);
+            }
+            let (video, packets) = s.writer.limits();
+            let audio = packets * (1 + usize::from(s.vod.is_some()));
+            let small = audio + if sync { 4 } else { 2 };
+            let backlog = audio + video;
             let max = [small, video, if sync { 2 } else { 1 }][class];
             let ok = bytes.len() <= self.limits[class]
                 && (sync || s.tx.len() < backlog)
@@ -918,12 +950,12 @@ mod tests {
                 assert_eq!(stats.audio_dropped.load(Relaxed), 0);
             }
         }
-        assert_eq!(tx.audio(0, 100, &[4]), 0);
+        assert_eq!(tx.audio(0, 130, &[4]), 0);
         assert_eq!(stats.audio_dropped.load(Relaxed), 1);
         assert_eq!(stats.dropped.load(Relaxed), 0);
         assert_eq!(tx.feedback(), (true, true));
-        assert_eq!(tx.send(Kind::Config, 101, 0, &[7]), 1);
-        assert_eq!(tx.send(Kind::Key, 101, 1, &[1]), 1);
+        assert_eq!(tx.send(Kind::Config, 131, 0, &[7]), 1);
+        assert_eq!(tx.send(Kind::Key, 131, 1, &[1]), 1);
         assert_eq!(rx.len(), UPLOAD_AUDIO + 4);
     }
 
@@ -1381,6 +1413,68 @@ fn heat_and_congestion_recover_separately() {
 #[cfg(test)]
 mod fanout_tests {
     use super::*;
+    #[test]
+    fn changing_one_track_does_not_replay_queued_audio_or_interrupt_an_unchanged_mix() {
+        let mut fan = Fanout::new(6_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = fan.add_routed(stats.clone(), 0, Some(1));
+        fan.send(Kind::Key, 0, 16_666, &[9]);
+        drop(rx.try_recv().unwrap());
+
+        fan.route_at(&stats, 2, Some(1), 200_000);
+        fan.route_at(&stats, 2, Some(1), 250_000);
+        assert_eq!(fan.audio(0, 190_000, &[0]), 0);
+        assert_eq!(fan.audio(2, 199_999, &[2]), 0);
+        assert_eq!(fan.audio(1, 180_000, &[1]), 1);
+        assert_eq!(fan.audio(2, 200_000, &[2]), 1);
+        fan.route_at(&stats, 2, Some(3), 300_000);
+        assert_eq!(fan.audio(1, 280_000, &[1]), 0);
+        assert_eq!(fan.audio(3, 299_999, &[3]), 0);
+        assert_eq!(fan.audio(2, 280_000, &[2]), 1);
+        assert_eq!(fan.audio(3, 300_000, &[3]), 1);
+        let got: Vec<_> = rx.try_iter().map(|p| (p.us, p.vod, p.data[0])).collect();
+        assert_eq!(
+            got,
+            [
+                (180_000, true, 1),
+                (200_000, false, 2),
+                (280_000, false, 2),
+                (300_000, true, 3)
+            ]
+        );
+        assert_eq!(stats.audio_dropped.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_new_writer_starts_at_its_join_time_without_discarding_an_existing_writers_sound() {
+        let mut fan = Fanout::new(6_000_000);
+        let (_, live) = connect(&mut fan);
+        fan.send(Kind::Key, 0, 16_666, &[9]);
+        let mut staged = Fanout::new(6_000_000);
+        let file = Arc::<Counters>::default();
+        file.live.store(true, Relaxed);
+        let disk = staged.add_disk(file, 0);
+        let delay = staged.subscribe(Arc::default(), 0, Some(2), true);
+        let (_, new_live) = connect(&mut staged);
+        fan.attach_at(staged, 120_000);
+        fan.send(Kind::Key, 100_000, 16_666, &[8]);
+        assert_eq!(fan.audio(0, 119_999, &[1]), 1);
+        assert_eq!(fan.audio(2, 119_999, &[2]), 0);
+        assert_eq!(fan.audio(0, 120_000, &[3]), 4);
+        assert_eq!(fan.audio(2, 120_000, &[4]), 1);
+        let audio = |rx: Receiver<Packet>| {
+            rx.try_iter()
+                .filter(|p| p.kind == Kind::Audio)
+                .map(|p| (p.vod, p.data[0]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(audio(live), [(false, 1), (false, 3)]);
+        assert_eq!(audio(disk), [(false, 3)]);
+        assert_eq!(audio(new_live), [(false, 3)]);
+        assert_eq!(audio(delay), [(false, 3), (true, 4)]);
+    }
+
     fn connect(output: &mut Fanout) -> (Arc<Counters>, Receiver<Packet>) {
         let stats = Arc::<Counters>::default();
         stats.live.store(true, Relaxed);
