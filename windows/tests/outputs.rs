@@ -221,6 +221,10 @@ fn performance_distinguishes_encoded_rate_from_repeats_and_skips() {
     let group = &doc.groups()[0];
     let stats = Counters::default();
     stats.frames.store(1199, Relaxed);
+    stats.sent.store(40_000_000, Relaxed);
+    stats.keyframes.store(10, Relaxed);
+    stats.upload_budget.store(16_000_000, Relaxed);
+    stats.requested_bps.store(14_000_000, Relaxed);
     stats.repeated.store(3, Relaxed);
     stats.encoder_late.store(1, Relaxed);
     let report = Performance {
@@ -234,8 +238,35 @@ fn performance_distinguishes_encoded_rate_from_repeats_and_skips() {
     .report();
     assert!(report.contains("HEVC 2560×1440 · 59.95 fps average / 60 target"));
     assert!(report.contains("3 repeated inputs"));
+    assert!(report.contains("10 keyframes"));
+    assert!(report.contains("16000 kbps average · 20000 kbps target · 14000 kbps requested"));
+    assert!(report.contains("Video upload budget · 16000 kbps"));
     assert!(report.contains("1 late"));
     assert!(report.contains("Full recording off"));
+}
+
+#[test]
+fn performance_prioritises_heat_then_upload_then_encoder_stalls() {
+    let mut p = Performance {
+        hot: true,
+        ..Default::default()
+    };
+    let mut group = youtube().groups().remove(0);
+    let stats = Counters::default();
+    stats.encoder_busy.store(8, Relaxed);
+    stats.upload_budget.store(16_000_000, Relaxed);
+    p.encoders
+        .push(Encoder::measure(&group, &stats, Default::default()));
+    assert!(p.guidance().contains("Heat"));
+    p.hot = false;
+    assert!(p.guidance().contains("Upload slowed"));
+    group.slots.clear();
+    p.encoders[0] = Encoder::measure(&group, &stats, Default::default());
+    assert!(p.guidance().contains("falling behind"));
+    assert!(!p.report().contains("upload budget"));
+    p.encoders[0].busy = 0;
+    p.encoders[0].requested_kbps = 14_000;
+    assert!(p.guidance().contains("burst"));
 }
 
 #[test]

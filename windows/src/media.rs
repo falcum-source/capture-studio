@@ -29,6 +29,9 @@ impl Drop for Packet {
 #[derive(Default)]
 pub struct Counters {
     pub frames: AtomicU64,
+    pub keyframes: AtomicU64,
+    pub upload_budget: AtomicU64,
+    pub requested_bps: AtomicU64,
     pub repeated: AtomicU64,
     pub encoder_late: AtomicU64,
     pub encoder_limited: AtomicU64,
@@ -680,6 +683,9 @@ impl Bandwidth {
             last_raise: 0,
             last_cut: None,
         }
+    }
+    pub fn upload_budget(&self) -> u32 {
+        self.network
     }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
         if busy {

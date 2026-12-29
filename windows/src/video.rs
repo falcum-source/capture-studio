@@ -265,9 +265,11 @@ impl Video {
         self.last_pts = Some(us);
         if key {
             self.keys.received(us);
+            self.meter.keyframes.fetch_add(1, Relaxed);
         }
         self.cap.sent(data.len(), key);
         self.stats.sent.fetch_add(data.len() as u64, Relaxed);
+        self.meter.sent.fetch_add(data.len() as u64, Relaxed);
         self.meter.frames.fetch_add(1, Relaxed);
         if key {
             self.sinks
@@ -409,6 +411,10 @@ impl Video {
         let limit = self.rate.update(now, busy, hot);
         let room = self.cap.allow(now, limit);
         let rate = self.cap.ceiling(self.q.bitrate);
+        self.meter
+            .upload_budget
+            .store(self.rate.upload_budget().into(), Relaxed);
+        self.meter.requested_bps.store(rate.into(), Relaxed);
         if self.enc.rate.refused(now, rate, |value| unsafe {
             self.enc
                 .api
