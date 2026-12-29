@@ -1,4 +1,14 @@
-# Capture Studio 0.1.67 for Windows
+# Capture Studio 0.1.68 for Windows
+
+- Read TikTok comments alongside Twitch and YouTube in **Windows → Chat → All**. Run TikFinity Desktop on the same PC and choose **Tools → Chat and events → TikFinity → Connect and test**. The **TikTok** tab isolates that feed. Comments stay private and read-only.
+- Using Restream for video? Link TikTok in Restream, then choose **TikTok LIVE → No TikTok key? → Use Custom RTMP** and enter the server URL and key from Restream. Check that your account can publish to TikTok through Restream.
+- Stream directly to TikTok LIVE with a server URL and stream key from TikTok. Open **Settings → Multistream**, select **Vertical 9:16** or **Wide 16:9**, then choose **Add output → TikTok LIVE**.
+- Click **Open LIVE Center** while idle to sign in on TikTok’s website. Your account needs access to external streaming software. Copy both values into Capture Studio and save. Windows protects the key for that server.
+- If you only have a LIVE Studio login, click **No TikTok key?** for connection options. A TikTok login alone cannot start a broadcast from Capture Studio.
+- TikTok starts at 720p and 30 fps to keep the workload down. The default video bitrate is 3 Mbps on Normal and Strong PCs or 2.5 Mbps on Potato.
+- Chat designer replay now starts on the first frame so it stays visible when opening a preview takes longer.
+
+### Also included from 0.1.67
 
 - For blocky gameplay, open **Settings → Multistream → Edit** beside Twitch, choose **Fast motion** and click **Save settings**. The next stream uses 936p60 on Strong PCs, 720p60 on Normal and 720p30 on Potato.
 - Automatic Twitch settings on Strong PCs now use 936p60 at 6 Mbps. Manual settings stay in place. If Twitch already shares 1080p60 video with a manually matched output, the update keeps them together.
