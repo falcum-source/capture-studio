@@ -6,6 +6,8 @@ pub use emotes::Emotes;
 mod streamerbot;
 pub use streamerbot::StreamerBot;
 pub mod subscribers;
+mod tikfinity;
+mod tiktok;
 mod twitch;
 mod youtube;
 use super::{Board, Channel, Event};
@@ -83,6 +85,7 @@ pub struct Connection {
     pub board: Shared,
     cancel: Cancel,
     threads: Vec<JoinHandle<()>>,
+    tiktok: Option<tiktok::Reader>,
 }
 impl Connection {
     fn new(board: Shared) -> Self {
@@ -90,6 +93,7 @@ impl Connection {
             board,
             cancel: Cancel::default(),
             threads: Vec::new(),
+            tiktok: None,
         }
     }
 
@@ -165,6 +169,7 @@ impl Connection {
 }
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.tiktok = None;
         self.cancel.stop();
         for h in &self.threads {
             h.thread().unpark()
@@ -228,6 +233,26 @@ fn socket_config() -> WebSocketConfig {
         .max_write_buffer_size(65536)
         .max_message_size(Some(256 * 1024))
         .max_frame_size(Some(256 * 1024))
+}
+
+fn local_socket(port: u16, endpoint: &str) -> Result<WebSocket<std::net::TcpStream>> {
+    use std::net::{Ipv4Addr, TcpStream};
+    use tungstenite::client::client_with_config;
+    let addr = (Ipv4Addr::LOCALHOST, port).into();
+    let timeout = Duration::from_secs(3);
+    let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(|_| Failure::Network)?;
+    tcp.set_write_timeout(Some(timeout))
+        .map_err(|_| Failure::Network)?;
+    tcp.set_read_timeout(Some(timeout))
+        .map_err(|_| Failure::Network)?;
+    let url = format!("ws://{addr}{endpoint}");
+    let (socket, _) =
+        client_with_config(url, tcp, Some(socket_config())).map_err(|_| Failure::Invalid)?;
+    socket
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| Failure::Network)?;
+    Ok(socket)
 }
 
 fn read_socket<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>) -> Result<Option<Value>> {

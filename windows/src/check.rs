@@ -2,7 +2,7 @@
 //! and in-game frame rate cannot be inferred from local hardware.
 use crate::{
     outputs::{Group, Outputs, Profile},
-    studio::Studio,
+    studio::{Studio, TIKTOK},
 };
 
 #[derive(Default, Debug, Clone)]
@@ -106,20 +106,22 @@ pub fn check(
             let out = &mut candidate.outputs;
             let record_vertical = out.local().vertical;
             let record_codec = out.local_codec();
-            let mut twitch = [false; 2];
+            // If one encoder per canvas is necessary, prefer the lower
+            // workload of TikTok's 720p30 profile for matching H.264 outputs.
+            let mut shared_site = [None; 2];
             for (_, d) in out.active() {
-                twitch[d.profile.vertical as usize] |= d.site == 1;
+                let choice = &mut shared_site[d.profile.vertical as usize];
+                if d.site == TIKTOK || (d.site == 1 && choice.is_none()) {
+                    *choice = Some(d.site);
+                }
             }
             for d in &mut out.streams {
                 if !d.enabled() {
                     continue;
                 }
                 let vertical = d.profile.vertical;
-                let site = if shared
-                    && twitch[vertical as usize]
-                    && d.video_codec() == crate::codec::Codec::H264
-                {
-                    1
+                let site = if shared && d.video_codec() == crate::codec::Codec::H264 {
+                    shared_site[vertical as usize].unwrap_or(d.site)
                 } else {
                     d.site
                 };

@@ -3,8 +3,8 @@ mod chat;
 
 use crate::{
     audience::{
-        controls::{Control, Moderation},
-        Line, Tab, ORIGINS,
+        controls::{Control, Moderation, TIKTOK_FILTER},
+        Line, Tab, ORIGINS, TIKTOK_CHAT,
     },
     panels::Panel,
 };
@@ -88,18 +88,21 @@ impl View<'_> {
             top += 35.;
         }
         // Copy only references under the listener lock, never render under it.
-        let lines = ui
+        let (lines, tiktok_status) = ui
             .with_feed(|b| {
                 let list = if events { &b.alerts } else { &b.chat };
-                list.iter()
+                let lines = list
+                    .iter()
                     .rev()
                     .filter(|l| match filter {
                         1 => l.source == 0,
-                        2 => l.source != 0,
+                        2 => matches!(l.source, 1 | 2),
+                        TIKTOK_FILTER => l.source == TIKTOK_CHAT,
                         _ => true,
                     })
                     .cloned()
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (lines, b.channels[TIKTOK_CHAT].status)
             })
             .unwrap_or_default();
         let view = &mut ui.audience.feeds[index];
@@ -113,6 +116,14 @@ impl View<'_> {
         }
         let status = if sim {
             "Simulation"
+        } else if filter == TIKTOK_FILTER {
+            if ui.doc.audience.tiktok.enabled() {
+                tiktok_status
+            } else {
+                "TikTok off"
+            }
+        } else if filter == 0 && ui.doc.audience.tiktok.enabled() {
+            "Multi chat"
         } else if ui.doc.audience.streamerbot.is_some() {
             "Streamer.bot"
         } else if ui.live.is_some() {
@@ -154,6 +165,8 @@ impl View<'_> {
                 } else {
                     ("New chat", Action::Sample(Feed::Chat))
                 }
+            } else if filter == TIKTOK_FILTER {
+                ("Set up", Action::Open(Page::Audience(Tab::TikTok)))
             } else if events {
                 ("Test events", Action::Simulate)
             } else {
@@ -246,6 +259,15 @@ impl View<'_> {
                     );
                 }
             }
+        } else if filter == TIKTOK_FILTER {
+            bottom -= 26.;
+            self.c.centre(
+                rect(x, bottom, w, 24.),
+                "TikTok chat is read-only",
+                12.,
+                false,
+                MUTED,
+            );
         } else if !events {
             if filter == 1 {
                 view.destination = 0
@@ -288,6 +310,12 @@ impl View<'_> {
             );
             let hint = if sim {
                 "Waiting for samples…"
+            } else if filter == TIKTOK_FILTER && !ui.doc.audience.tiktok.enabled() {
+                "Set up TikTok while idle"
+            } else if filter == TIKTOK_FILTER && ui.doc.audience.tiktok.username().is_some() {
+                "Waiting for LIVE comments"
+            } else if filter == TIKTOK_FILTER {
+                "Keep TikFinity Desktop open"
             } else if !ui.doc.audience.configured() && ui.live.is_some() {
                 "Connect in Accounts when idle"
             } else if !ui.doc.audience.configured() {

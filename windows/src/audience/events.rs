@@ -427,3 +427,50 @@ fn add_emote(line: &mut Line, code: &str, id: &str) {
         line.emotes.push((code.into(), id.into()));
     }
 }
+
+pub(super) fn tikfinity(packet: &Value) -> Option<Event> {
+    if packet["event"] != "chat" {
+        return None;
+    }
+    let data = &packet["data"];
+    tiktok(data, data["comment"].as_str()?, &packet["msgId"])
+}
+
+pub(super) fn tiktok(data: &Value, comment: &str, fallback_id: &Value) -> Option<Event> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let field = |key: &str| {
+        [&data[key], &data["user"][key]]
+            .into_iter()
+            .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+    };
+    let user = field("uniqueId")
+        .or_else(|| field("displayId"))
+        .unwrap_or("");
+    let name = plain(field("nickname").unwrap_or(user), 60);
+    // Some versions omit msgId. Preserve repeated comments from the same user.
+    let id = [&data["msgId"], &data["messageId"], fallback_id]
+        .into_iter()
+        .find_map(|v| match v {
+            Value::String(s) if !s.is_empty() && s != "0" && s.len() <= 500 => {
+                Some(format!("id-{s}"))
+            }
+            Value::Number(n) if n.as_u64().is_some_and(|id| id > 0) => Some(format!("id-{n}")),
+            _ => None,
+        })
+        .unwrap_or_else(|| format!("local-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    event(
+        super::TIKTOK_CHAT,
+        &id,
+        user,
+        if name.is_empty() {
+            "Someone".into()
+        } else {
+            name
+        },
+        String::new(),
+        comment,
+        false,
+    )
+}

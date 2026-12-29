@@ -524,6 +524,70 @@ mod tests {
     }
 
     #[test]
+    fn tiktok_publishes_the_complete_signed_key_once_and_sends_portrait_metadata() {
+        use super::super::{routes, start, Amf, Codec};
+        use crate::studio::{Studio, TIKTOK};
+        let mut doc = Studio::read("", || 2);
+        let d = &mut doc.outputs.streams[0];
+        d.site = TIKTOK;
+        d.profile.vertical = true;
+        d.server = "rtmps://ingest.example.test:443/game/".into();
+        d.codec = Codec::Hevc;
+        d.vod = Some(2);
+        doc.normalise();
+        let key = format!(
+            "stream-synthetic?region=test&token={}+%2F=",
+            "x".repeat(512)
+        );
+        let blob = doc.outputs.streams[0].credential_blob(&key);
+        let endpoints = routes(&doc, |_| Some(blob.clone())).unwrap();
+        let target = endpoints[0].as_ref().unwrap();
+        assert!(target.tls && !target.vod && !target.legacy_commands);
+        assert_eq!(target.app, "game");
+        assert_eq!(target.codec, Codec::H264);
+        let (mut server, mut client) = pair();
+        Amf::command("_result", 1).send(&mut server, 0).unwrap();
+        let mut created = Amf::command("_result", 4);
+        created.null();
+        created.number(1.);
+        created.send(&mut server, 0).unwrap();
+        let mut accepted = Amf::command("onStatus", 0);
+        accepted.null();
+        accepted.object();
+        accepted.name("code", "NetStream.Publish.Start");
+        accepted.end();
+        accepted.send(&mut server, 1).unwrap();
+        client.socket.input = Cursor::new(server.socket.sent);
+        assert_eq!(start(&mut client, target, doc.quality()).unwrap(), 1);
+        let sent = &client.socket.sent;
+        assert_eq!(
+            sent.windows(key.len())
+                .filter(|w| *w == key.as_bytes())
+                .count(),
+            1
+        );
+        for (name, value) in [
+            ("width", 720.),
+            ("height", 1280.),
+            ("framerate", 30.),
+            ("videocodecid", 7.),
+            ("audiocodecid", 10.),
+        ] {
+            let mut field = Amf::new();
+            field.numeric(name, value);
+            assert!(sent.windows(field.0.len()).any(|w| w == field.0));
+        }
+        doc.outputs.streams[0].server = "rtmp://other.example.test/game".into();
+        let error = routes(&doc, |_| Some(blob.clone())).err().unwrap();
+        assert!(
+            error.contains("TikTok")
+                && !error.contains("example.test")
+                && !error.contains("synthetic")
+        );
+        assert!(routes(&doc, |_| Some(key.as_bytes().to_vec())).is_err());
+    }
+
+    #[test]
     fn only_youtube_advertises_the_selected_enhanced_codec() {
         use super::super::{connect, metadata, routes, video_header, Amf, Codec, Kind};
         for (site, codec, expected, config, key, delta) in [

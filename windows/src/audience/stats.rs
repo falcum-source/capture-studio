@@ -133,7 +133,7 @@ impl Stats {
 
 impl Board {
     fn counts(&self) -> [Option<u64>; 3] {
-        let [t, a, b] = self.channels.map(|c| c.count);
+        let [t, a, b, _] = self.channels.map(|c| c.count);
         let add = |a, b| [a, b].into_iter().flatten().reduce(u64::saturating_add);
         let youtube = add(a, b);
         [add(t, youtube), t, youtube]

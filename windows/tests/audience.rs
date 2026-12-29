@@ -37,6 +37,7 @@ fn public_video_links_are_normalised_without_fetching_pasted_urls() {
         },
         first[0].channel,
         first[1].channel,
+        Channel::default(),
     ];
     assert_eq!(b.page(false, 0).viewers(), Some(961));
     body["items"][0]["liveStreamingDetails"]["activeLiveChatId"] = json!("first");

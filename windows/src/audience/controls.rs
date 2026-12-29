@@ -5,6 +5,9 @@ use crate::{editor::Editor, panels::Panel};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+// Keep the existing Events filter at 3. Filter IDs differ from source slots.
+pub const TIKTOK_FILTER: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moderation {
     Delete,
@@ -75,7 +78,10 @@ impl Line {
         h.finish()
     }
     pub fn moderatable(&self) -> bool {
-        !self.author.owner && !self.user.is_empty() && self.alert.is_empty()
+        self.source < super::TIKTOK_CHAT
+            && !self.author.owner
+            && !self.user.is_empty()
+            && self.alert.is_empty()
     }
 }
 
@@ -138,7 +144,11 @@ impl Editor {
         view.notice.clear();
         match control {
             Filter(f) => {
-                view.filter = f.min(3);
+                view.filter = f.min(if panel == Panel::Chat {
+                    TIKTOK_FILTER
+                } else {
+                    3
+                });
                 view.destination = usize::from(f == 2);
                 view.offset = 0;
                 view.reset_selection();
@@ -176,6 +186,9 @@ impl Editor {
         const STALE: &str = "Chat changed. Select again.";
         if view.simulated != self.simulation.is_some() {
             return Err(STALE);
+        }
+        if view.filter == TIKTOK_FILTER || view.destination >= super::TIKTOK_CHAT {
+            return Err("TikTok chat is read-only.");
         }
         let (source, operation) = if let Some(text) = message {
             let text = text.trim();
