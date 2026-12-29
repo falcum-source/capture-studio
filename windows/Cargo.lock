@@ -91,6 +91,7 @@ dependencies = [
  "crossbeam-channel",
  "getrandom 0.4.4",
  "ico",
+ "libc",
  "native-tls",
  "object",
  "percent-encoding",

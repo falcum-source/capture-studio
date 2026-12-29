@@ -1,5 +1,6 @@
 //! Outbound RTMP/RTMPS. H.264 + AAC uses legacy FLV tags. YouTube can
 //! additionally publish AV1 and HEVC with Enhanced RTMP video headers.
+mod backlog;
 mod delay;
 mod failure;
 mod wire;
@@ -28,7 +29,8 @@ use wire::{invalid, Reply, Socket, Wire};
 struct Transport<'a> {
     tcp: TcpStream,
     stop: &'a AtomicBool,
-    published: &'a AtomicBool,
+    stats: &'a Counters,
+    backlog: backlog::SocketQueue,
     deadline: Instant,
 }
 
@@ -37,7 +39,7 @@ impl Transport<'_> {
         if self.stop.load(Relaxed) {
             return Err(ErrorKind::ConnectionAborted.into());
         }
-        if !self.published.load(Relaxed) && Instant::now() >= self.deadline {
+        if !self.stats.live.load(Relaxed) && Instant::now() >= self.deadline {
             return Err(ErrorKind::TimedOut.into());
         }
         Ok(())
@@ -64,10 +66,12 @@ impl Read for Transport<'_> {
 impl Write for Transport<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         // A live session still sends FCUnpublish and deleteStream on stop.
-        if !self.published.load(Relaxed) {
+        if !self.stats.live.load(Relaxed) {
             self.check()?;
         }
-        self.tcp.write(data)
+        let sent = self.tcp.write(data)?;
+        self.backlog.written(&self.tcp, sent, self.stats);
+        Ok(sent)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -218,7 +222,8 @@ impl Endpoint {
         let sock = Transport {
             tcp: self.socket(stop, attempt)?,
             stop,
-            published: &stats.live,
+            stats,
+            backlog: backlog::SocketQueue::new(q.bitrate),
             deadline: Instant::now() + Duration::from_secs(12),
         };
         if self.tls {
