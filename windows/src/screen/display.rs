@@ -122,6 +122,7 @@ pub(super) struct Desktop {
     bounds: RECT,
     pub pointer: Option<Pointer>,
     pub presented: bool,
+    pub revision: u64,
 }
 impl Desktop {
     pub fn new(
@@ -180,6 +181,7 @@ impl Desktop {
                 bounds: rect,
                 pointer: Pointer::new(device, cursor).unwrap_or(None),
                 presented: false,
+                revision: 0,
             })
         }
     }
@@ -246,14 +248,19 @@ impl Desktop {
                     Update::Image => {}
                 }
                 let src: ID3D11Texture2D = resource.ok_or(E_FAIL)?.cast()?;
+                self.dirty = self.dirty_rect(info.TotalMetadataBufferSize);
                 if self.direct {
-                    self.dirty = self.dirty_rect(info.TotalMetadataBufferSize);
                     self.image = Some(src);
                 } else {
-                    self.context
-                        .CopyResource(self.image.as_ref().ok_or(E_FAIL)?, &src);
+                    super::copy_retained(
+                        &self.context,
+                        self.image.as_ref().ok_or(E_FAIL)?,
+                        &src,
+                        self.dirty,
+                    );
                 }
                 self.has_image = true;
+                self.revision = self.revision.wrapping_add(1);
                 self.presented = true;
                 Ok(true)
             })();

@@ -29,6 +29,9 @@ impl Drop for Packet {
 #[derive(Default)]
 pub struct Counters {
     pub frames: AtomicU64,
+    pub keyframes: AtomicU64,
+    pub upload_budget: AtomicU64,
+    pub requested_bps: AtomicU64,
     pub repeated: AtomicU64,
     pub encoder_late: AtomicU64,
     pub encoder_limited: AtomicU64,
@@ -88,6 +91,12 @@ enum Writer {
 const UPLOAD_VIDEO: usize = 30;
 const UPLOAD_AUDIO: usize = 48;
 
+struct Backlog {
+    since: u64,
+    pending: usize,
+    large_in_flight: bool,
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
@@ -95,22 +104,36 @@ struct Sink {
     stats: Arc<Counters>,
     outstanding: [Arc<AtomicUsize>; 3],
     writer: Writer,
-    backed_up_since: Option<u64>,
+    backlog: Option<Backlog>,
     waiting: bool,
     config_failed: bool,
 }
 
 impl Sink {
     fn observe_upload(&mut self, us: u64, duration: u32) {
-        // Count pending video frames, not interleaved packets. A second
-        // audio mix must not make an identical upload look twice as slow.
-        // Allow a brief queue behind a large IDR. Actual loss signals
-        // congestion immediately, even before this grace period expires.
+        // Count only video. A large IDR can hold up the next 200–350 ms
+        // of motion even on a healthy link. After it clears, judge whether
+        // the queue is actually shrinking. Do not extend the grace period
+        // near the half-second queue limit, or after an actual loss.
         let pending = self.outstanding[1].load(Relaxed);
         let threshold = if duration >= 30_000 { 6 } else { 12 };
         if pending < threshold {
-            self.backed_up_since = None;
-        } else if us.saturating_sub(*self.backed_up_since.get_or_insert(us)) >= 200_000 {
+            self.backlog = None;
+            return;
+        }
+        let large_in_flight = self.outstanding[2].load(Relaxed) != 0;
+        let window = self.backlog.get_or_insert(Backlog {
+            since: us,
+            pending,
+            large_in_flight,
+        });
+        if pending >= threshold * 2 {
+            self.stats.pressure.store(true, Relaxed);
+        } else if (window.large_in_flight && !large_in_flight) || pending < window.pending {
+            window.since = us;
+            window.pending = pending;
+            window.large_in_flight = large_in_flight;
+        } else if us.saturating_sub(window.since) >= 200_000 {
             self.stats.pressure.store(true, Relaxed);
         }
     }
@@ -199,7 +222,7 @@ impl Fanout {
             stats,
             outstanding: Default::default(),
             writer,
-            backed_up_since: None,
+            backlog: None,
             waiting: true,
             config_failed: false,
         });
@@ -475,6 +498,8 @@ pub struct RateCap {
     last: u64,
     step: usize,
     stepped: u64,
+    last_low: u64,
+    trimming: bool,
     limit: u32,
     local: bool,
 }
@@ -490,6 +515,7 @@ impl RateCap {
     }
 
     pub fn allow(&mut self, now_us: u64, limit: u32) -> bool {
+        let changed = self.limit != limit;
         self.limit = limit;
         let drained = now_us.saturating_sub(self.last).min(60_000_000) * limit as u64 / 1_000_000;
         self.last = now_us;
@@ -512,6 +538,19 @@ impl RateCap {
         } else if percent < 25 {
             self.step = 0;
         }
+        // A driver running a few percent high can build up real debt over
+        // several GOPs, even if every keyframe qualifies for a discount.
+        // Ease it down before either a 30% cut or a missed frame. Wait for
+        // sustained occupancy so an isolated keyframe can drain normally.
+        if changed || self.step != 0 || self.level * 100 < room * 15 {
+            self.last_low = now_us;
+            self.trimming = false;
+        } else if !self.local
+            && self.level * 100 >= room * 35
+            && now_us.saturating_sub(self.last_low) >= 1_500_000
+        {
+            self.trimming = true;
+        }
         self.level <= room
     }
     fn room(&self) -> u64 {
@@ -530,8 +569,12 @@ impl RateCap {
     pub fn ceiling(&self, target: u32) -> u32 {
         // Network and thermal limits already constrain admission. Apply
         // the tighter correction once, against the original encoder target.
-        self.limit
-            .min((target as u64 * [100, 70, 50, 35, 25, 15][self.step] / 100) as u32)
+        let percent = if self.trimming {
+            90
+        } else {
+            [100, 70, 50, 35, 25, 15][self.step]
+        };
+        self.limit.min((target as u64 * percent / 100) as u32)
     }
 }
 #[cfg(test)]
@@ -581,6 +624,60 @@ mod tests {
         assert!(c.ceiling(4_000_000) < 4_000_000);
         assert!(c.allow(2000000, 4_000_000));
         assert_eq!(c.ceiling(4_000_000), 4_000_000);
+    }
+
+    #[test]
+    fn a_gradual_overrun_with_large_keys_uses_a_small_correction_without_skips() {
+        // Model a driver that follows a bitrate request after three frames.
+        // The large key at the start of each two-second GOP is legitimate.
+        let target = 6_000_000;
+        for fps in [30u64, 60] {
+            for excess in [0, 3, 5] {
+                let mut cap = RateCap::new(true);
+                let mut delayed = [target; 3];
+                let mut minimum = target;
+                let mut total = 0;
+                for i in 0..32 * fps {
+                    let tick = i * 1_000_000 / fps;
+                    assert!(cap.allow(tick, target), "{fps} fps, +{excess}% at {tick}");
+                    let request = cap.ceiling(target);
+                    minimum = minimum.min(request);
+                    let rate = std::mem::replace(&mut delayed[i as usize % 3], request);
+                    let key = i.is_multiple_of(2 * fps);
+                    let size = if key {
+                        300_000
+                    } else {
+                        (1_500_000 * (100 + excess) / 100 - 300_000) / (2 * fps - 1)
+                    };
+                    let bytes =
+                        (size * u64::from(rate) + u64::from(target) / 2) / u64::from(target);
+                    cap.sent(bytes as usize, key);
+                    total += bytes * 8;
+                }
+                assert_eq!(minimum, if excess == 0 { target } else { 5_400_000 });
+                assert!((5_900_000..=6_100_000).contains(&(total / 32)));
+                assert!(cap.allow(34_000_000, target));
+                assert_eq!(cap.ceiling(target), target);
+            }
+        }
+    }
+
+    #[test]
+    fn gradual_feedback_leaves_the_emergency_cap_and_local_recordings_intact() {
+        let target = 6_000_000;
+        let mut upload = RateCap::new(true);
+        let mut local = RateCap::new(false);
+        for cap in [&mut upload, &mut local] {
+            for i in 0..=180 {
+                assert!(cap.allow(i * 1_000_000 / 60, target));
+                cap.sent(13_500, false);
+            }
+        }
+        assert_eq!(local.ceiling(target), target);
+        assert_eq!(upload.ceiling(target), 5_400_000);
+        upload.sent(400_000, false);
+        assert!(!upload.allow(3_016_667, target));
+        assert!(upload.ceiling(target) <= 2_100_000);
     }
 
     #[test]
@@ -661,6 +758,9 @@ impl Bandwidth {
             last_cut: None,
         }
     }
+    pub fn upload_budget(&self) -> u32 {
+        self.network
+    }
     pub fn update(&mut self, us: u64, busy: bool, hot: bool) -> u32 {
         if busy {
             self.last_raise = us;
@@ -731,6 +831,63 @@ mod fanout_tests {
         assert_eq!(packets.len(), 18 + 2 * audio as usize);
         assert_eq!(packets.iter().filter(|p| p.vod).count(), audio as usize);
         assert_eq!(stats.dropped.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn recovering_keyframe_queues_keep_full_bitrate_but_a_slow_link_still_backs_off() {
+        // Feed the same two-second 6 Mbps GOP and two 160 kbps AAC tracks
+        // to each simulated socket. A packet stays in flight until the link
+        // has carried all of its bytes, including approximate RTMP overhead.
+        for fps in [30u64, 60] {
+            for key in [150_000, 220_000, 260_000, 300_000] {
+                let idr = vec![1; key];
+                let delta = vec![2; (1_500_000 - key) / (2 * fps as usize - 1)];
+                for kbps in [5000, 6500, 7000, 7500, 8000, 9000, 10000] {
+                    let link = kbps * 1000u64;
+                    let mut out = Fanout::new(6_000_000);
+                    let stats = Arc::<Counters>::default();
+                    stats.live.store(true, Relaxed);
+                    let rx = out.add_routed(stats.clone(), 0, Some(1));
+                    let mut pending = std::collections::VecDeque::new();
+                    let mut due = 0u64;
+                    let mut audio = 0u64;
+                    let mut cut = None;
+                    for i in 0..10 * fps {
+                        let us = i * 1_000_000 / fps;
+                        while pending.front().is_some_and(|&(end, _)| end <= us) {
+                            pending.pop_front();
+                        }
+                        let duration = (1_000_000 / fps) as u32;
+                        if i % (2 * fps) == 0 {
+                            out.send(Kind::Config, us, 0, &[0; 50]);
+                            out.send(Kind::Key, us, duration, &idr);
+                        } else {
+                            out.send(Kind::Video, us, duration, &delta);
+                        }
+                        while audio * 1_024_000_000 / 48_000 <= us {
+                            for track in 0..2 {
+                                out.audio(track, audio * 1_024_000_000 / 48_000, &[3; 426]);
+                            }
+                            audio += 1;
+                        }
+                        for p in rx.try_iter() {
+                            due = due.max(us)
+                                + ((p.data.len() + 17) as u64 * 8_000_000).div_ceil(link);
+                            pending.push_back((due, p));
+                        }
+                        if out.feedback().0 {
+                            cut.get_or_insert(us);
+                        }
+                    }
+                    if link < 6_000_000 {
+                        assert!(cut.is_some_and(|t| t <= 600_000));
+                    } else {
+                        assert_eq!(cut, None, "{fps} fps, {key} byte key, {link} bps");
+                        assert_eq!(stats.dropped.load(Relaxed), 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

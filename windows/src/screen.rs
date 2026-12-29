@@ -389,6 +389,30 @@ impl Target {
 }
 
 const BGRA: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+/// Both retained copies use the same coordinates as the source. Only DXGI
+/// provides a validated dirty rectangle. A new texture always needs a full copy.
+pub(crate) unsafe fn copy_retained(
+    context: &ID3D11DeviceContext,
+    dst: &ID3D11Texture2D,
+    src: &ID3D11Texture2D,
+    dirty: Option<RECT>,
+) {
+    if let Some(r) = dirty {
+        let region = D3D11_BOX {
+            left: r.left as u32,
+            top: r.top as u32,
+            right: r.right as u32,
+            bottom: r.bottom as u32,
+            back: 1,
+            ..Default::default()
+        };
+        context.CopySubresourceRegion(dst, 0, region.left, region.top, 0, src, 0, Some(&region));
+    } else {
+        context.CopyResource(dst, src);
+    }
+}
+
 struct CaptureItem {
     device: IDirect3DDevice,
     item: GraphicsCaptureItem,
@@ -481,13 +505,13 @@ impl CaptureItem {
     }
     pub fn fps(&mut self, fps: u32) {
         let rate = self.browser_fps.map_or(fps, |limit| limit.min(fps));
-        // A 60 Hz window can present a little before 16.667 ms. Give WGC
-        // sub-millisecond tolerance so a slightly early frame isn't delayed
-        // another refresh. Output cadence and explicit browser caps stay exact.
-        let duration = if rate == 60 && self.browser_fps.is_none() {
-            160_000
-        } else {
-            10_000_000 / rate as i64
+        // A window can present just early enough to miss WGC's minimum
+        // interval by a fraction of a millisecond and lose a whole refresh.
+        // The output clock and explicitly limited browser inputs stay exact.
+        let duration = match (rate, self.browser_fps) {
+            (60, None) => 160_000,
+            (30, None) => 326_667,
+            _ => 10_000_000 / rate as i64,
         };
         let applied = self
             .session
@@ -680,6 +704,14 @@ impl Screen {
             Source::Item(_) if self.target.kind() == SourceList::Displays => "Display WGC",
             Source::Item(_) | Source::Camera(_) => self.target.kind().label(),
             Source::Waiting => "Waiting for desktop",
+        }
+    }
+    /// Only the encoder's retained DXGI desktop has a stable, shader-readable
+    /// surface. Do not retain a borrowed WGC, camera or preview pool slot.
+    pub fn desktop_revision(&self) -> Option<u64> {
+        match &self.source {
+            Source::Display(d) if self.preview_lines.is_none() => Some(d.revision),
+            _ => None,
         }
     }
     pub fn dirty_rect(&self) -> Option<RECT> {

@@ -2,7 +2,7 @@
 use crate::{capture::State, secrets};
 use capture_studio::audience::{
     network::{Connection, Login, Shared},
-    AlertRenderer, Channel, OverlayRouting, Settings, StreamTiles, Tiles,
+    Channel, OverlayRenderer, OverlayRouting, Settings, StreamTiles, Tiles,
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
@@ -126,10 +126,8 @@ pub fn produce(
     let _connection = listen(network.board.clone(), &settings);
     let mut previewing = false;
     let mut publishing = false;
-    let mut last: Option<capture_studio::audience::Display> = None;
     let mut art = None;
-    let mut alerts = AlertRenderer::default();
-    let mut renderer = capture_studio::audience::chat::ChatRenderer::default();
+    let mut renderer = OverlayRenderer::default();
     let mut emotes = settings
         .includes_twitch()
         .then(capture_studio::audience::network::Emotes::start)
@@ -147,10 +145,10 @@ pub fn produce(
             .and_then(|mut b| routing.display(&mut b, &options, visible, now));
         let images_changed = emotes
             .as_mut()
-            .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer));
-        if images_changed || display != last || visible != previewing {
+            .is_some_and(|cache| cache.update(display.as_ref(), &mut renderer.chat));
+        if images_changed || display.as_ref() != renderer.last() || visible != previewing {
             previewing = visible;
-            let previous = last.as_ref().and_then(|d| d.alert.as_ref());
+            let previous = renderer.last().and_then(|d| d.alert.as_ref());
             let current = display.as_ref().and_then(|d| d.alert.as_ref());
             if current != previous {
                 let samples = display
@@ -167,7 +165,7 @@ pub fn produce(
             // Decode artwork once per alert, even when chat changes every second.
             if current != previous
                 || display.as_ref().map(|d| &d.design.image)
-                    != last.as_ref().map(|d| &d.design.image)
+                    != renderer.last().map(|d| &d.design.image)
             {
                 art = display
                     .as_ref()
@@ -175,23 +173,13 @@ pub fn produce(
                     .and_then(|d| d.design.image.as_deref())
                     .and_then(capture_studio::editor::picture);
             }
-            let next = display.as_ref().map(|d| {
-                Arc::new(Tiles::render_cached(
-                    d,
-                    art.as_ref(),
-                    &mut renderer,
-                    &mut alerts,
-                ))
-            });
-            // The editor needs premultiplied RGBA. Keep only the latest tiles
-            // and let every encoder share the converted copy as before.
+            let next = renderer.update(&routing, display, art.as_ref(), visible, images_changed);
             if let Ok(mut tiles) = state.preview.tiles.lock() {
                 if network.stop.load(Relaxed) {
                     break;
                 }
-                *tiles = if previewing { next.clone() } else { None };
+                *tiles = renderer.preview();
             }
-            let next = next.and_then(|tiles| routing.publish(tiles, options.overlay));
             // Clear the last public tile once when a source becomes private.
             // Private animations must not force fresh GPU work on every frame.
             if publishing || next.is_some() {
@@ -199,10 +187,9 @@ pub fn produce(
                 let _ = pending.try_recv();
                 let _ = tx.try_send(next);
             }
-            last = display;
         }
         let idle = Duration::from_millis(if options.overlay.chat { 100 } else { 1000 });
-        let wait = last.as_ref().map_or(idle, |d| d.next_frame(now, idle));
+        let wait = renderer.last().map_or(idle, |d| d.next_frame(now, idle));
         if wait.is_zero() {
             // The capture loop asks for the next frame as it takes this one.
             // A timeout also allows prompt shutdown if video has stopped.

@@ -54,6 +54,28 @@ pub fn damage(size: [i32; 2], rects: impl Iterator<Item = [i32; 4]>) -> Option<[
         .then_some(bounds)
 }
 
+/// Capture and editor clocks are independent. If the editor misses a
+/// presentation, its next patch must include all the intervening changes.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub enum PendingDamage {
+    #[default]
+    Clean,
+    Full,
+    Patch([i32; 4]),
+}
+
+impl PendingDamage {
+    pub fn add(&mut self, size: [i32; 2], patch: Option<[i32; 4]>) {
+        *self = match (&*self, patch) {
+            (Self::Clean, Some(r)) => Self::Patch(r),
+            (Self::Patch(old), Some(r)) => {
+                damage(size, [*old, r].into_iter()).map_or(Self::Full, Self::Patch)
+            }
+            _ => Self::Full,
+        };
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Capture,
@@ -122,6 +144,25 @@ impl DisplayAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_damage_accumulates_until_presented_and_full_refresh_wins() {
+        use PendingDamage::*;
+        let size = [3840, 2160];
+        let mut pending = Clean;
+        let rect = Some([16, 20, 336, 140]);
+        pending.add(size, rect);
+        pending.add(size, Some([25, 16, 350, 118]));
+        assert_eq!(std::mem::take(&mut pending), Patch([16, 16, 350, 140]));
+        assert_eq!(pending, Clean);
+        pending.add(size, rect);
+        pending.add(size, Some([3800, 2000, 3840, 2160]));
+        assert_eq!(std::mem::take(&mut pending), Full);
+        pending.add(size, rect);
+        pending.add(size, None);
+        pending.add(size, rect);
+        assert_eq!(pending, Full);
+    }
 
     #[test]
     fn encoder_and_scaled_preview_retain_a_texture() {
