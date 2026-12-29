@@ -706,6 +706,14 @@ impl Screen {
             Source::Waiting => "Waiting for desktop",
         }
     }
+    /// Only the encoder's retained DXGI desktop has a stable, shader-readable
+    /// surface. Do not retain a borrowed WGC, camera or preview pool slot.
+    pub fn desktop_revision(&self) -> Option<u64> {
+        match &self.source {
+            Source::Display(d) if self.preview_lines.is_none() => Some(d.revision),
+            _ => None,
+        }
+    }
     pub fn dirty_rect(&self) -> Option<RECT> {
         match &self.source {
             Source::Display(d) => d.dirty,

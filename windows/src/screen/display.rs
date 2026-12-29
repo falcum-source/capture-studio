@@ -122,6 +122,7 @@ pub(super) struct Desktop {
     bounds: RECT,
     pub pointer: Option<Pointer>,
     pub presented: bool,
+    pub revision: u64,
 }
 impl Desktop {
     pub fn new(
@@ -180,6 +181,7 @@ impl Desktop {
                 bounds: rect,
                 pointer: Pointer::new(device, cursor).unwrap_or(None),
                 presented: false,
+                revision: 0,
             })
         }
     }
@@ -258,6 +260,7 @@ impl Desktop {
                     );
                 }
                 self.has_image = true;
+                self.revision = self.revision.wrapping_add(1);
                 self.presented = true;
                 Ok(true)
             })();

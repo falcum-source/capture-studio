@@ -2,6 +2,7 @@
 //! is for static artwork or a new chat/alert tile. A separate desktop pointer
 //! texture is shared across outputs. Screen pixels never leave the GPU.
 mod blur;
+mod detail;
 use crate::{
     samples::Inputs,
     screen::{Screen, Track},
@@ -127,6 +128,7 @@ pub struct Processor {
     context: ID3D11DeviceContext,
     live: [Option<LiveTexture>; 2],
     blur: Blur,
+    detail: detail::Downscale,
     device: ID3D11Device,
     vd: ID3D11VideoDevice,
     vc: ID3D11VideoContext,
@@ -247,6 +249,7 @@ impl Processor {
                 context,
                 live: [None, None],
                 blur: Blur::default(),
+                detail: Default::default(),
                 device: device.clone(),
                 vd,
                 rotation: caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32
@@ -403,6 +406,7 @@ impl Processor {
 
     pub(crate) fn apply_scene(&mut self, prepared: PreparedScene) {
         self.blur.clear();
+        self.detail.reset();
         self.layers = prepared.0;
         self.overlay_failed = false;
         self.live = [None, None];
@@ -724,7 +728,20 @@ impl Processor {
             }
         }
         let (source, dest) = (rect(src), rect(dst));
-        let (view, region) = if fx.blur == 0 {
+        let detail = if self.detail.enabled()
+            && batch.count == 0
+            && matches!(slot, Slot::Video(_))
+            && fx.blur == 0
+            && fx.opacity == 100
+            && orientation == Orientation::IDENTITY
+        {
+            self.downscale(screen, texture, src, dst)
+        } else {
+            None
+        };
+        let (view, region) = if let Some(scaled) = detail {
+            scaled
+        } else if fx.blur == 0 {
             (self.cached(texture)?, source)
         } else {
             let kind = if screen.browser() {
