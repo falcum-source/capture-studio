@@ -38,6 +38,7 @@ pub struct Counters {
     pub encoder_busy: AtomicU64,
     pub encoder_invalid: AtomicU64,
     pub dropped: AtomicU64,
+    pub audio_dropped: AtomicU64,
     pub sent: AtomicU64,
     pub pressure: AtomicBool,
     /// One throughput sample from a growing TCP send queue. Zero when idle.
@@ -88,10 +89,13 @@ enum Writer {
     Upload,
 }
 
-// Half a second at 60 fps plus two 48 kHz AAC tracks (1024 samples
-// per packet). Leave two channel slots free for fresh decoder headers/IDR.
+// Half a second of video at 60 fps. Keep the existing pressure signal
+// at 50 small packets, but let audio bridge one full two-second GOP
+// (48 kHz AAC, 1024 samples per packet) on each active track.
 const UPLOAD_VIDEO: usize = 30;
-const UPLOAD_AUDIO: usize = 48;
+const UPLOAD_RESUME: usize = 18;
+const AUDIO_PRESSURE: usize = 50;
+const UPLOAD_AUDIO: usize = 96;
 
 struct Backlog {
     since: u64,
@@ -149,6 +153,14 @@ impl Delivery {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoState {
+    AwaitingKey,
+    Playing,
+    // Audio is independent of the lost video prediction chain.
+    Recovering,
+}
+
 struct Sink {
     track: usize,
     vod: Option<usize>,
@@ -158,20 +170,40 @@ struct Sink {
     writer: Writer,
     backlog: Option<Backlog>,
     delivery: Delivery,
-    waiting: bool,
+    video: VideoState,
     config_failed: bool,
 }
 
 impl Sink {
+    fn wait_for_key(&mut self) {
+        // A new connection, recording or spool must still start on a key.
+        // Only an established live upload can continue with audio alone.
+        self.video = if self.writer == Writer::Upload && self.video != VideoState::AwaitingKey {
+            VideoState::Recovering
+        } else {
+            VideoState::AwaitingKey
+        };
+        self.stats.request_key.store(true, Relaxed);
+    }
+
     fn feedback(&self) -> (bool, bool, u64) {
         if self.stats.failed.load(Relaxed) {
             return (false, false, 0);
         }
         let bps = self.stats.congested_bps.swap(0, Relaxed);
         let busy = self.stats.pressure.swap(false, Relaxed) || bps != 0;
-        // Leave the request pending until a stalled writer can catch up.
-        let key =
-            (!self.waiting || self.tx.len() < 6) && self.stats.request_key.swap(false, Relaxed);
+        // Defer a new key until there's room for the key and at least
+        // 200 ms of following video at 60 fps. Count in-flight video,
+        // including a blocked socket write, without waiting for AAC.
+        let ready = match self.video {
+            VideoState::Playing => true,
+            VideoState::AwaitingKey => self.tx.len() < 6,
+            VideoState::Recovering => {
+                self.outstanding[1].load(Relaxed) < UPLOAD_RESUME
+                    && self.outstanding[2].load(Relaxed) < 2
+            }
+        };
+        let key = ready && self.stats.request_key.swap(false, Relaxed);
         (busy, key, bps)
     }
 
@@ -207,10 +239,11 @@ impl Sink {
         if self.writer == Writer::Upload {
             self.stats.pressure.store(true, Relaxed);
         }
-        if kind != Kind::Audio {
-            self.waiting = true;
+        if kind == Kind::Audio {
+            self.stats.audio_dropped.fetch_add(1, Relaxed);
+        } else {
             self.stats.dropped.fetch_add(1, Relaxed);
-            self.stats.request_key.store(true, Relaxed);
+            self.wait_for_key();
         }
     }
 }
@@ -276,7 +309,9 @@ impl Fanout {
         writer: Writer,
     ) -> Receiver<Packet> {
         let (tx, rx) = bounded(if writer == Writer::Upload {
-            UPLOAD_VIDEO + UPLOAD_AUDIO + 4
+            // Routing can change in place. Reserve space for both tracks
+            // and two header/key pairs, allocating payloads only on demand.
+            UPLOAD_VIDEO + 2 * UPLOAD_AUDIO + 4
         } else {
             36
         });
@@ -289,7 +324,7 @@ impl Fanout {
             writer,
             backlog: None,
             delivery: Delivery::default(),
-            waiting: true,
+            video: VideoState::AwaitingKey,
             config_failed: false,
         });
         rx
@@ -315,8 +350,7 @@ impl Fanout {
     }
     pub fn wait_for_key(&mut self) {
         for s in &mut self.sinks {
-            s.waiting = true;
-            s.stats.request_key.store(true, Relaxed);
+            s.wait_for_key();
         }
     }
     pub fn feedback(&self) -> (bool, bool) {
@@ -409,26 +443,40 @@ impl Fanout {
                     s.delivery.settle_until = us.saturating_add(750_000);
                 }
             }
-            if s.waiting && !sync {
+            if s.video != VideoState::Playing && !sync {
                 if kind == Kind::Video {
                     s.stats.dropped.fetch_add(1, Relaxed);
+                    continue;
                 }
-                continue;
+                if s.video == VideoState::AwaitingKey {
+                    continue;
+                }
             }
             if kind == Kind::Key && s.config_failed {
                 continue;
             }
             // Keep space for a fresh configuration and key even under load.
             let count = &s.outstanding[class];
+            let pending = count.load(Relaxed);
             let (small, video, backlog) = if s.writer == Writer::Upload {
-                (UPLOAD_AUDIO + 2, UPLOAD_VIDEO, UPLOAD_AUDIO + UPLOAD_VIDEO)
+                if kind == Kind::Audio && pending >= AUDIO_PRESSURE {
+                    s.stats.pressure.store(true, Relaxed);
+                }
+                // Allow two in-flight small packets in addition to the
+                // audio queue. Reserve two more slots for decoder headers.
+                let audio = UPLOAD_AUDIO * (1 + usize::from(s.vod.is_some()));
+                (
+                    audio + if sync { 4 } else { 2 },
+                    UPLOAD_VIDEO,
+                    audio + UPLOAD_VIDEO,
+                )
             } else {
                 (22, 12, 30)
             };
             let max = [small, video, if sync { 2 } else { 1 }][class];
             let ok = bytes.len() <= self.limits[class]
                 && (sync || s.tx.len() < backlog)
-                && count.load(Relaxed) < max
+                && pending < max
                 && {
                     let data = shared.get_or_insert_with(|| self.pools[class].copy(bytes));
                     count.fetch_add(1, Relaxed);
@@ -447,7 +495,7 @@ impl Fanout {
             }
             if ok {
                 if kind == Kind::Key {
-                    s.waiting = false;
+                    s.video = VideoState::Playing;
                 }
                 sent += 1;
             } else {
@@ -732,6 +780,154 @@ mod tests {
         assert_eq!(tx.send(Kind::Video, 51, 1, &[3]), 0);
         assert_eq!(tx.send(Kind::Key, 52, 1, &[3]), 1);
         assert_eq!(tx.send(Kind::Video, 53, 1, &[3]), 1);
+    }
+
+    #[test]
+    fn a_full_video_queue_keeps_both_audio_tracks_without_delaying_the_next_key() {
+        let mut tx = Fanout::new(6_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = tx.add_routed(stats.clone(), 2, Some(4));
+        assert_eq!(tx.audio(2, 0, &[1]), 0);
+        assert_eq!(tx.send(Kind::Key, 0, 1, &[1]), 1);
+        drop(rx.try_recv().unwrap());
+        for i in 1..=UPLOAD_VIDEO {
+            assert_eq!(tx.send(Kind::Video, i as u64, 1, &[2]), 1);
+        }
+        assert_eq!(tx.send(Kind::Video, 31, 1, &[3]), 0);
+        for us in 32..40 {
+            assert_eq!(tx.audio(2, us, &[5]), 1);
+            assert_eq!(tx.audio(4, us, &[7]), 1);
+            assert_eq!(tx.audio(3, us, &[8]), 0);
+        }
+        for _ in 0..UPLOAD_VIDEO - UPLOAD_RESUME {
+            assert_eq!(rx.try_recv().unwrap().kind, Kind::Video);
+        }
+        assert_eq!(tx.feedback(), (true, false));
+        let writing = rx.try_recv().unwrap();
+        assert_eq!(tx.feedback(), (false, false));
+        drop(writing);
+        assert_eq!(tx.feedback(), (false, true));
+        assert_eq!(tx.send(Kind::Video, 40, 1, &[3]), 0);
+        assert_eq!(tx.send(Kind::Config, 41, 0, &[4]), 1);
+        assert_eq!(tx.send(Kind::Key, 41, 1, &[1]), 1);
+        assert_eq!(tx.send(Kind::Video, 42, 1, &[2]), 1);
+        for _ in 0..UPLOAD_RESUME - 1 {
+            assert_eq!(rx.try_recv().unwrap().kind, Kind::Video);
+        }
+        for us in 32..40 {
+            for (vod, sample) in [(false, 5), (true, 7)] {
+                let p = rx.try_recv().unwrap();
+                assert_eq!(
+                    (p.kind, p.us, p.vod, p.data[0]),
+                    (Kind::Audio, us, vod, sample)
+                );
+            }
+        }
+        assert_eq!(
+            rx.try_iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [Kind::Config, Kind::Key, Kind::Video]
+        );
+        assert_eq!(stats.audio_dropped.load(Relaxed), 0);
+        assert_eq!(stats.dropped.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn recovery_audio_is_bounded_and_cannot_take_the_decoder_header_slot() {
+        let mut tx = Fanout::new(4_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = tx.add(stats.clone());
+        tx.send(Kind::Key, 0, 1, &[1]);
+        drop(rx.try_recv().unwrap());
+        tx.wait_for_key();
+        for i in 1..=UPLOAD_AUDIO + 2 {
+            assert_eq!(tx.audio(0, i as u64, &[3]), 1);
+            if i == AUDIO_PRESSURE {
+                assert!(!stats.pressure.load(Relaxed));
+            } else if i == AUDIO_PRESSURE + 1 {
+                assert!(stats.pressure.swap(false, Relaxed));
+                assert_eq!(stats.audio_dropped.load(Relaxed), 0);
+            }
+        }
+        assert_eq!(tx.audio(0, 100, &[4]), 0);
+        assert_eq!(stats.audio_dropped.load(Relaxed), 1);
+        assert_eq!(stats.dropped.load(Relaxed), 0);
+        assert_eq!(tx.feedback(), (true, true));
+        assert_eq!(tx.send(Kind::Config, 101, 0, &[7]), 1);
+        assert_eq!(tx.send(Kind::Key, 101, 1, &[1]), 1);
+        assert_eq!(rx.len(), UPLOAD_AUDIO + 4);
+    }
+
+    #[test]
+    fn both_live_tracks_can_bridge_a_full_gop_after_a_route_change() {
+        let mut tx = Fanout::new(6_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = tx.add(stats.clone());
+        assert_eq!(tx.send(Kind::Key, 0, 1, &[1]), 1);
+        drop(rx.try_recv().unwrap());
+        tx.route(&stats, 2, Some(4));
+        tx.wait_for_key();
+        let mut packets = 0;
+        for sample in (0..96_000u64).step_by(1024) {
+            let us = sample * 1_000_000 / 48_000;
+            assert_eq!(tx.audio(2, us, &[5]), 1);
+            assert_eq!(tx.audio(4, us, &[7]), 1);
+            packets += 2;
+        }
+        assert_eq!(tx.feedback(), (true, true));
+        assert_eq!(tx.send(Kind::Config, 2_000_000, 0, &[4]), 1);
+        assert_eq!(tx.send(Kind::Key, 2_000_000, 1, &[1]), 1);
+        assert_eq!(rx.len(), packets + 2);
+        assert_eq!(stats.audio_dropped.load(Relaxed), 0);
+        for i in 0..packets {
+            let p = rx.try_recv().unwrap();
+            assert_eq!(p.kind, Kind::Audio);
+            assert_eq!(p.vod, i % 2 == 1);
+            assert_eq!(p.data[0], if p.vod { 7 } else { 5 });
+        }
+        assert_eq!(rx.try_recv().unwrap().kind, Kind::Config);
+        assert_eq!(rx.try_recv().unwrap().kind, Kind::Key);
+    }
+
+    #[test]
+    fn recovery_waits_for_a_free_key_buffer_even_after_dequeue() {
+        let mut tx = Fanout::new(4_000_000);
+        let stats = Arc::<Counters>::default();
+        stats.live.store(true, Relaxed);
+        let rx = tx.add(stats);
+        for i in 0..2 {
+            assert_eq!(tx.send(Kind::Key, i, 1, &[1]), 1);
+        }
+        let writing = rx.try_recv().unwrap();
+        tx.wait_for_key();
+        assert_eq!(tx.feedback(), (false, false));
+        drop(writing);
+        assert_eq!(tx.feedback(), (false, true));
+    }
+
+    #[test]
+    fn a_missing_key_never_starts_audio_early_or_changes_the_recording_and_spool() {
+        let mut tx = Fanout::new(4_000_000);
+        let stats = || {
+            let s = Arc::<Counters>::default();
+            s.live.store(true, Relaxed);
+            s
+        };
+        let stream = tx.add(stats());
+        let file = tx.add_disk(stats(), 0);
+        let delay = tx.subscribe(stats(), 0, None, true);
+        tx.wait_for_key();
+        assert_eq!(tx.audio(0, 1, &[1]), 0);
+        assert_eq!(tx.send(Kind::Key, 2, 1, &[1]), 3);
+        tx.wait_for_key();
+        assert_eq!(tx.audio(0, 3, &[2]), 1);
+        assert_eq!(stream.len(), 2);
+        assert_eq!(file.len(), 1);
+        assert_eq!(delay.len(), 1);
+        assert_eq!(tx.send(Kind::Key, 4, 1, &[3]), 3);
+        assert_eq!(tx.audio(0, 5, &[4]), 3);
     }
     #[test]
     fn cap_recovers_after_a_burst() {

@@ -1,4 +1,10 @@
-# Capture Studio 0.1.74 for Windows
+# Capture Studio 0.1.75 for Windows
+
+- On a Strong PC using one encoder, Capture Studio can now use high-quality downscaling for compatible game windows and display captures through Windows Graphics Capture. For best results, keep the full source visible as the bottom layer without cropping, rotation, transparency or blur.
+- If video loses a reference frame during a stream, audio can continue while the encoder prepares the next keyframe. This also covers a separate Twitch VOD track. The **Performance** text report shows dropped audio packets for each active stream.
+- The editor draws square panel borders with less work at common display scales while preserving their colour and transparency.
+
+### Also included from 0.1.74
 
 - When a live upload slows down and video starts queuing up, Capture Studio can lower the bitrate sooner to keep motion smooth. It raises the bitrate in steps as the connection recovers. Your saved settings stay the same.
 - When a stream ends, Capture Studio briefly accepts final replies from the server so Windows can finish sending the last packets.

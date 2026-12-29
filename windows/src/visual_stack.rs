@@ -24,7 +24,7 @@ impl ChangedLayers {
     }
 }
 
-/// One full, uncropped desktop can use the detail filter. Keep transforms
+/// One full desktop or window can use the detail filter. Keep transforms
 /// and small insets on the regular compositor. Never sample outside a crop.
 pub(crate) fn detail_size(
     input: [i32; 2],
@@ -133,6 +133,29 @@ mod tests {
             None
         );
         assert_eq!(detail_size(size, src, [0, 0, 4, 2], [4, 2]), None);
+    }
+
+    #[test]
+    fn fitted_game_windows_follow_the_encoded_canvas_without_sampling_a_crop() {
+        use capture_studio::{draw::rect, studio::Placement};
+        let output = [1664, 936];
+        let canvas = rect(0., 0., 1664., 936.);
+        let filter = |w: i32, h: i32, placement: Placement| {
+            let frame = placement.video_frame(canvas, w as f32 / h as f32);
+            let (src, dst) = frame.video_rects(canvas, w, h);
+            detail_size([w, h], src, dst, output)
+        };
+        assert_eq!(filter(1920, 1080, Placement::FIT), Some(output));
+        assert_eq!(filter(2560, 1440, Placement::FIT), Some(output));
+        // Odd-sized RGB inputs can still produce an even NV12 destination.
+        assert_eq!(filter(1919, 1079, Placement::FIT), Some(output));
+        assert_eq!(filter(3440, 1440, Placement::FIT), Some([1664, 696]));
+        assert_eq!(filter(1080, 1920, Placement::FIT), None);
+        assert_eq!(filter(1280, 720, Placement::FIT), None);
+        let mut cropped = Placement::FIT;
+        cropped.width = 1.;
+        cropped.crop.left = 0.125;
+        assert_eq!(filter(1920, 1080, cropped), None);
     }
 
     #[test]

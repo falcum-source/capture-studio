@@ -983,6 +983,12 @@ fn shared_video_sends_separate_twitch_live_and_vod_aac_but_only_one_mix_elsewher
         assert_eq!(fanout.audio(5, 31_000, &[50]), 2);
         assert_eq!(fanout.audio(2, 31_000, &[20]), 1);
         assert_eq!(fanout.audio(0, 31_000, &[0]), 0);
+        // A missing video reference must block predicted pictures without
+        // muting either independent AAC track on an established connection.
+        fanout.wait_for_key();
+        assert_eq!(fanout.send(Kind::Video, 50_000, 1, &[9]), 0);
+        assert_eq!(fanout.audio(3, 53_000, &[31]), 1);
+        assert_eq!(fanout.audio(5, 52_000, &[51]), 2);
         drop(fanout);
         publish.join().unwrap().unwrap();
     });
@@ -999,6 +1005,8 @@ fn shared_video_sends_separate_twitch_live_and_vod_aac_but_only_one_mix_elsewher
     for (id, ms, body) in [
         (4, 22, &[0xaf, 1, 30][..]),
         (7, 21, &b"\x95\x01mp4a\x01\x32"[..]),
+        (4, 43, &[0xaf, 1, 31][..]),
+        (7, 42, &b"\x95\x01mp4a\x01\x33"[..]),
     ] {
         let header = peer.header::<12>().unwrap();
         assert_eq!(
@@ -1009,12 +1017,14 @@ fn shared_video_sends_separate_twitch_live_and_vod_aac_but_only_one_mix_elsewher
         peer.socket.read_exact(&mut bytes).unwrap();
         assert_eq!(bytes, body);
     }
-    for (receiver, sample) in [(youtube, 50), (disk, 20)] {
+    for (receiver, samples) in [(youtube, &[50, 51][..]), (disk, &[20][..])] {
         let packets: Vec<_> = receiver.try_iter().collect();
-        assert_eq!(packets.len(), 3);
-        assert_eq!(packets[2].kind, Kind::Audio);
-        assert!(!packets[2].vod);
-        assert_eq!(packets[2].data.as_slice(), [sample]);
+        assert_eq!(packets.len(), 2 + samples.len());
+        for (packet, sample) in packets[2..].iter().zip(samples) {
+            assert_eq!(packet.kind, Kind::Audio);
+            assert!(!packet.vod);
+            assert_eq!(packet.data.as_slice(), [*sample]);
+        }
     }
 }
 

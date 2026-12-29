@@ -98,7 +98,7 @@ impl<T> Track<T> {
     }
 }
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     Arc,
 };
 use windows::{
@@ -423,6 +423,7 @@ struct CaptureItem {
     requested: bool,
     pointer: Option<Pointer>,
     presented: bool,
+    revision: u64,
     frame: Option<Direct3D11CaptureFrame>,
     pub texture: Option<ID3D11Texture2D>,
     pub size: SizeInt32,
@@ -490,6 +491,7 @@ impl CaptureItem {
                 requested,
                 pointer,
                 presented: false,
+                revision: 0,
                 frame: None,
                 texture: None,
                 size,
@@ -573,6 +575,10 @@ impl CaptureItem {
             let frame = self.frame.as_ref().ok_or(E_FAIL)?;
             let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
             self.texture = Some(unsafe { surface.GetInterface()? });
+            // WGC recycles the same pool slots. A fresh frame must be
+            // distinguishable even after a skipped tick or a pool reopen.
+            static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
+            self.revision = NEXT_FRAME.fetch_add(1, Relaxed);
         }
         Ok(update)
     }
@@ -659,6 +665,14 @@ impl Source {
         }
     }
 }
+/// A retained desktop is identified by its texture and local revision.
+/// A pooled frame has a unique serial and must be released after drawing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScaleRevision {
+    Desktop(u64),
+    Pooled(u64),
+}
+
 pub struct Screen {
     source: Source,
     access: DisplayAccess,
@@ -706,11 +720,15 @@ impl Screen {
             Source::Waiting => "Waiting for desktop",
         }
     }
-    /// Only the encoder's retained DXGI desktop has a stable, shader-readable
-    /// surface. Do not retain a borrowed WGC, camera or preview pool slot.
-    pub fn desktop_revision(&self) -> Option<u64> {
+    /// Only opaque BGRA inputs on the capture device may be prefiltered.
+    /// Browser alpha, camera formats and preview surfaces have their own paths.
+    pub(crate) fn scale_revision(&self) -> Option<ScaleRevision> {
+        if self.preview_lines.is_some() {
+            return None;
+        }
         match &self.source {
-            Source::Display(d) if self.preview_lines.is_none() => Some(d.revision),
+            Source::Display(d) => Some(ScaleRevision::Desktop(d.revision)),
+            Source::Item(w) if !self.browser() => Some(ScaleRevision::Pooled(w.revision)),
             _ => None,
         }
     }

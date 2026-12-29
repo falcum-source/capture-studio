@@ -2,6 +2,7 @@
 //! Capture textures never enter this module. No render loop or GPU context.
 mod masks;
 mod meters;
+mod panels;
 use crate::studio::{Appearance, ACCENTS};
 use ab_glyph::{point, Font, FontArc, ScaleFont};
 use tiny_skia::{
@@ -333,6 +334,12 @@ impl Canvas {
             5.
         };
         self.round_alpha(r, bg, radius, self.opacity(bg), bg == CARD);
+        if stroke == BORDER
+            && (radius == 0. || !self.style.rounded_controls)
+            && panels::border(&mut self.pixels, [r.x, r.y, r.r(), r.b()], self.scale)
+        {
+            return;
+        }
         let Some(p) = self.shape(r.inset(0.5), (radius - 0.5).max(0.)) else {
             return;
         };
@@ -1053,6 +1060,55 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_outlines_preserve_fractional_edges_and_transparent_pixels() {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(255, 255, 255, 20);
+        for scale in [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5, 3., 4.] {
+            let mut canvas = Canvas::new(104, 96, scale);
+            for (i, pixel) in canvas.pixels.pixels_mut().iter_mut().enumerate() {
+                let a = (i * 89) as u8;
+                *pixel = tiny_skia::PremultipliedColorU8::from_rgba(a, a / 2, 0, a).unwrap();
+            }
+            for i in 0..16 {
+                let x = (i % 4) as f32;
+                let y = (i / 4) as f32;
+                let r = rect(x, y, 18. + y, 14. + x);
+                let mut reference = canvas.pixels.clone();
+                reference.stroke_path(
+                    &canvas.shape(r.inset(0.5), 0.).unwrap(),
+                    &paint,
+                    &Stroke::default(),
+                    canvas.transform(),
+                    None,
+                );
+                assert!(panels::border(
+                    &mut canvas.pixels,
+                    [x, y, r.r(), r.b()],
+                    scale
+                ));
+                assert!(reference.data() == canvas.pixels.data(), "{scale} {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_and_thin_borders_defer_to_the_rasterizer_before_writing() {
+        let mut pixels = Pixmap::new(64, 64).unwrap();
+        for (scale, edges) in [
+            (1., [0.25, 0., 12., 16.]),
+            (0.75, [0., 0., 12., 16.]),
+            (1.1, [0., 0., 12., 16.]),
+            (1.25, [-1., 5., 8., 12.]),
+            (1.25, [2.5, 0., 12., 18.]),
+            (1.5, [0., 3., 3., 14.]),
+            (2., [0., 0., 8., 33.]),
+        ] {
+            assert!(!panels::border(&mut pixels, edges, scale));
+        }
+        assert!(pixels.data().iter().all(|&b| b == 0));
+    }
 
     #[test]
     fn panel_blending_matches_the_rasterizer_for_every_alpha_pair() {
