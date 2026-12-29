@@ -13,6 +13,7 @@ pub struct Destination {
     pub retry: Option<(usize, PublishError)>,
     pub kbps: u64,
     pub dropped: u64,
+    pub audio_dropped: u64,
 }
 
 #[derive(Default, Debug, Clone, PartialEq)]
@@ -206,11 +207,12 @@ impl Performance {
         for (i, d) in self.targets.iter().enumerate().filter(|(_, t)| t.active) {
             let _ = write!(
                 text,
-                "Output {} · {} · {} kbps sent · {} dropped frames\r\n",
+                "Output {} · {} · {} kbps sent · {} dropped frames · {} dropped audio packets\r\n",
                 i + 1,
                 d.label(),
                 d.kbps,
-                d.dropped
+                d.dropped,
+                d.audio_dropped
             );
             if let Some(error) = d.failure {
                 let _ = write!(
@@ -409,10 +411,12 @@ mod tests {
             connected: true,
             kbps: 750,
             dropped: 3,
+            audio_dropped: 5,
             ..Default::default()
         };
         let text = stats.report();
         assert!(text.contains("Output 2 · Connected · 750 kbps sent · 3 dropped"));
+        assert!(text.contains("3 dropped frames · 5 dropped audio packets"));
         assert!(!text.contains("Output 1"));
     }
 }

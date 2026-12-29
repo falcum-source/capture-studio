@@ -515,6 +515,7 @@ impl Capture {
                 };
                 t.service = live.services[slot];
                 t.dropped = stats.dropped.load(Relaxed);
+                t.audio_dropped = stats.audio_dropped.load(Relaxed);
                 if refresh {
                     let sent = stats.sent.load(Relaxed);
                     t.kbps = kbps(sent.saturating_sub(self.last_sent[slot]), delta);
