@@ -289,14 +289,75 @@ impl Tiles {
 }
 
 pub fn to_bgra(bitmap: &mut Pixmap) {
-    for p in bitmap.data_mut().as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        if a != 0 && a < 255 {
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
+    // Transparent margins dominate a sparse scene. Skip whole runs and
+    // unpremultiply translucent text/glass without three divisions per pixel.
+    let (blocks, tail) = bitmap.data_mut().as_chunks_mut::<64>();
+    for block in blocks {
+        if *block != [0; 64] {
+            straight_bgra(block);
         }
-        p.swap(0, 2);
+    }
+    straight_bgra(tail);
+}
+
+fn straight_bgra(bytes: &mut [u8]) {
+    static STRAIGHT: [[u8; 256]; 256] = {
+        let mut table = [[0; 256]; 256];
+        let mut a = 0;
+        while a < 256 {
+            let mut c = 0;
+            while c < 256 {
+                table[a][c] = if a == 0 {
+                    c as u8
+                } else if c >= a {
+                    255
+                } else {
+                    ((c * 255 + a / 2) / a) as u8
+                };
+                c += 1;
+            }
+            a += 1;
+        }
+        table
+    };
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        let row = &STRAIGHT[a as usize];
+        *pixel = [row[b as usize], row[g as usize], row[r as usize], a];
+    }
+}
+
+#[test]
+fn upload_matches_straight_alpha_for_every_channel_and_alpha() {
+    let mut tile = Pixmap::new(273, 1).unwrap();
+    for alpha in 0..=255u8 {
+        for (c, pixel) in tile.data_mut()[64..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            *pixel = [c as u8, 128, 255 - c as u8, alpha];
+        }
+        to_bgra(&mut tile);
+        assert_eq!(&tile.data()[..64], &[0; 64]);
+        let channel = |c: u8| {
+            let a = u32::from(alpha);
+            (u32::from(c) * 255 + a / 2)
+                .checked_div(a)
+                .map_or(c, |v| v.min(255) as u8)
+        };
+        for (c, pixel) in tile.data()[64..].as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(
+                *pixel,
+                [
+                    channel(255 - c as u8),
+                    channel(128),
+                    channel(c as u8),
+                    alpha
+                ]
+            );
+        }
     }
 }
 

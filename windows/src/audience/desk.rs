@@ -134,10 +134,7 @@ impl Editor {
                 return Effect::Redraw;
             }
             ChatReplay => {
-                self.audience
-                    .chat_preview
-                    .borrow_mut()
-                    .replay(&self.doc.audience.chat_style);
+                self.audience.chat_preview.borrow_mut().replay();
                 return Effect::Redraw;
             }
             ChatAdjust(field) => self.doc.audience.chat_style.adjust(field),
