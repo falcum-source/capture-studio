@@ -577,6 +577,64 @@ fn password_errors_are_local_and_do_not_subscribe_after_rejection() {
 }
 
 #[test]
+fn event_authors_and_public_messages_survive_streamerbot_packet_variants() {
+    let (connection, _, mut ws) = setup(None, false);
+    subscribed(&mut ws);
+    for (platform, tag, data) in [
+        (
+            "Twitch",
+            "Follow",
+            json!({"user":{"name":"Host","id":1},"targetUser":{"name":"Sky","login":"sky","id":2}}),
+        ),
+        ("Twitch", "Follow", json!({"user_login":"nova"})),
+        ("Twitch", "Sub", json!({"user":"Rin"})),
+        (
+            "Twitch",
+            "ReSub",
+            json!({"user_name":"Ada","user_id":"3","months":6,"message":{"text":"Six months!"}}),
+        ),
+        (
+            "YouTube",
+            "NewSubscriber",
+            json!({"targetUser":{"displayName":"  Milo  ","login":"milo"}}),
+        ),
+        (
+            "YouTube",
+            "SuperChat",
+            json!({"user":{"name":"Kai"},"superChat":{"amountDisplayString":"$5.00",
+                "userComment":"Good\n luck!"}}),
+        ),
+        (
+            "Twitch",
+            "Cheer",
+            json!({"isAnonymous":true,"user":{"name":"Hidden"},"bits":100,
+                "message":{"parts":[{"text":"Nice "},{"text":"save!"}]}}),
+        ),
+    ] {
+        emit(&mut ws, platform, tag, data);
+    }
+    wait(&connection, |b| {
+        b.alerts.back().is_some_and(|l| l.kind == 4)
+    });
+    {
+        let b = connection.board.lock().unwrap();
+        let names = b.alerts.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            ["Sky", "nova", "Rin", "Ada", "Milo", "Kai", "Anonymous"]
+        );
+        assert_eq!(b.alerts[3].text, "Six months!");
+        assert_eq!(b.alerts[5].alert, "sent a $5.00 Super Chat");
+        assert_eq!(b.alerts[5].text, "Good luck!");
+        assert_eq!(b.alerts[6].text, "Nice save!");
+        assert_eq!(b.chat.len(), 3);
+    }
+    emit(&mut ws, "Twitch", "UserBanned", json!({"targetUserId":2}));
+    emit(&mut ws, "Twitch", "UserBanned", json!({"targetUserId":3}));
+    wait(&connection, |b| b.alerts.len() == 5 && b.chat.len() == 2);
+}
+
+#[test]
 fn subscriptions_gifts_and_raids_use_the_existing_designer_rules() {
     let (connection, _, mut ws) = setup(None, false);
     subscribed(&mut ws);

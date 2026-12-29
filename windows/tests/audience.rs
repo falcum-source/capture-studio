@@ -46,6 +46,20 @@ fn public_video_links_are_normalised_without_fetching_pasted_urls() {
 }
 
 #[test]
+fn twitch_alerts_use_the_login_when_the_display_name_is_missing() {
+    let packets = sample();
+    for mut packet in [packets["twitch"][1].clone(), packets["twitch"][2].clone()] {
+        let event = &mut packet["payload"]["event"];
+        event["user_name"] = json!("  ");
+        event["user_login"] = json!("river");
+        let Some(Event::Message(line)) = twitch(&packet) else {
+            panic!("expected a follow or subscription");
+        };
+        assert_eq!(line.name, "river");
+    }
+}
+
+#[test]
 fn combined_alerts_and_chat_process_duplicates_and_moderation() {
     let mut b = Board::default();
     let sample = sample();
