@@ -147,6 +147,50 @@ mod tests {
     use windows::core::HSTRING;
 
     #[test]
+    #[ignore = "requires an idle OBS Virtual Camera and FFmpeg with DirectShow"]
+    fn another_process_receives_both_layouts() {
+        use std::{process::Command, thread, time::Duration};
+
+        for layout in [CameraLayout::Horizontal, CameraLayout::Vertical] {
+            let mut queue = Queue::open(layout).unwrap();
+            let q = layout.quality();
+            let size = format!("{}x{}", q.width, q.height);
+            let area = (q.width * q.height) as usize;
+            let mut pixels = vec![128; area * 3 / 2];
+            pixels[..area / 2].fill(32);
+            pixels[area / 2..area].fill(192);
+            unsafe { queue.publish(pixels.as_ptr(), q.width as usize, 0) };
+            let reader = thread::spawn(move || {
+                let exe = std::env::var_os("FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+                Command::new(exe)
+                    .args(["-nostdin", "-loglevel", "error", "-f", "dshow"])
+                    .args(["-video_size", &size, "-pixel_format", "nv12"])
+                    .args(["-i", "video=OBS Virtual Camera", "-frames:v", "1"])
+                    .args(["-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"])
+                    .output()
+                    .unwrap()
+            });
+            for frame in 1..=450 {
+                if reader.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(33));
+                unsafe { queue.publish(pixels.as_ptr(), q.width as usize, frame * 33_333_333) };
+            }
+            assert!(reader.is_finished(), "DirectShow did not deliver a frame");
+            let output = reader.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout.len(), pixels.len());
+            assert!(output.stdout == pixels, "unexpected {layout:?} pixels");
+            println!("Verified {layout:?} through OBS Virtual Camera and FFmpeg");
+        }
+    }
+
+    #[test]
     fn filter_reads_both_sizes_with_padding_and_one_producer() {
         let name = HSTRING::from(format!("CaptureStudioCameraTest-{}", std::process::id()));
         for layout in [CameraLayout::Horizontal, CameraLayout::Vertical] {
@@ -174,7 +218,10 @@ mod tests {
                     queue.publish(pixels.as_ptr(), pitch, u64::from(i));
                     assert_eq!((word(0), word(1), word(2)), (i, i, READY));
                     let offset = word(3 + i as usize % 3) as usize;
-                    assert_eq!(offset, 96 + (i as usize % 3) * (32 + width * height * 3 / 2));
+                    assert_eq!(
+                        offset,
+                        96 + (i as usize % 3) * (32 + width * height * 3 / 2)
+                    );
                     let frame = view.Value.cast::<u8>().add(offset);
                     assert_eq!(frame.cast::<u64>().read(), u64::from(i));
                     for row in [0, 1, height - 1, height, height * 3 / 2 - 1] {

@@ -650,11 +650,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let _media =
         Media::start().map_err(|_| "Install the Windows Media Feature Pack to capture video.")?;
     let mut groups = Mode::encoded_groups(doc);
-    let mut fps = groups
-        .iter()
-        .map(|g| g.quality.fps)
-        .max()
-        .unwrap_or(30);
+    let mut fps = groups.iter().map(|g| g.quality.fps).max().unwrap_or(30);
     // Drop video senders before joining sinks, including on early returns.
     let mut workers = Workers {
         active: Active::default(),

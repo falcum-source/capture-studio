@@ -29,7 +29,8 @@ impl View<'_> {
         self.popup(panel);
         let row = |i: f32| rect(x + 8., panel.y + 8. + i * 36., panel.w - 16., 32.);
         if !ui.can_edit_sources() {
-            self.c.centre(row(0.), "Updating outputs…", 13., false, MUTED);
+            self.c
+                .centre(row(0.), "Updating outputs…", 13., false, MUTED);
         } else if let Some(layout) = layout {
             self.button(
                 row(0.),
