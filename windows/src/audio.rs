@@ -523,6 +523,21 @@ pub fn run(
     let mut last = None;
     let mut us = 0;
     while !control.stop.load(Relaxed) {
+        // A virtual camera can be the only remaining output. Release the
+        // readers and AAC transforms until a file or stream subscribes again.
+        if control.tracks.load(Relaxed) == 0 {
+            if last.take().is_some() {
+                listen = None;
+                for input in &mut inputs {
+                    input.source = None;
+                }
+                encoders.clear();
+                subscribed = 0;
+                cue = Default::default();
+            }
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         // Take input changes and the corresponding levels together. Release
         // the lock before opening devices or processing a single sample.
         let (next, s, trims) = {

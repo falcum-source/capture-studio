@@ -1,5 +1,6 @@
 //! Session lifetime and thread boundaries. No desktop painting or UI timers
 //! here. Only compressed media crosses from capture to disk or sockets.
+mod camera;
 mod outputs;
 use crate::{
     audio::{self, Control},
@@ -10,14 +11,14 @@ use crate::{
 };
 use capture_studio::{
     editor::{Artwork, Editor, SceneSnapshot},
-    live::{Live, Mode},
+    live::{CameraLayout, Live, Mode},
     media::Counters,
     outputs::{Group, SLOTS},
     performance::{kbps, Performance},
     record::Recorder,
     rtmp::{routes, Endpoint, PublishError},
     sound::Settings,
-    studio::Studio,
+    studio::{Quality, Studio},
     transition::{Switch, Timeline},
 };
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -37,6 +38,7 @@ use windows::Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessagin
 
 type Layers = Vec<Arc<[Artwork]>>;
 struct Change {
+    camera: Option<camera::Spec>,
     scene: Arc<SceneSnapshot>,
     done: Sender<Result<(), Arc<SceneSnapshot>>>,
     plan: Plan,
@@ -44,6 +46,16 @@ struct Change {
     layers: Layers,
     switch: Option<Switch>,
 }
+fn artwork(editor: &Editor, q: Quality, streaming: bool) -> Result<Vec<Artwork>, String> {
+    let mut layers = editor.artwork(q.width, q.height, streaming)?;
+    for layer in &mut layers {
+        if let Artwork::Static(bitmap) = layer {
+            capture_studio::audience::to_bgra(bitmap);
+        }
+    }
+    Ok(layers)
+}
+
 fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
     let mut layers: Layers = Vec::with_capacity(groups.len());
     for (i, g) in groups.iter().enumerate() {
@@ -58,13 +70,7 @@ fn overlays(editor: &Editor, groups: &[Group]) -> Result<Layers, String> {
             layers.push(layers[j].clone());
             continue;
         }
-        let mut artwork = editor.artwork(q.width, q.height, !g.slots.is_empty())?;
-        for layer in &mut artwork {
-            if let Artwork::Static(bitmap) = layer {
-                capture_studio::audience::to_bgra(bitmap);
-            }
-        }
-        layers.push(artwork.into());
+        layers.push(artwork(editor, q, !g.slots.is_empty())?.into());
     }
     Ok(layers)
 }
@@ -83,6 +89,7 @@ pub struct State {
     pub stats: Arc<Counters>,
     meters: Mutex<Vec<Meter>>,
     audio_failed: AtomicBool,
+    camera_failed: AtomicBool,
     notes: Sender<String>,
 }
 pub struct Capture {
@@ -115,10 +122,13 @@ impl Capture {
         let doc = mode.plan(&editor.doc)?;
         let live = Live::new(mode, &doc);
         if plan.missing.iter().any(|&i| {
+            let layer = &doc.scene().layers[i];
             live.groups.iter().any(|group| {
                 let q = group.quality;
-                doc.scene().layers[i].shown(usize::from(q.width < q.height))
-            })
+                layer.shown(usize::from(q.width < q.height))
+            }) || live
+                .camera
+                .is_some_and(|layout| layer.shown(usize::from(layout == CameraLayout::Vertical)))
         }) {
             return Err(
                 "Reconnect or hide the unavailable sources before starting capture.".into(),
@@ -128,7 +138,12 @@ impl Capture {
         let (notes, rx) = bounded(16);
         let (layers, commands) = bounded(1);
         let (request, changes) = bounded(1);
-        let active = Active::default().next(&doc);
+        let mut active = Active::default().next(&doc);
+        active.camera = live.camera;
+        let camera = live
+            .camera
+            .map(|layout| camera::Spec::new(editor, layout))
+            .transpose()?;
         let pending = commands.clone();
         let state = Arc::new(State {
             preview: Arc::default(),
@@ -141,6 +156,7 @@ impl Capture {
             stats: Arc::default(),
             meters: Mutex::default(),
             audio_failed: AtomicBool::new(false),
+            camera_failed: AtomicBool::new(false),
             notes,
         });
         Settings::from_studio(&doc).store(&state.control.settings);
@@ -148,6 +164,7 @@ impl Capture {
         let shared = state.clone();
         let submitted = Arc::new(editor.snapshot());
         let session = Session {
+            camera,
             scene: submitted.clone(),
             dir: dir.clone(),
             model,
@@ -208,7 +225,11 @@ impl Capture {
         }
         let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
         let doc = live.change(&editor.doc, mode, enabled)?;
-        self.request_change(editor, doc)
+        let camera = match mode {
+            Mode::Camera(layout) => enabled.then_some(layout),
+            _ => live.camera,
+        };
+        self.request_change(editor, doc, camera)
     }
 
     pub fn update_settings(&mut self, editor: &mut Editor) -> Result<(), String> {
@@ -226,21 +247,30 @@ impl Capture {
         if self.deferred_settings {
             return Ok(());
         }
-        self.request_change(editor, plan)
+        let camera = live.camera;
+        self.request_change(editor, plan, camera)
     }
 
-    fn request_change(&mut self, editor: &mut Editor, doc: Studio) -> Result<(), String> {
+    fn request_change(
+        &mut self,
+        editor: &mut Editor,
+        doc: Studio,
+        camera: Option<CameraLayout>,
+    ) -> Result<(), String> {
         let live = editor.live.as_ref().ok_or("Capture has stopped.")?;
-        let next = doc.groups();
+        let next = Mode::encoded_groups(&doc);
         let layers = if Group::same_video_outputs(&live.groups, &next) {
             None
         } else {
             Some(overlays(editor, &next)?)
         };
-        let active = self.active.next(&doc);
+        let mut active = self.active.next(&doc);
+        active.camera = camera;
+        let start = camera.filter(|_| self.active.camera.is_none());
         let (done, result) = bounded(1);
         self.request
             .try_send(Request {
+                camera: start.map(|l| camera::Spec::new(editor, l)).transpose()?,
                 prepared: Prepared::new(&self.dir, &self.state, &self.active, &active, &doc)?,
                 doc: doc.clone(),
                 active: active.clone(),
@@ -292,7 +322,13 @@ impl Capture {
         mut switch: Option<Switch>,
     ) -> Result<(), String> {
         if let Some(live) = &ui.live {
-            let next = overlays(ui, &live.groups).inspect_err(|_| self.submitted.restore(ui))?;
+            let layers = overlays(ui, &live.groups);
+            let camera = live
+                .camera
+                .map(|layout| camera::Spec::new(ui, layout))
+                .transpose();
+            let next = layers.inspect_err(|_| self.submitted.restore(ui))?;
+            let camera = camera.inspect_err(|_| self.submitted.restore(ui))?;
             // The outgoing snapshot must refer to the readers actually in use.
             // If an intermediate switch was never consumed, cut to the latest.
             if self.pending.try_recv().is_ok() {
@@ -305,6 +341,7 @@ impl Capture {
             let scene = Arc::new(ui.snapshot());
             self.layers
                 .try_send(Change {
+                    camera,
                     scene: scene.clone(),
                     done,
                     plan,
@@ -370,6 +407,7 @@ impl Capture {
                     let network_changed =
                         self.active.network.is_some() != change.active.network.is_some();
                     self.active = change.active;
+                    live.camera = self.active.camera;
                     live.reconfigure(&change.doc);
                     if network_changed {
                         self.last_sent = [0; SLOTS];
@@ -380,6 +418,10 @@ impl Capture {
                     let _ = self.state.notes.try_send(message);
                 }
             }
+        }
+        if self.state.camera_failed.swap(false, Relaxed) {
+            live.camera = None;
+            self.active.camera = None;
         }
         let end = self.state.end.get().copied().unwrap_or_else(Instant::now);
         if let Some(t) = self.state.clock.get() {
@@ -580,6 +622,7 @@ fn poll(tracks: &mut [Track<Option<Screen>>], state: &State) -> bool {
 }
 
 struct Session {
+    camera: Option<camera::Spec>,
     scene: Arc<SceneSnapshot>,
     dir: PathBuf,
     model: PathBuf,
@@ -591,6 +634,7 @@ struct Session {
 
 fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<(), String> {
     let Session {
+        camera,
         mut scene,
         dir,
         model,
@@ -602,12 +646,12 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let prepared = Prepared::new(&dir, &state, &Active::default(), &active, doc)?;
     let _media =
         Media::start().map_err(|_| "Install the Windows Media Feature Pack to capture video.")?;
-    let mut groups = doc.groups();
+    let mut groups = Mode::encoded_groups(doc);
     let mut fps = groups
         .iter()
         .map(|g| g.quality.fps)
         .max()
-        .ok_or("Choose a recording or stream output.")?;
+        .unwrap_or(30);
     // Drop video senders before joining sinks, including on early returns.
     let mut workers = Workers {
         active: Active::default(),
@@ -631,6 +675,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         },
     )?;
     drop(initial);
+    let mut camera = camera
+        .map(|spec| camera::Camera::open(&card.device, spec))
+        .transpose()?;
     let _ = state.encoder.set(card.name.clone());
     let cursor_mode = |visible: bool| {
         if visible {
@@ -701,13 +748,18 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     workers.connect(doc, active, &mut videos, queues);
     let clock = Instant::now();
     let _ = state.clock.set(clock);
-    let source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
+    let mut source = capture_studio::sound::Routes::from_studio(doc, audio_pid);
+    if groups.is_empty() {
+        source.tracks.clear();
+    }
     // More tracks may join when a stream starts during local capture.
     let capacity = 16 * capture_studio::sound::routing::TRACKS;
     let (audio_tx, audio_rx) = bounded(capacity);
     let ctrl = state.control.clone();
     let notes = state.notes.clone();
-    let audio_rate = groups[0].quality.audio;
+    let audio_rate = groups
+        .first()
+        .map_or_else(|| doc.quality().audio, |g| g.quality.audio);
     let sound = state.clone();
     workers.start("sound", move || {
         if audio::run(
@@ -743,12 +795,13 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
     let mut changed = true;
     let mut error = None;
     'capture: while !state.control.stop.load(Relaxed) {
-        if videos.iter().all(|v| v.sinks.all_failed()) {
+        if camera.is_none() && videos.iter().all(|v| v.sinks.all_failed()) {
             // The individual worker failures survive join. Let Live::completion
             // report them even when there is no local recording or replay.
             break;
         }
         if let Ok(Change {
+            camera: camera_scene,
             scene: next,
             done,
             cursor: visible,
@@ -768,6 +821,12 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 let _ = done.try_send(Err(scene.clone()));
                 continue;
             };
+            if let (Some(cam), Some(spec)) = (&mut camera, camera_scene) {
+                if cam.edit(spec, &plan).is_err() {
+                    let _ = done.try_send(Err(scene.clone()));
+                    continue;
+                }
+            }
             // Reopen disconnected readers on the next scene edit, retaining
             // every healthy reader (including shared cameras).
             tracks.retain(|t| t.value.is_some());
@@ -786,7 +845,13 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             scene = next;
             let _ = done.try_send(Ok(()));
             if let Some(effect) = switch.as_ref() {
+                if let Some(cam) = &mut camera {
+                    let _ = cam.gpu.begin_switch(effect, None);
+                }
                 if videos.iter_mut().any(|v| v.begin_switch(effect).is_err()) {
+                    if let Some(cam) = &mut camera {
+                        cam.gpu.finish_switch();
+                    }
                     for v in &mut videos {
                         v.finish_switch();
                     }
@@ -803,11 +868,32 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
         if let Ok(request) = changes.try_recv() {
             let done = request.done.clone();
             let refresh_video = request.layers.is_some();
-            let result = workers.change(&card, &mut groups, &mut videos, request);
+            let result = if request.active.camera != workers.active.camera
+                && request.active.camera.is_some()
+                && request.camera.is_none()
+            {
+                Err("The virtual camera stopped. Retry this output change.".into())
+            } else if request.active.camera != workers.active.camera {
+                // A raw output switch never reconfigures a live encoder or
+                // reconnects a publisher. Commit only after setup succeeds.
+                request
+                    .camera
+                    .map(|spec| camera::Camera::open(&card.device, spec))
+                    .transpose()
+                    .map(|next| {
+                        camera = next;
+                        workers.active.camera = request.active.camera;
+                    })
+            } else {
+                workers.change(&card, &mut groups, &mut videos, request)
+            };
             if refresh_video && result.is_ok() {
                 // A new encoder has no copy of the old scene. Finish the cut
                 // for every output together instead of ignoring a stop request.
                 if transition.take().is_some() {
+                    if let Some(cam) = &mut camera {
+                        cam.gpu.finish_switch();
+                    }
                     Track::finish(&mut tracks);
                     for video in &mut videos {
                         video.finish_switch();
@@ -865,6 +951,9 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             timeline.sample(Instant::now(), ready)
         });
         if progress == Some(1.) {
+            if let Some(cam) = &mut camera {
+                cam.gpu.finish_switch();
+            }
             transition = None;
             Track::finish(&mut tracks);
             for video in &mut videos {
@@ -884,9 +973,24 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
                 warn_overlay();
             }
         }
+        if let Some(cam) = &mut camera {
+            if cam.frame(tick, &tracks, changed, mix).is_err() {
+                let message = "Virtual camera stopped. Check the graphics driver.";
+                if videos.is_empty() {
+                    error = Some(message);
+                    break;
+                }
+                camera = None;
+                workers.active.camera = None;
+                state.camera_failed.store(true, Relaxed);
+                let _ = state.notes.try_send(message.into());
+            }
+        }
         state.preview.publish(&tracks);
         changed = false;
-        if videos.iter().all(Video::started) {
+        if videos.iter().all(Video::started)
+            && (!videos.is_empty() || camera.as_ref().is_some_and(|cam| cam.ready))
+        {
             state.stats.live.store(true, Relaxed);
         } else if recovering(&tracks) {
             // A desktop switch during startup can outlast the first keyframe timeout.
@@ -902,6 +1006,7 @@ fn run(doc: &Studio, plan: Plan, session: Session, state: Arc<State>) -> Result<
             timer.sleep(remaining);
         }
     }
+    drop(camera);
     let _ = state.end.set(Instant::now());
     state.control.stop.store(true, Relaxed);
     if let Some(network) = &workers.active.network {
