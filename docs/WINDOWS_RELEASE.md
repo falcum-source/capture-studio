@@ -1,6 +1,7 @@
 # Capture Studio 0.1.73 for Windows
 
 - When a live upload slows down and video starts queuing up, Capture Studio can lower the bitrate sooner to keep motion smooth. It raises the bitrate in steps as the connection recovers. Your saved settings stay the same.
+- When a stream ends, Capture Studio briefly accepts final replies from the server so Windows can finish sending the last packets.
 - The encoder now gets an earlier warning during sustained bursts of high motion. If a hardware driver declines to ease its workload during heat or repeated delays, Capture Studio tries again.
 - The editor reuses the shapes of recently drawn letters and draws flat panels with less CPU work. Text, theme colours and transparency keep their appearance.
 
