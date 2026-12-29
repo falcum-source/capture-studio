@@ -11,7 +11,7 @@ use capture_studio::{
     codec::Bitstream,
     media::{Bandwidth, Counters, Fanout, Kind, RateCap},
     outputs::Group,
-    pacing::{Cadence, CaptureTick, Keyframes},
+    pacing::{Cadence, CaptureTick, Keyframes, StreamMode, StreamTuning},
     studio::Quality,
     transition::Switch,
 };
@@ -40,6 +40,7 @@ pub struct Video {
     streaming: bool,
     q: Quality,
     cadence: Cadence,
+    tuning: StreamTuning,
     last_input: u64,
     keys: Keyframes,
     dirty: bool,
@@ -99,6 +100,7 @@ impl Video {
             streaming: !group.slots.is_empty(),
             q,
             cadence: Cadence::default(),
+            tuning: StreamTuning::default(),
             last_input: 0,
             keys: Keyframes::default(),
             dirty: true,
@@ -117,6 +119,10 @@ impl Video {
     // desktop, camera or sinks. Never submit the test frame to the encoder.
     pub fn check_frame(&mut self) -> bool {
         matches!(self.gpu.convert(&[], &[], None, true), Ok(Some(_)))
+    }
+
+    pub fn configure(&mut self, tier: usize, sessions: usize) {
+        self.tuning.configure(tier.min(self.enc.tier), sessions);
     }
 
     pub fn set_streaming(&mut self, streaming: bool) {
@@ -384,9 +390,12 @@ impl Video {
             return Ok(());
         };
         if time.missed != 0 {
+            self.tuning.stall(time.us);
             self.skip(DropReason::Late, time.missed);
         }
         let now = time.us;
+        let mode = self.tuning.mode(now, self.streaming, hot);
+        self.enc.set_quality(mode);
         // Async drivers can signal input credit while other outputs or the
         // desktop are being polled. Recheck once, without waiting on the GPU.
         if self.events.is_some() && self.need == 0 {
@@ -408,10 +417,13 @@ impl Video {
             self.stats.rate_refusals.fetch_add(1, Relaxed);
         }
         let force_key = self.keys.due(now, self.streaming);
-        // Keep idle throttling on the low-power and heat-protection path.
-        // A 60 fps profile continues at its selected cadence even when
-        // capture returned no new source pixels on this particular poll.
-        if fps == 30 && !self.dirty && !force_key && now.saturating_sub(self.last_input) < 1_000_000
+        // Live 30 fps streams with headroom keep their cadence, just like
+        // 60 fps. Throttle idle local, low-power and heat-protected outputs.
+        if fps == 30
+            && mode == StreamMode::Economy
+            && !self.dirty
+            && !force_key
+            && now.saturating_sub(self.last_input) < 1_000_000
         {
             return Ok(());
         }
@@ -420,10 +432,12 @@ impl Video {
             return Ok(());
         }
         if self.events.is_some() && self.need == 0 {
+            self.tuning.stall(now);
             self.skip(DropReason::Busy, 1);
             return Ok(());
         }
         let Some(s) = self.gpu.convert(&self.layer, tracks, switch, self.dirty)? else {
+            self.tuning.stall(now);
             self.skip(DropReason::Busy, 1);
             return Ok(());
         };
@@ -447,6 +461,7 @@ impl Video {
             }
             if let Err(e) = result {
                 if e.code() == MF_E_NOTACCEPTING {
+                    self.tuning.stall(now);
                     self.skip(DropReason::Busy, 1);
                     return Ok(());
                 }

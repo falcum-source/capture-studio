@@ -33,6 +33,72 @@ pub struct FrameTime {
     pub missed: u64,
 }
 
+/// Optional quality work is reserved for a stream with spare capacity.
+/// A recording sharing the same encoder doesn't count as another session.
+#[derive(Default)]
+pub struct StreamTuning {
+    tier: usize,
+    sessions: usize,
+    stalls: u8,
+    window_start: u64,
+    resume: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamMode {
+    Economy,
+    Balanced,
+    Detail,
+}
+
+impl StreamMode {
+    /// Media Foundation QualityVsSpeed uses 0–33, 34–66 and 67–100 for
+    /// low, medium and high complexity. Respect the MFT's advertised steps
+    /// and never reduce an already higher driver default.
+    pub fn quality_hint(self, original: u32, [min, max, step]: [u32; 3]) -> u32 {
+        let target = match self {
+            Self::Economy => return original,
+            Self::Balanced => 60,
+            Self::Detail => 75,
+        };
+        if !(min..=max).contains(&original) || max > 100 || step == 0 || target <= original {
+            return original;
+        }
+        original.max(min + (target.min(max) - min) / step * step)
+    }
+}
+
+impl StreamTuning {
+    pub fn configure(&mut self, tier: usize, sessions: usize) {
+        self.tier = tier;
+        self.sessions = sessions;
+    }
+
+    pub fn stall(&mut self, us: u64) {
+        // Ignore an isolated late poll. Back off after three stalls in one
+        // second, and only retry once capture has had time to stabilise.
+        if us.saturating_sub(self.window_start) >= 1_000_000 {
+            self.window_start = us;
+            self.stalls = 0;
+        }
+        self.stalls += 1;
+        if self.stalls >= 3 {
+            self.resume = us + 15_000_000;
+            self.stalls = 0;
+        }
+    }
+
+    pub fn mode(&self, us: u64, streaming: bool, hot: bool) -> StreamMode {
+        if !streaming || hot || self.tier == 0 || us < self.resume {
+            StreamMode::Economy
+        } else if self.tier >= 2 && self.sessions == 1 {
+            StreamMode::Detail
+        } else {
+            StreamMode::Balanced
+        }
+    }
+}
+
 /// Schedule sync frames in media time, including when a driver ignores a GOP
 /// setting or the capture rate changes. Only accepted inputs start a timeout.
 /// A pending request stays live until an actual keyframe reaches the muxers.
@@ -331,6 +397,37 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_follows_the_real_encoder_count_and_backs_off_under_load() {
+        use StreamMode::*;
+        assert_eq!(Detail.quality_hint(50, [0, 100, 1]), 75);
+        assert_eq!(Detail.quality_hint(50, [0, 100, 10]), 70);
+        assert_eq!(Balanced.quality_hint(70, [0, 100, 1]), 70);
+        assert_eq!(Balanced.quality_hint(0, [0, 100, 1]), 60);
+        assert_eq!(Economy.quality_hint(40, [0, 100, 1]), 40);
+        assert_eq!(Detail.quality_hint(30, [0, 100, 0]), 30);
+        assert_eq!(Detail.quality_hint(30, [80, 100, 10]), 30);
+        let mut tune = StreamTuning::default();
+        tune.configure(0, 1);
+        assert_eq!(tune.mode(0, true, false), Economy);
+        tune.configure(1, 1);
+        assert_eq!(tune.mode(0, true, false), Balanced);
+        tune.configure(2, 2);
+        assert_eq!(tune.mode(0, true, false), Balanced);
+        tune.configure(2, 1);
+        assert_eq!(tune.mode(0, true, false), Detail);
+        assert_eq!(tune.mode(0, true, true), Economy);
+        assert_eq!(tune.mode(0, false, false), Economy);
+        tune.stall(250_000);
+        tune.stall(1_500_000);
+        tune.stall(1_750_000);
+        assert_eq!(tune.mode(1_750_000, true, false), Detail);
+        tune.stall(2_000_000);
+        assert_eq!(tune.mode(2_000_000, true, false), Economy);
+        assert_eq!(tune.mode(16_999_999, true, false), Economy);
+        assert_eq!(tune.mode(17_000_000, true, false), Detail);
+    }
 
     #[test]
     fn sync_requests_survive_skips_and_coalesce_until_the_driver_responds() {
