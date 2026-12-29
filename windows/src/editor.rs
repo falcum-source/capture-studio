@@ -2484,14 +2484,15 @@ impl Editor {
         frame
     }
 
-    /// The normal preview flattens artwork above video. Artwork under a
-    /// translucent video needs its own visual in the GPU stack instead.
+    /// Keep moving feeds in their own composition surfaces. Everything
+    /// underneath them or a translucent camera must retain its stack order.
     pub fn preview_underlays(&self, side: usize) -> u16 {
         if self.preview != Preview::Visible {
             return 0;
         }
         let scene = self.doc.scene();
-        let mut translucent = false;
+        let mut behind = false;
+        let chat = self.audience.chat_frame().is_some();
         let mut separate = 0;
         for i in scene.order(side) {
             let layer = &scene.layers[i];
@@ -2499,9 +2500,14 @@ impl Editor {
                 continue;
             }
             if layer.video().is_some() {
-                translucent |= layer.effects.opacity < 100;
-            } else if translucent {
-                separate |= 1 << i;
+                behind |= layer.effects.opacity < 100;
+            } else {
+                if let Source::Audience(feed) = layer.source {
+                    behind |= self.live.is_some() || (chat && feed == Feed::Chat);
+                }
+                if behind {
+                    separate |= 1 << i;
+                }
             }
         }
         separate
@@ -2527,10 +2533,26 @@ impl Editor {
             return None;
         }
         let mut tile = Canvas::new(r - x, b - y, c.scale);
-        let dx = x as f32 / c.scale;
-        let dy = y as f32 / c.scale;
+        self.paint_art_tile(&mut tile, stage, i, side, [x, y]);
+        Some((x, y, tile.pixels))
+    }
+
+    /// Repaint a retained preview surface in place, including the transparent
+    /// pixels left behind when a message or alert disappears.
+    pub fn paint_art_tile(
+        &self,
+        tile: &mut Canvas,
+        stage: Rect,
+        i: usize,
+        side: usize,
+        [x, y]: [u32; 2],
+    ) {
+        let layer = &self.doc.scene().layers[i];
+        let dx = x as f32 / tile.scale;
+        let dy = y as f32 / tile.scale;
+        tile.pixels.data_mut().fill(0);
         self.draw_at(
-            &mut tile,
+            tile,
             rect(stage.x - dx, stage.y - dy, stage.w, stage.h),
             i,
             layer.positions[side],
@@ -2538,7 +2560,6 @@ impl Editor {
         if layer.effects != Effects::default() {
             layer.effects.apply(&mut tile.pixels);
         }
-        Some((x, y, tile.pixels))
     }
 
     fn art_metrics<'a>(

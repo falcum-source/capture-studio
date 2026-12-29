@@ -9,7 +9,7 @@ use capture_studio::transition::Switch;
 use capture_studio::{
     draw::{Canvas, Rect},
     editor::{Editor, VideoStatus},
-    studio::{Effects, Layer},
+    studio::{Effects, Layer, Source},
     transform::Orientation,
     ui::PreviewOverlay,
 };
@@ -37,10 +37,44 @@ struct Layout {
     overlays: [Option<PreviewOverlay>; 2],
     accent: usize,
     layers: Vec<Layer>,
+    underlays: [u16; 2],
     selected: u16,
     overlay_frame: (u64, u64, Option<u64>),
     side: usize,
     scale: f32,
+}
+
+struct ArtSurface {
+    side: usize,
+    index: usize,
+    origin: [u32; 2],
+    tile: Canvas,
+    surface: IDCompositionSurface,
+}
+
+impl ArtSurface {
+    fn refresh(&mut self, ui: &Editor, context: &ID3D11DeviceContext) -> Result<()> {
+        ui.paint_art_tile(
+            &mut self.tile,
+            ui.stages[self.side],
+            self.index,
+            self.side,
+            self.origin,
+        );
+        for pixel in self.tile.pixels.data_mut().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let pixels = &self.tile.pixels;
+        unsafe {
+            Preview::write_sprite(
+                context,
+                &self.surface,
+                pixels.width(),
+                pixels.height(),
+                pixels.data(),
+            )
+        }
+    }
 }
 
 // Opacity is applied to the clipped group so it includes the cursor. Colour
@@ -141,6 +175,7 @@ pub struct Preview {
     pending: Option<Switch>,
     animation: Option<Animation>,
     overlays: [Option<IDCompositionSurface>; 2],
+    feeds: Vec<ArtSurface>,
     last: Option<Instant>,
 }
 
@@ -236,6 +271,7 @@ impl Preview {
                 pending: None,
                 animation: None,
                 overlays: [None, None],
+                feeds: Vec::new(),
                 last: None,
             })
         }
@@ -330,8 +366,19 @@ impl Preview {
                 if frame.failed {
                     picture.failed(E_FAIL.0);
                 } else if let Some(src) = &frame.texture {
-                    if std::mem::take(&mut frame.updated) || picture.frame.is_none() {
-                        redraw |= picture.copy_frame(src, frame.size, frame.camera, None)?;
+                    use crate::display_access::PendingDamage;
+                    let update = std::mem::take(&mut frame.damage);
+                    if update != PendingDamage::Clean || picture.frame.is_none() {
+                        let dirty = match update {
+                            PendingDamage::Patch([left, top, right, bottom]) => Some(RECT {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                            }),
+                            _ => None,
+                        };
+                        redraw |= picture.copy_frame(src, frame.size, frame.camera, dirty)?;
                         picture.status =
                             VideoStatus::Ready(frame.size.Width as f32 / frame.size.Height as f32);
                         updated = true;
@@ -404,19 +451,24 @@ impl Preview {
                 redraw = true;
             }
         }
-        if redraw {
-            self.layout = None;
-        }
+        let mut feed_changed = ui.chat_preview_tick(now);
         if let Some(feed) = &self.feed {
             if let Ok(tiles) = feed.tiles.try_lock() {
                 if ui.live_tiles.as_ref().map(Arc::as_ptr) != tiles.as_ref().map(Arc::as_ptr) {
                     ui.live_tiles.clone_from(&tiles);
                     self.live_frame = self.live_frame.wrapping_add(1);
-                    redraw |= self.animation.is_none();
+                    feed_changed = true;
                 }
             }
         }
-        if !redraw && (updated || moved) {
+        // Never hold the capture feed mutex while rasterising a preview.
+        // Keep the existing fallback to a full layout on geometry changes.
+        if feed_changed && !redraw && self.animation.is_none() {
+            redraw = self.refresh_feeds(ui).is_err();
+        }
+        if redraw {
+            self.layout = None;
+        } else if updated || moved || feed_changed {
             unsafe {
                 self.device.Commit()?;
             }
@@ -672,6 +724,23 @@ impl Picture {
 }
 
 impl Preview {
+    fn refresh_feeds(&mut self, ui: &Editor) -> Result<()> {
+        let layout = self.layout.as_mut().ok_or(E_FAIL)?;
+        if self.pending.is_some()
+            || ui.simulation.is_some()
+            || layout.layers != ui.doc.scene().layers
+            || layout.underlays != [0, 1].map(|side| ui.preview_underlays(side))
+        {
+            return Err(E_FAIL.into());
+        }
+        for feed in &mut self.feeds {
+            feed.refresh(ui, &self.context)?;
+        }
+        layout.overlay_frame.0 = self.live_frame;
+        layout.overlay_frame.2 = ui.audience.chat_frame();
+        Ok(())
+    }
+
     // The composition tree is above the HWND bitmap. Upload just the UI
     // covering video, with window-relative source and surface-relative damage.
     unsafe fn paint_overlay(
@@ -773,6 +842,7 @@ impl Preview {
         let underlays = [0, 1].map(|side| ui.preview_underlays(side));
         if self.layout.as_ref().is_some_and(|s| {
             (s.overlay_frame == overlay_frame || underlays == [0, 0])
+                && s.underlays == underlays
                 && s.areas == areas
                 && s.overlays == overlays
                 && s.accent == accent
@@ -818,6 +888,7 @@ impl Preview {
         unsafe {
             self.root.RemoveAllVisuals()?;
             self.overlays = [None, None];
+            self.feeds.clear();
             for t in &mut self.tracks {
                 t.value.cursors.clear();
             }
@@ -826,9 +897,11 @@ impl Preview {
                     continue;
                 }
                 let stack = self.device.CreateVisual()?;
-                if layers.iter().any(|l| {
-                    l.shown(i) && l.video().is_some() && (1..100).contains(&l.effects.opacity)
-                }) {
+                if underlays[i] != 0
+                    || layers.iter().any(|l| {
+                        l.shown(i) && l.video().is_some() && (1..100).contains(&l.effects.opacity)
+                    })
+                {
                     let black = self.sprite(1, 1, &[0, 0, 0, 255])?;
                     let base = self.device.CreateVisual()?;
                     base.SetContent(&black)?;
@@ -851,19 +924,31 @@ impl Preview {
                     }
                     if layer.video().is_none() {
                         if underlays[i] & (1 << index) != 0 {
-                            if let Some((x, y, mut tile)) =
-                                ui.art_tile(c, ui.stages[i], index, i, ui.layer_frames[i][index])
-                            {
-                                for pixel in tile.data_mut().as_chunks_mut::<4>().0 {
-                                    pixel.swap(0, 2);
-                                }
-                                let surface =
-                                    self.sprite(tile.width(), tile.height(), tile.data())?;
-                                let visual = self.device.CreateVisual()?;
-                                visual.SetContent(&surface)?;
-                                visual.SetOffsetX2(x as f32)?;
-                                visual.SetOffsetY2(y as f32)?;
-                                stack.AddVisual(&visual, false, None)?;
+                            let stage = ui.stages[i];
+                            let [x, y, r, b] = c.bounds_px(ui.layer_frames[i][index].clip(stage));
+                            if x >= r || y >= b {
+                                continue;
+                            }
+                            let mut art = ArtSurface {
+                                side: i,
+                                index,
+                                origin: [x, y],
+                                tile: Canvas::new(r - x, b - y, c.scale),
+                                surface: self.device.CreateSurface(
+                                    r - x,
+                                    b - y,
+                                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                                )?,
+                            };
+                            art.refresh(ui, &self.context)?;
+                            let visual = self.device.CreateVisual()?;
+                            visual.SetContent(&art.surface)?;
+                            visual.SetOffsetX2(x as f32)?;
+                            visual.SetOffsetY2(y as f32)?;
+                            stack.AddVisual(&visual, false, None)?;
+                            if matches!(layer.source, Source::Audience(_)) {
+                                self.feeds.push(art);
                             }
                         }
                         continue;
@@ -962,6 +1047,7 @@ impl Preview {
             overlays,
             accent,
             layers: layers.clone(),
+            underlays,
             overlay_frame,
             selected,
             side: ui.side,

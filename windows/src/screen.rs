@@ -389,6 +389,30 @@ impl Target {
 }
 
 const BGRA: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+/// Both retained copies use the same coordinates as the source. Only DXGI
+/// provides a validated dirty rectangle. A new texture always needs a full copy.
+pub(crate) unsafe fn copy_retained(
+    context: &ID3D11DeviceContext,
+    dst: &ID3D11Texture2D,
+    src: &ID3D11Texture2D,
+    dirty: Option<RECT>,
+) {
+    if let Some(r) = dirty {
+        let region = D3D11_BOX {
+            left: r.left as u32,
+            top: r.top as u32,
+            right: r.right as u32,
+            bottom: r.bottom as u32,
+            back: 1,
+            ..Default::default()
+        };
+        context.CopySubresourceRegion(dst, 0, region.left, region.top, 0, src, 0, Some(&region));
+    } else {
+        context.CopyResource(dst, src);
+    }
+}
+
 struct CaptureItem {
     device: IDirect3DDevice,
     item: GraphicsCaptureItem,

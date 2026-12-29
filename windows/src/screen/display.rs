@@ -246,12 +246,16 @@ impl Desktop {
                     Update::Image => {}
                 }
                 let src: ID3D11Texture2D = resource.ok_or(E_FAIL)?.cast()?;
+                self.dirty = self.dirty_rect(info.TotalMetadataBufferSize);
                 if self.direct {
-                    self.dirty = self.dirty_rect(info.TotalMetadataBufferSize);
                     self.image = Some(src);
                 } else {
-                    self.context
-                        .CopyResource(self.image.as_ref().ok_or(E_FAIL)?, &src);
+                    super::copy_retained(
+                        &self.context,
+                        self.image.as_ref().ok_or(E_FAIL)?,
+                        &src,
+                        self.dirty,
+                    );
                 }
                 self.has_image = true;
                 self.presented = true;

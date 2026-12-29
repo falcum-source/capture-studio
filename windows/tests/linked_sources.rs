@@ -267,6 +267,43 @@ fn legacy_scenes_remain_linked_and_vertical_only_inputs_sleep_when_disabled() {
 }
 
 #[test]
+fn live_feed_updates_reuse_clipped_tiles_without_obscuring_foreground_or_leaving_trails() {
+    use capture_studio::audience::{Tile, Tiles};
+    use std::sync::Arc;
+
+    let mut ui = editor();
+    ui.doc.add_layer(Source::Text("Background".into()));
+    ui.doc
+        .insert_layer(Source::Audience(Feed::Chat), Scope::Horizontal);
+    ui.doc.add_layer(Source::Text("Title".into()));
+    ui.doc.scene_mut().layers[1].effects.opacity = 65;
+    assert_eq!(ui.preview_underlays(0), 0);
+    ui.live = Some(Live::new(Mode::Stream, &ui.doc));
+    assert_eq!(ui.preview_underlays(0), 0b110);
+    assert_eq!(ui.preview_underlays(1), 0);
+
+    let mut bitmap = tiny_skia::Pixmap::new(240, 160).unwrap();
+    bitmap.fill(tiny_skia::Color::from_rgba8(180, 90, 50, 255));
+    ui.live_tiles = Some(Arc::new(Tiles {
+        chat: Some(Tile { bitmap, anchor: 6 }),
+        alerts: None,
+    }));
+    let mut c = Canvas::new(840, 480, 1.25);
+    let stage = c.bounds();
+    let frame = ui.draw_layer(&mut c, stage, 1, 0);
+    let (x, y, tile) = ui.art_tile(&c, stage, 1, 0, frame).unwrap();
+    assert!(tile.pixels().iter().any(|p| p.alpha() > 0));
+    let mut scratch = Canvas::new(tile.width(), tile.height(), c.scale);
+    ui.paint_art_tile(&mut scratch, stage, 1, 0, [x, y]);
+    assert_eq!(scratch.pixels.data(), tile.data());
+    ui.live_tiles = None;
+    ui.paint_art_tile(&mut scratch, stage, 1, 0, [x, y]);
+    assert!(scratch.pixels.data().iter().all(|&b| b == 0));
+    ui.doc.scene_mut().layers[1].visible = false;
+    assert_eq!(ui.preview_underlays(0), 0);
+}
+
+#[test]
 fn a_translucent_camera_preserves_artwork_below_and_zero_opacity_keeps_it_editable() {
     let mut ui = editor();
     add_text(&mut ui, "Backdrop");
